@@ -23,8 +23,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 73;
-pub const CONTRACT_PATCH: u32 = 9;
-pub const CONTRACT_VERSION: &str = "1.73.9";
+pub const CONTRACT_PATCH: u32 = 10;
+pub const CONTRACT_VERSION: &str = "1.73.10";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -1178,8 +1178,7 @@ async fn usage_read(paths: &Paths, account: Option<&str>, cached: bool) -> Resul
         let (mut usage, fresh, usage_state) = daemon::account_usage(paths, a, &config, now);
         let mut meter = provider::usage_meter::of(a.provider, &usage, now, config.stale_seconds);
         if let Ok(home) = provider::account_home(paths, a) {
-            meter["upstream_identity"] =
-                provider::usage_meter::upstream_identity(a.provider, &home);
+            provider::usage_meter::from_home(a.provider, &home, &mut meter);
         }
         if ops::facts(a.provider).meter == Reader::Supervisor && meter["fresh"] == false {
             let reason = codex_reads
@@ -1636,8 +1635,8 @@ async fn account(paths: &Paths, command: AccountCommand) -> Result<Value> {
                     usage = fresh_usage;
                     usage["meter"] =
                         provider::usage_meter::of(ProviderId::Claude, &usage, now, stale);
-                    usage["meter"]["upstream_identity"] =
-                        provider::usage_meter::upstream_identity(ProviderId::Claude, &home);
+                    let meter = &mut usage["meter"];
+                    provider::usage_meter::from_home(ProviderId::Claude, &home, meter);
                     value["usage_fresh"] = json!(fresh);
                     value["usage_state"] = json!(usage_state);
                 }
@@ -2060,7 +2059,9 @@ pub fn capabilities() -> Value {
         "codex":"the thread's tool shells (shell_environment_policy.set on thread/start and thread/resume) and the TUI",
         "inherited":"scrubbed: a child never carries its caller's id"});
     value["usage_meter"] = json!({"since_contract":"1.62.0","field":"accounts[].usage.meter","command":"usage","args":["--account","--cached"],
-        "keys":["supported","requires_session","source","fresh","all_windows_fresh","observed_at","age_seconds","windows","reason","upstream_identity"],
+        "keys":["supported","requires_session","source","fresh","all_windows_fresh","observed_at","age_seconds","windows","reason","upstream_identity","last_read_error"],
+        // Contract 1.73.10: the stored last read attempt when it failed.
+        "last_read_error":{"since_contract":"1.73.10","shape":["code","message","attempted_at"],"null":"the last attempt succeeded, none is recorded, or the provider stores none","providers":["claude"],"reason_suffix":"; the last read failed: <message>","not_retryable":["AUTH_REQUIRED","USAGE_READ_FORBIDDEN"]},
         // Contract 1.73.6: a fingerprint of the upstream account, never the raw id.
         "upstream_identity":{"since_contract":"1.73.6","value":"lowercase hex sha256(\"<provider>:\" + upstream account id)","cached":"per file by mtime and size","state_cached":"as old as the snapshot (snapshot.fresh)","null":"the provider has no upstream account id here, or it is unreadable","meaning":{"codex":"the same user in the same ChatGPT account or workspace; without an id_token user claim, the same account_id (a whole Business/Team/Enterprise workspace)","claude":"the same Claude user account"},"sources":{"codex":"auth.json tokens.account_id + \":\" + the id_token payload https://api.openai.com/auth.chatgpt_user_id, else sub (unverified; account_id alone without one)","claude":".claude.json oauthAccount.accountUuid (the user account, not the organization)","gemini":null,"antigravity":null},"raw_id_returned":false},
         "windows":["five_hour","seven_day"],
@@ -2549,7 +2550,11 @@ pub async fn snapshot_monitor(paths: Paths) {
     loop {
         tokio::time::sleep(crate::timing::secs(SNAPSHOT_REFRESH_SECONDS)).await;
         let p = paths.clone(); // 1.73.3: start workerless queued conversation operations
-        let _ = tokio::task::spawn_blocking(move || external::archiving::start_stalled(&p)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = external::archiving::start_stalled(&p);
+            external::jobs(&p) // 1.73.10: settles expired confirmations as declined
+        })
+        .await;
         refresh_snapshot_if_due(&paths).await;
     }
 }

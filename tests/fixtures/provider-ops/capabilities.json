@@ -3024,8 +3024,25 @@
       "age_seconds",
       "windows",
       "reason",
-      "upstream_identity"
+      "upstream_identity",
+      "last_read_error"
     ],
+    "last_read_error": {
+      "not_retryable": [
+        "AUTH_REQUIRED",
+        "USAGE_READ_FORBIDDEN"
+      ],
+      "null": "the last attempt succeeded, none is recorded, or the provider stores none",
+      "providers": [
+        "claude"
+      ],
+      "reason_suffix": "; the last read failed: <message>",
+      "shape": [
+        "code",
+        "message",
+        "attempted_at"
+      ]
+    },
     "never_lowers_within_reset_cycle": true,
     "providers": {
       "antigravity": {

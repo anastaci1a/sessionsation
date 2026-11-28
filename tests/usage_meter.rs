@@ -520,3 +520,45 @@ async fn every_meter_fingerprints_its_upstream_account_and_never_shows_the_id() 
         );
     }
 }
+
+/// Contract 1.73.10: a usage 403 to an accepted login is USAGE_READ_FORBIDDEN (not retryable),
+/// other failures stay USAGE_READ_FAILED; the meter row carries the failure, a success clears it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forbidden_usage_read_is_not_retryable_and_reaches_the_meter() {
+    let f = Fixture::new("0").await;
+    let root = f.root().to_path_buf();
+    let now = daemon::now();
+    let home = f.add_claude("ended", (now + 3_600) * 1000);
+    let attempt = home.join(".sessionsation/usage-read.json");
+    let read = |status: &str| {
+        fs::write(f.fake.join("usage-status"), status).unwrap();
+        let _ = fs::remove_file(&attempt); // no reuse of the previous attempt
+        let v = ok(&root, &["usage", "--account", "claude:ended"]);
+        row(&v, "claude:ended").clone()
+    };
+    for (status, code, retryable) in [
+        ("403", "USAGE_READ_FORBIDDEN", false),
+        ("500", "USAGE_READ_FAILED", true),
+    ] {
+        let r = read(status);
+        assert_eq!(
+            (&r["read"]["code"], &r["read"]["retryable"]),
+            (&json!(code), &json!(retryable)),
+            "{r}"
+        );
+        let error = &r["meter"]["last_read_error"];
+        assert_eq!(error["code"], code, "{r}");
+        assert_eq!(error["message"], r["read"]["message"]);
+        assert_eq!(error["attempted_at"], r["read"]["attempted_at"]);
+        let reason = r["meter"]["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with("no usage window has been read yet; the last read failed: "),
+            "{reason}"
+        );
+        assert!(!r.to_string().contains("FIXTURE"));
+    }
+    f.answer(12.0, 64.0, now + 3_600, now + 5 * 86_400);
+    let r = read("200");
+    assert_eq!(r["read"]["ok"], true, "{r}");
+    assert!(r["meter"]["last_read_error"].is_null(), "{r}");
+}

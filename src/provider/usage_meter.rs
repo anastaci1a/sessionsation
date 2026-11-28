@@ -35,7 +35,7 @@ fn unsupported(reason: &str) -> Value {
     json!({"supported":false,"requires_session":Value::Null,"source":Value::Null,"fresh":false,"all_windows_fresh":false,
         "observed_at":Value::Null,"age_seconds":Value::Null,
         "windows":{"five_hour":Value::Null,"seven_day":Value::Null},
-        "window_reasons":{"five_hour":reason,"seven_day":reason},"reason":reason,"upstream_identity":Value::Null})
+        "window_reasons":{"five_hour":reason,"seven_day":reason},"reason":reason,"upstream_identity":Value::Null,"last_read_error":Value::Null})
 }
 
 /// The meter of one account from its projected `usage` (the shared account shape: `short` /
@@ -134,7 +134,7 @@ pub fn of(provider: ProviderId, usage: &Value, now: i64, stale_seconds: u64) -> 
         "age_seconds":observed_at.map(|t| (now - t).max(0)),
         "windows":{"five_hour":five,"seven_day":seven},
         "window_reasons":window_reasons,
-        "reason":reason,"upstream_identity":Value::Null})
+        "reason":reason,"upstream_identity":Value::Null,"last_read_error":Value::Null})
 }
 /// Contract 1.73.6: `meter.upstream_identity`, lowercase hex `sha256("<provider>:" + id)` of the
 /// provider's upstream account id (Codex [`crate::identity::upstream_account`], Claude
@@ -167,6 +167,26 @@ pub fn upstream_identity(provider: ProviderId, home: &std::path::Path) -> Value 
             json!(crate::generation::hex(format!("{provider}:{id}")))
         })
     })
+}
+/// The meter's fields read from the account home: `upstream_identity` and (contract 1.73.10)
+/// `last_read_error`, the stored last read attempt when it failed (`{code, message, attempted_at}`,
+/// never a token; null when none failed or the provider records none). A meter that is not fresh
+/// then ends its `reason` with that failure.
+pub fn from_home(provider: ProviderId, home: &std::path::Path, meter: &mut Value) {
+    meter["upstream_identity"] = upstream_identity(provider, home);
+    let failed = (provider == ProviderId::Claude)
+        .then(|| claude::meter::last_attempt(home))
+        .flatten()
+        .filter(|a| a["ok"] == false);
+    meter["last_read_error"] = failed.map_or(
+        Value::Null,
+        |a| json!({"code":a["code"],"message":a["message"],"attempted_at":a["attempted_at"]}),
+    );
+    let (reason, error) = (&meter["reason"], &meter["last_read_error"]["message"]);
+    if let (true, Some(r), Some(m)) = (meter["fresh"] != true, reason.as_str(), error.as_str()) {
+        let reason = format!("{r}; the last read failed: {m}");
+        meter["reason"] = json!(reason);
+    }
 }
 type Stamp = (Option<std::time::SystemTime>, u64, u64, i64, i64);
 /// The cached fingerprint at `stamp`, else `read()` with the lock released, then inserted.

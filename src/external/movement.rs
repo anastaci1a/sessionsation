@@ -37,6 +37,7 @@ pub(super) async fn tick(paths: &Paths, job: &Job) -> Result<()> {
             "the stop request expired while waiting for the session to become idle; nothing was stopped"
         );
     }
+    ensure!(!job.confirmation_expired(), "{DECLINED}"); // 1.73.10: as `respond no`
     tokio::time::sleep(Duration::from_millis(500)).await;
     Ok(())
 }
@@ -121,17 +122,24 @@ pub(super) async fn confirm(
     loop {
         tick(paths, job).await?;
         if let Ok(raw) = fs::read(&response) {
-            let value: Value = serde_json::from_slice(&raw)?;
-            if value["phase"] == kind && value["sequence"] == job.confirmation_seq {
-                ensure!(
-                    value["approve"] == true,
-                    "confirmation declined; source history retained"
-                );
+            if let Some(answer) = answered(job, kind, &serde_json::from_slice(&raw)?) {
+                answer?;
                 fs::remove_file(&response)?;
                 return Ok(());
             }
         }
     }
+}
+/// A recorded answer to the current confirmation: approved only while it has not expired
+/// (1.73.10: a yes read after `expires_at` is a decline).
+pub(super) fn answered(job: &Job, kind: &str, value: &Value) -> Option<Result<()>> {
+    (value["phase"] == kind && value["sequence"] == job.confirmation_seq).then(|| {
+        ensure!(
+            value["approve"] == true && !job.confirmation_expired(),
+            "{DECLINED}"
+        );
+        Ok(())
+    })
 }
 
 pub(super) async fn risks(paths: &Paths, job: &mut Job, detail: impl Into<String>) -> Result<()> {
@@ -1107,10 +1115,7 @@ pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
         if super::source_still_running(&job) {
             clear_stop_gate(paths, &job);
         }
-        if job.needs_rollback()
-            || (!job.source.inactive
-                && pane_state(paths, &job.source.pane).is_ok_and(|(dead, _)| dead))
-        {
+        if job.worker_recovers(paths) {
             if let Err(recovery_error) = recover_inner(paths, id).await {
                 // Recovery can persist partial progress before failing. Keep
                 // those flags instead of overwriting them with the worker's

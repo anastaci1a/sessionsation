@@ -1746,6 +1746,9 @@ pub fn jobs(paths: &Paths) -> Result<Vec<Job>> {
                 Err(LoadError::Parse(_)) => None,
             };
             if let Some(mut job) = loaded {
+                if job.confirmation_expired() {
+                    settle_expired(paths, &mut job);
+                }
                 if job.worker_stopped() {
                     job.phase = "failed".into();
                     job.detail = "The move worker stopped. The original history is preserved; requeue a running session or use recover for a stopped pane.".into();
@@ -1760,6 +1763,29 @@ pub fn jobs(paths: &Paths) -> Result<Vec<Job>> {
             .then_with(|| b.id.cmp(&a.id))
     });
     Ok(result)
+}
+/// What a declined confirmation (`api respond ID no`) leaves as the job's detail.
+pub(crate) const DECLINED: &str = "confirmation declined; source history retained";
+/// Contract 1.73.10: an expired confirmation without a worker is journaled declined, the source
+/// left running. A live worker declines it itself on its next tick (`movement::tick`); a job its
+/// worker would recover (side effects or a dead source pane) is left to the failed/recover path.
+fn settle_expired(paths: &Paths, job: &mut Job) {
+    if handoff_worker_alive(&job.id) || job.worker_recovers(paths) {
+        return;
+    }
+    let Ok(lock) = worker_lock(paths, &job.id) else {
+        return;
+    };
+    if lock.try_lock_exclusive().is_err()
+        || !load_job(paths, &job.id).is_ok_and(|j| j.confirmation_expired())
+    {
+        return;
+    }
+    (job.phase, job.detail) = ("cancelled".into(), DECLINED.into());
+    if save_job(paths, job).is_ok() && source_still_running(job) {
+        let thread = &job.source.thread_id;
+        let _ = catalog::clear_stop_intent_if_matches(paths, thread, Some(&job.id));
+    }
 }
 pub fn destination_tui_may_be_active(paths: &Paths, account: &str) -> bool {
     jobs(paths).map_or(true, |jobs| {
@@ -2298,6 +2324,10 @@ pub fn respond_move_sequence(
         "this move is not waiting for confirmation"
     );
     ensure!(
+        !job.confirmation_expired(), // 1.73.10: it settles as declined
+        "this move is not waiting for confirmation: its confirmation expired and was declined"
+    );
+    ensure!(
         sequence.is_none_or(|s| s == job.confirmation_seq),
         "the confirmation changed; refresh the move before answering"
     );
@@ -2320,6 +2350,11 @@ impl Job {
             self.created_at + TERMINATE_WAIT_SECONDS
         })
     }
+    /// Contract 1.73.10: waiting for a confirmation past its `expires_at` (stops only).
+    pub(crate) fn confirmation_expired(&self) -> bool {
+        self.phase.starts_with("awaiting_")
+            && self.expires_at().is_some_and(|at| daemon::now() > at)
+    }
     /// Not yet finished: queued, waiting, confirming or running.
     pub fn pending(&self) -> bool {
         !job_settled(&self.phase)
@@ -2332,6 +2367,13 @@ impl Job {
     /// failed and recover may take it.
     pub(crate) fn worker_stopped(&self) -> bool {
         self.pending() && self.past_start_grace() && !handoff_worker_alive(&self.id)
+    }
+    /// After a failed or cancelled worker: recover runs (a side effect to undo, or the source
+    /// pane is dead).
+    pub(crate) fn worker_recovers(&self, paths: &Paths) -> bool {
+        self.needs_rollback()
+            || (!self.source.inactive
+                && pane_state(paths, &self.source.pane).is_ok_and(|(dead, _)| dead))
     }
     /// A side effect recover must undo before a retry (or after a failed worker).
     fn needs_rollback(&self) -> bool {

@@ -126,3 +126,104 @@ async fn a_stop_waiting_for_idle_expires_and_releases_its_stop_gate() {
     explicit.expires_at = now + 7;
     assert_eq!(explicit.expires_at(), Some(now + 7));
 }
+
+/// Contract 1.73.10: a stop left awaiting a confirmation past `expires_at` settles as a decline,
+/// in its worker (tick) and on a read or the supervisor sweep (both `jobs`); never approved.
+#[tokio::test]
+async fn an_expired_confirmation_settles_as_declined_and_never_signals_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: dir.path().join("state"),
+        runtime: dir.path().join("runtime"),
+    };
+    let mut source = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let start = process_info(source.id()).unwrap().start_time;
+    let now = daemon::now();
+    let thread = uuid::Uuid::new_v4().to_string();
+    let awaiting = |phase: &str, created_at: i64| {
+        let mut j = job("terminate", phase, created_at, &thread);
+        (j.id, j.expires_at, j.confirmation_seq) =
+            (uuid::Uuid::new_v4().to_string(), created_at + 1800, 1);
+        (j.source.pid, j.source.start_time) = (source.id(), start);
+        j
+    };
+    // The worker's own wait declines it on its next tick, for every awaiting_* phase.
+    for phase in [
+        "awaiting_background_approval",
+        "awaiting_pause_confirmation",
+        "awaiting_risk_confirmation",
+    ] {
+        let error = tick(&paths, &awaiting(phase, now - 1801))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), DECLINED);
+        tick(&paths, &awaiting(phase, now - 1799)).await.unwrap();
+    }
+    // Moves without a deadline keep waiting for an answer.
+    let mut account = awaiting("awaiting_risk_confirmation", now - 10 * 1800);
+    account.kind = "account".into();
+    tick(&paths, &account).await.unwrap();
+
+    // A yes read after expiry is a decline; before it, an approval.
+    let expired = awaiting("awaiting_background_approval", now - 1801);
+    let fresh = awaiting("awaiting_background_approval", now);
+    let yes = json!({"phase":"awaiting_background_approval","sequence":1,"approve":true});
+    let late = answered(&expired, "awaiting_background_approval", &yes).unwrap();
+    assert_eq!(late.unwrap_err().to_string(), DECLINED);
+    answered(&fresh, "awaiting_background_approval", &yes)
+        .unwrap()
+        .unwrap();
+    assert!(answered(&fresh, "awaiting_pause_confirmation", &yes).is_none());
+    // `api respond` refuses an expired confirmation, so no late yes is recorded.
+    save_job(&paths, &expired).unwrap();
+    save_job(&paths, &fresh).unwrap();
+    let refused = respond_move_sequence(&paths, &expired.id, true, Some(1)).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("this move is not waiting for confirmation")
+    );
+    assert!(
+        !jobs_dir(&paths)
+            .unwrap()
+            .join(format!("{}.response", expired.id))
+            .exists()
+    );
+    respond_move_sequence(&paths, &fresh.id, false, Some(1)).unwrap();
+
+    // Without a worker, a read journals the decline and frees the session.
+    super::super::catalog::set_stop_intent(&paths, &thread, Some(expired.id.clone())).unwrap();
+    let read = jobs(&paths).unwrap();
+    let find = |id: &str| read.iter().find(|j| j.id == id).unwrap().clone();
+    let (settled, waiting) = (find(&expired.id), find(&fresh.id));
+    assert_eq!(
+        (settled.phase.as_str(), settled.detail.as_str()),
+        ("cancelled", DECLINED)
+    );
+    assert!(!settled.pending() && !settled.pause_approved && !settled.risks_approved);
+    let journal = load_job(&paths, &expired.id).unwrap();
+    assert_eq!(
+        (journal.phase.as_str(), journal.detail.as_str()),
+        ("cancelled", DECLINED)
+    );
+    assert!(
+        super::super::catalog::stop_intent(&paths, &thread)
+            .unwrap()
+            .is_none()
+    );
+    // A confirmation still within its window is untouched.
+    assert_eq!(waiting.phase, "awaiting_background_approval");
+    let journal = load_job(&paths, &fresh.id).unwrap();
+    assert_eq!(
+        (journal.phase, journal.confirmation_seq),
+        (fresh.phase.clone(), 1)
+    );
+    // The source was never signalled.
+    assert!(source.try_wait().unwrap().is_none());
+    assert!(source_still_running(&settled));
+    source.kill().unwrap();
+    source.wait().unwrap();
+}

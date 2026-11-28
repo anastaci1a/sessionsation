@@ -169,7 +169,7 @@ pub async fn read(client: &Client, home: &Path, account: &str, force: bool, rene
     note_attempt(home, &result);
     let mut result = result;
     result["attempted"] = json!(true);
-    result["retryable"] = json!(!ok && code != "AUTH_REQUIRED");
+    result["retryable"] = json!(!ok && code != "AUTH_REQUIRED" && code != "USAGE_READ_FORBIDDEN");
     result
 }
 
@@ -198,6 +198,11 @@ async fn send(client: &Client, home: &Path, account: &str, renew: Renew) -> Resu
             anyhow::bail!("USAGE_READ_FAILED: the Claude usage endpoint gave {e}; retry")
         }
     };
+    // Contract 1.73.10: a refusal of an accepted login (401 is AUTH_STALE above) is not retried.
+    ensure!(
+        response.status != 403,
+        "USAGE_READ_FORBIDDEN: the Claude usage endpoint refused this account (HTTP 403)"
+    );
     ensure!(
         response.status == 200,
         "USAGE_READ_FAILED: the Claude usage endpoint answered HTTP {}; retry",

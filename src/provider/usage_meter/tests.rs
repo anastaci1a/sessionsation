@@ -241,3 +241,81 @@ fn upstream_identity_rereads_a_replaced_file_with_the_same_mtime_and_len() {
         json!(format!("{:x}", Sha256::digest("codex:FIXTURE-B")))
     );
 }
+
+/// Contract 1.73.10: `last_read_error` is the stored failed attempt; a stale meter's reason keeps
+/// its age wording and names the failure; a successful (or no) attempt is null.
+#[test]
+fn a_failed_last_read_is_on_the_meter_and_in_a_stale_reason() {
+    let now = crate::daemon::now();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    std::fs::create_dir(home.join(".sessionsation")).unwrap();
+    let usage = |at: i64| {
+        json!({"short":{"used_percent":31.0,"resets_at":now+100,"observed_at":at,"source":"oauth"},
+            "weekly":{"used_percent":56.5,"resets_at":now+1000,"observed_at":at,"source":"oauth"},"observed_at":at})
+    };
+    let meter = |provider: ProviderId, at: i64, attempt: Option<Value>| {
+        let file = home.join(".sessionsation/usage-read.json");
+        let _ = std::fs::remove_file(&file);
+        if let Some(a) = attempt {
+            std::fs::write(&file, a.to_string()).unwrap();
+        }
+        let mut m = of(provider, &usage(at), now, 300);
+        from_home(provider, home, &mut m);
+        m
+    };
+    let stale = now - 3600;
+    let age = "the last reading is 3600 s old and no newer one has been recorded";
+    for (code, message) in [
+        (
+            "USAGE_READ_FORBIDDEN",
+            "USAGE_READ_FORBIDDEN: the Claude usage endpoint refused this account (HTTP 403)",
+        ),
+        (
+            "AUTH_STALE",
+            "AUTH_STALE: the API refused the stored token (HTTP 401)",
+        ),
+        (
+            "USAGE_READ_FAILED",
+            "USAGE_READ_FAILED: the Claude usage endpoint answered HTTP 500; retry",
+        ),
+    ] {
+        let attempt = json!({"attempted_at":now - 30,"ok":false,"code":code,"message":message});
+        let m = meter(ProviderId::Claude, stale, Some(attempt.clone()));
+        assert_eq!(
+            m["last_read_error"],
+            json!({"code":code,"message":message,"attempted_at":now - 30})
+        );
+        assert_eq!(
+            m["reason"],
+            format!("{age}; the last read failed: {message}")
+        );
+        // A fresh meter keeps its null reason but still carries the error.
+        let m = meter(ProviderId::Claude, now - 5, Some(attempt));
+        assert_eq!(
+            (m["reason"].clone(), m["last_read_error"]["code"].clone()),
+            (Value::Null, json!(code))
+        );
+    }
+    let ok = json!({"attempted_at":now - 30,"ok":true,"code":null,"message":null});
+    let in_flight = json!({"attempted_at":now - 30,"ok":null,"code":null,"message":null});
+    for attempt in [Some(ok), Some(in_flight), None] {
+        let m = meter(ProviderId::Claude, stale, attempt);
+        assert_eq!(
+            (m["last_read_error"].clone(), m["reason"].clone()),
+            (Value::Null, json!(age))
+        );
+    }
+    // Providers that store no attempt record are always null.
+    let failed = json!({"attempted_at":now,"ok":false,"code":"USAGE_READ_FAILED","message":"x"});
+    for provider in [
+        ProviderId::Codex,
+        ProviderId::Gemini,
+        ProviderId::Antigravity,
+    ] {
+        assert_eq!(
+            meter(provider, stale, Some(failed.clone()))["last_read_error"],
+            Value::Null
+        );
+    }
+}

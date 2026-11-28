@@ -1071,7 +1071,12 @@ Every result has the same keys (`capabilities.stop_result`): `id`, `kind`,
   null; `signal:"SIGTERM"` once complete). A stop still waiting for idle
   (`waiting_for_*` phases) gives up after 1800 s (`TERMINATE_WAIT_SECONDS`, from
   `created_at`): it fails "the stop request expired while waiting for the session to
-  become idle; nothing was stopped" and releases its stop gate. A cancelled or failed
+  become idle; nothing was stopped" and releases its stop gate. A stop awaiting a
+  confirmation (`awaiting_*`) past the same `expires_at` settles as `api respond ID no`
+  does (`cancelled`, "confirmation declined; source history retained", source left
+  running) within one worker tick, or without a worker on the next read or supervisor sweep
+  (one that needs recovery is left to recover); a later `api respond` is refused and
+  nothing is auto-approved. A cancelled or failed
   stop job releases its own gate while the exact source process still runs (reads heal
   an already-stale gate), so a session that kept running is not left
   `explicit_resume_required`; a completed stop keeps its gate, another job's gate is
@@ -2695,8 +2700,14 @@ contacts a provider) carry `usage.meter`:
   while the supervisor runs, unbounded while it is down; see `snapshot.fresh`).
 - The row's `read` (`api usage`) or `meter_read` (`api account limits`) is
   `{attempted, ok, code|reason, message, attempted_at, retryable}` or null when no
-  read was needed; codes `AUTH_REQUIRED`, `AUTH_STALE`, `USAGE_READ_FAILED`. A failed
+  read was needed; codes `AUTH_REQUIRED`, `AUTH_STALE`, `USAGE_READ_FAILED`, `USAGE_READ_FORBIDDEN`. A failed
   read keeps the last value.
+- `meter.last_read_error` (1.73.10, every provider): `{code, message, attempted_at}` of
+  the stored last read attempt (background or on demand) when it failed, else null
+  (Codex, Gemini and Antigravity store none). A meter that is not fresh then ends its
+  `reason` with `; the last read failed: <message>`. An HTTP 403 from the Claude usage
+  endpoint to an accepted login is `USAGE_READ_FORBIDDEN` (`retryable:false`: the
+  endpoint refused this account); 401 stays `AUTH_STALE`.
 - `api usage` rows keep `account`, `state`, `fresh`, `source`, `semantics`,
   `observed_at`, `age_seconds`, `claude_version`, `short`, `weekly` (each with its own
   `observed_at` and `age_seconds`), `exhausted`, and add `account_id`, `provider`,

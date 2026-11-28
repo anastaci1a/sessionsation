@@ -4394,3 +4394,78 @@ async fn codex_stop_with_disable_auto_start_disables_it_when_the_stop_is_admitte
     assert_eq!(again["result"]["already_stopped"], true, "{again}");
     assert_eq!(again["result"]["auto_start"]["mode"], "disabled");
 }
+
+/// Contract 1.73.10: an expired confirmation without a worker settles as declined on a read,
+/// except when its source pane is dead: recover must run, so it keeps the failed/recover path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_confirmation_with_a_dead_source_pane_is_left_to_recover() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new().await;
+    let dead = tmux(
+        &f.socket,
+        &[
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-s",
+            "codex-expired",
+            "tmux set-option -p remain-on-exit on; exit",
+        ],
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    while tmux(
+        &f.socket,
+        &["display-message", "-p", "-t", &dead, "#{pane_dead}"],
+    ) != "1"
+    {
+        assert!(Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let jobs = f.paths.root.join(sessionsation::layout::HANDOFF_JOBS);
+    fs::create_dir_all(&jobs).unwrap();
+    fs::set_permissions(&jobs, fs::Permissions::from_mode(0o700)).unwrap();
+    let now = daemon::now();
+    let write = |pane: &str| {
+        let mut job: Value =
+            serde_json::from_str(include_str!("fixtures/handoff-jobs/terminate-waiting.json"))
+                .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        job["id"] = json!(id);
+        job["phase"] = json!("awaiting_background_approval");
+        (
+            job["created_at"],
+            job["expires_at"],
+            job["confirmation_seq"],
+        ) = (json!(now - 1900), json!(now - 100), json!(1));
+        (job["source"]["pane"], job["source"]["pid"]) = (json!(pane), json!(0));
+        job["source"]["thread_id"] = json!(uuid::Uuid::new_v4().to_string());
+        fs::write(jobs.join(format!("{id}.json")), job.to_string()).unwrap();
+        id
+    };
+    let (on_dead, on_missing) = (write(&dead), write("%999999"));
+    let moves = f.invoke(&["moves"]);
+    let phase = |id: &str| {
+        let listed = moves
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["id"] == id)
+            .unwrap()["phase"]
+            .clone();
+        let raw: Value =
+            serde_json::from_slice(&fs::read(jobs.join(format!("{id}.json"))).unwrap()).unwrap();
+        (listed, raw["phase"].clone())
+    };
+    assert_eq!(
+        phase(&on_missing),
+        (json!("cancelled"), json!("cancelled")),
+        "{moves}"
+    );
+    assert_eq!(
+        phase(&on_dead),
+        (json!("failed"), json!("awaiting_background_approval")),
+        "{moves}"
+    );
+}
