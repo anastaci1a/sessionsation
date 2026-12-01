@@ -20,6 +20,7 @@ and package history are in Git.
 
 ## Versions
 
+- **1.74.0** Consolidation release (redesign pass 2 bundle): no behaviour or contract change; src_lines 84,352 → 83,496.
 - **1.73.1** A new launch left `uncertain` that is provably dead (worker gone, no process carries the session id, no conversation bound) settles `failed` with a `settled: launch worker gone, no session was bound` detail and frees its name, on `api launch status` and on a retry with that name; otherwise the `SESSION_NAME_EXISTS` names the holding launch ([launch acknowledgement](contract.md#launch-acknowledgement-and-abandoning-uncertain-operations)).
 - **1.73.2** Headless runs (all providers), hosted Claude, `claude attach` and the private stdio Codex app-server get the same temp variables; `capabilities.session_tmp.covers`.
 - **1.73.3** A `queued` archive, restore or delete whose worker never recorded itself (over 10 s, `.lock` free) is started once more by the supervisor, then `failed`; a failed worker spawn fails the record; `api abandon-operation` ends one whose recorded worker is gone. No new code or phase.
