@@ -134,13 +134,22 @@ async fn orphaned_question(f: &Fixture) -> (String, PathBuf) {
     assert!(ok, "{first}");
     let id = first["result"]["id"].as_str().unwrap().to_owned();
     f.wait(&id, "awaiting_background_approval").await;
+    let path = kill_worker(f, &id).await;
+    let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    job["created_at"] = json!(job["created_at"].as_i64().unwrap() - 30);
+    fs::write(&path, job.to_string()).unwrap();
+    (id, path)
+}
+
+/// Ends the job's handoff worker and returns the job's journal path.
+async fn kill_worker(f: &Fixture, id: &str) -> PathBuf {
     let worker = fs::read_dir("/proc")
         .unwrap()
         .flatten()
         .find(|e| {
             fs::read(e.path().join("cmdline")).is_ok_and(|c| {
                 let c = String::from_utf8_lossy(&c);
-                c.contains("handoff-worker") && c.contains(&id)
+                c.contains("handoff-worker") && c.contains(id)
             })
         })
         .map(|e| e.file_name().to_string_lossy().parse::<i32>().unwrap())
@@ -151,15 +160,155 @@ async fn orphaned_question(f: &Fixture) -> (String, PathBuf) {
         assert!(Instant::now() < until, "the worker did not exit");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let path = f
-        .paths
+    f.paths
         .root
         .join(sessionsation::layout::HANDOFF_JOBS)
-        .join(format!("{id}.json"));
+        .join(format!("{id}.json"))
+}
+
+/// The live incident of 1.73.13: a stop journaled `queued` whose worker never started (no
+/// `<id>.worker-lock`), `age` seconds old. Its question is gone, so a new worker ends the session.
+async fn unstarted_stop(f: &Fixture, age: i64) -> (String, PathBuf) {
+    let (id, path) = orphaned_question(f).await;
+    // Lock first: a queued job with a worker lock and no worker is one the sweep fails.
+    fs::remove_file(path.with_extension("worker-lock")).unwrap();
+    f.a.lock().unwrap().background = false;
     let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    job["created_at"] = json!(job["created_at"].as_i64().unwrap() - 30);
+    job["phase"] = json!("queued");
+    job["detail"] = json!("Verifying the selected conversation before handoff.");
+    job["confirmation_seq"] = json!(0);
+    job["created_at"] = json!(daemon::now() - age);
     fs::write(&path, job.to_string()).unwrap();
     (id, path)
+}
+
+fn phase(path: &Path) -> Value {
+    serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["phase"].clone()
+}
+
+/// Rapid repeat stops join the stop whose worker never started and start it: one job, which
+/// ends the session (1.73.12 joined it and left it queued for ever).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rapid_repeat_stops_start_the_stop_whose_worker_never_started() {
+    let f = Fixture::new().await;
+    let (id, _) = unstarted_stop(&f, 0).await;
+    for _ in 0..2 {
+        let s = session(&f);
+        let (sid, g) = (s["id"].as_str().unwrap(), s["generation"].as_str().unwrap());
+        let (ok, again) = run(&f, &["stop", "--session", sid, "--expected-generation", g]);
+        assert!(ok, "{again}");
+        // Joined, or (once that job ended the session) already stopped: never a second job.
+        let r = &again["result"];
+        assert!(
+            r["id"] == id.as_str() || r["already_stopped"] == true,
+            "{again}"
+        );
+    }
+    f.wait(&id, "complete").await;
+    let jobs = f.paths.root.join(sessionsation::layout::HANDOFF_JOBS);
+    let count = fs::read_dir(&jobs)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .count();
+    assert_eq!(count, 1);
+    assert_eq!(session(&f)["pending_operations"], json!([]));
+}
+
+/// The supervisor sweep starts a stop whose worker never started once it is past the grace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sweep_starts_a_stop_whose_worker_never_started() {
+    let f = Fixture::new().await;
+    let (id, _) = unstarted_stop(&f, 30).await;
+    // `moves` reads the job only; the daemon's sweep starts its worker.
+    f.wait(&id, "complete").await;
+}
+
+/// `api cancel-operation` settles a queued stop no worker runs at once (1.73.12 only wrote a
+/// cancel request that nothing read).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_stop_without_a_worker_is_cancelled_at_once() {
+    let f = Fixture::new().await;
+    let (id, path) = unstarted_stop(&f, 0).await;
+    let (ok, v) = run(&f, &["cancel-operation", &id]);
+    assert!(ok, "{v}");
+    let job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(job["phase"], "cancelled", "{job}");
+    assert_eq!(job["detail"], "move cancelled; source history retained");
+    assert_eq!(session(&f)["pending_operations"], json!([]));
+    assert_eq!(session(&f)["availability"], "running");
+}
+
+/// A queued stop whose worker died, on a session that exited meanwhile: `state` (live and
+/// cached) lists the job admission refuses for, unresolved with `api recover ID`; the archive
+/// refusal names it with the same command; recover settles it and the archive runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_worker_died_is_listed_and_named_alike_until_recovered() {
+    let f = Fixture::new().await;
+    let (id, path) = orphaned_question(&f).await;
+    f.a.lock().unwrap().threads.get_mut(ID).unwrap()["historyMode"] = json!("paginated");
+    let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let pane = job["source"]["pane"].as_str().unwrap().to_owned();
+    let pane = pane.as_str();
+    tmux(
+        &f.socket,
+        &["set-option", "-p", "-t", pane, "remain-on-exit", "on"],
+    );
+    unsafe { libc::kill(job["source"]["pid"].as_i64().unwrap() as i32, libc::SIGKILL) };
+    let until = Instant::now() + Duration::from_secs(10);
+    while tmux(
+        &f.socket,
+        &["display-message", "-p", "-t", pane, "#{pane_dead}"],
+    ) != "1"
+    {
+        assert!(Instant::now() < until, "the source pane did not die");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Only now (the pane is dead) queued: the sweep fails one whose source still runs.
+    job["phase"] = json!("queued");
+    fs::write(&path, job.to_string()).unwrap();
+    let resolve = format!("api recover {id}");
+    let listed = json!([{"id":id,"kind":"stop","phase":"failed","created_at":job["created_at"],
+        "expires_at":job["expires_at"],"unresolved":true,"question":null,"confirmation_seq":null,
+        "resolve":resolve}]);
+    let s = session(&f);
+    assert_eq!(s["pending_operations"], listed, "{s}");
+    let cached = f.invoke(&["api", "state", "--cached"])["result"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["conversation_id"] == ID)
+        .unwrap()["pending_operations"]
+        .clone();
+    assert_eq!(cached, listed);
+    let archive = |s: &Value, request: &str| {
+        let sid = s["id"].as_str().unwrap();
+        let g = s["generation"].as_str().unwrap();
+        let args = ["archive", "--session", sid, "--expected-generation", g];
+        run(
+            &f,
+            &[&args[..], &["--request-id", request, "--confirm", sid]].concat(),
+        )
+    };
+    let (ok, v) = archive(&s, "acacacac-acac-4cac-8cac-acacacacacac");
+    assert!(!ok, "{v}");
+    let named = format!("operation {id} (stop, phase failed); its worker is gone: {resolve}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().ends_with(&named),
+        "{v}"
+    );
+    assert_eq!(
+        phase(&path),
+        "queued",
+        "the sweep leaves a dead source pane to recover"
+    );
+    let (ok, v) = run(&f, &["recover", &id]);
+    assert!(ok, "{v}");
+    assert_eq!(phase(&path), "complete");
+    let s = session(&f);
+    assert_eq!(s["pending_operations"], json!([]), "{s}");
+    let (ok, v) = archive(&s, "adadadad-adad-4dad-8dad-adadadadadad");
+    assert!(ok, "{v}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

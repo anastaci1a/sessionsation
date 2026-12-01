@@ -20,6 +20,8 @@ pub(crate) struct Pending {
     pub phase: String,
     /// 1.73.12: a handoff job waiting for an answer: its confirmation sequence and expiry.
     pub answer: Option<(u64, Option<i64>)>,
+    /// 1.73.13: a handoff job whose worker is gone; `api recover ID` settles it.
+    pub recover: bool,
 }
 impl Pending {
     /// The command that answers a job waiting for an answer (1.73.12).
@@ -49,6 +51,7 @@ impl Pending {
                 "; api recover it or api abandon-operation it (operator) to unblock the session"
                     .into()
             }
+            _ if self.recover => format!("; its worker is gone: api recover {}", self.id),
             (Some(respond), Some((_, at))) => format!(
                 "; it waits for an answer: {respond}{}",
                 at.map_or(String::new(), |at| format!(
@@ -221,6 +224,7 @@ fn judge(
             kind: kind_of(directory),
             phase: r["phase"].as_str().unwrap_or("unknown").into(),
             answer: None,
+            recover: false,
         })
     };
     // raw-path: a journal directory constant, not a filesystem path
@@ -325,19 +329,22 @@ pub(crate) fn ensure_no_handoff(paths: &Paths, thread: &str, own: Option<&str>) 
             .as_str()
             .is_some_and(crate::external::job_settled);
         if r["source"]["thread_id"] == thread && r["id"].as_str() != own && !settled {
-            // 1.73.12: named like every other blocker, with how a waiting job is answered.
+            // 1.73.12: named like every other blocker, with how a waiting job is answered;
+            // 1.73.13: as `state` lists it (an expired question settles, a dead worker reads failed).
             let id = r["id"].as_str().unwrap_or_default();
             let phase = r["phase"].as_str().unwrap_or("unknown").into();
-            let (kind, answer) = ("move", None);
-            let p = crate::external::load_job(paths, id).map_or_else(
-                |_| Pending {
+            let (kind, answer, recover) = ("move", None, false);
+            let p = match crate::external::observed_job(paths, id) {
+                Ok(j) if !j.pending() && !j.stalled => continue,
+                Ok(j) => j.blocker(),
+                Err(_) => Pending {
                     id: id.into(),
                     kind,
                     phase,
                     answer,
+                    recover,
                 },
-                |j| j.blocker(),
-            );
+            };
             anyhow::bail!("{}", p.message());
         }
     }

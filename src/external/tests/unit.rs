@@ -464,6 +464,7 @@ fn inactive_discovery_prefers_longest_consistent_copy() {
         pane_closed: None,
         pane_close_reason: None,
         resumed: None,
+        stalled: false,
     };
     prior.source.pane = "%29".into();
     let mut live = latest.clone();

@@ -546,7 +546,10 @@ waiting for an answer that can still be given (`awaiting_*`: a stop before `expi
 (`operation ID (KIND, phase PHASE); ...`), and since 1.73.12 every lifecycle refusal
 caused by a queued job of the conversation does too (also `SESSION_ACTIVE` and
 `OPERATION_POLICY_CONFLICT`, codes unchanged), adding for one waiting for an answer
-`it waits for an answer: api respond ID yes|no --sequence N before expires_at T`. A
+`it waits for an answer: api respond ID yes|no --sequence N before expires_at T`.
+Since 1.73.13 a handoff job whose worker is gone (read `failed`, its journal unfinished) is
+listed with `unresolved:true` and `resolve` `api recover ID`, and its refusals end
+`its worker is gone: api recover ID` (codes unchanged). A
 refusal by a concurrent admission whose operation is not journaled yet says it cannot be named.
 
 ### Session meters and session id
@@ -619,7 +622,13 @@ so closing a requesting viewer does not stop their work. v1 operations wait for
 positive idle state, send no steer and do not automatically continue work.
 Risk/background-stop consent is separate. `api respond OPERATION-ID yes|no
 --sequence CURRENT-SEQUENCE` rejects stale confirmations. `api cancel-operation
-OPERATION-ID` requests cancellation before an unsafe transition.
+OPERATION-ID` requests cancellation before an unsafe transition. Since 1.73.13 it settles a
+handoff job no worker runs at once (`cancelled`), or refuses naming `api recover ID` when the
+job changed something recover must undo. A handoff job journaled `queued` that no worker ever
+took is started by a repeat of the same request (which joins it) or once by the supervisor sweep
+after the 10 s start grace; a `queued` job still left without a worker fails "The handoff worker
+stopped before the job started; nothing was stopped or changed." (one whose source pane died is
+left to recover).
 
 `api operations` lists v1 lifecycle, launch, resume, compaction, model-change,
 account-rename, reset-credit, auto-start and local account deletion operations; it

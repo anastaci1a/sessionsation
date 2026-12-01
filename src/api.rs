@@ -24,8 +24,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 73;
-pub const CONTRACT_PATCH: u32 = 12;
-pub const CONTRACT_VERSION: &str = "1.73.12";
+pub const CONTRACT_PATCH: u32 = 13;
+pub const CONTRACT_VERSION: &str = "1.73.13";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2553,7 +2553,8 @@ pub async fn snapshot_monitor(paths: Paths) {
         let p = paths.clone(); // 1.73.3: start workerless queued conversation operations
         let _ = tokio::task::spawn_blocking(move || {
             let _ = external::archiving::start_stalled(&p);
-            external::jobs(&p) // 1.73.10: settles expired confirmations as declined
+            // 1.73.10: settles expired confirmations as declined; 1.73.13: workerless queued jobs
+            external::sweep_jobs(&p)
         })
         .await;
         refresh_snapshot_if_due(&paths).await;
@@ -2724,11 +2725,12 @@ fn overlay_codex_usage(value: &mut Value, status: Option<&Value>, now: i64, stal
 fn pending_operations(jobs: &[external::Job], thread: &str) -> Value {
     json!(
         jobs.iter()
-            .filter(|j| j.pending() && j.source.thread_id == thread)
+            .filter(|j| (j.pending() || j.stalled) && j.source.thread_id == thread)
             .map(|j| {
                 let p = j.blocker();
+                let resolve = p.respond().or_else(|| p.recover.then(|| format!("api recover {}", j.id)));
                 json!({"id":j.id,"kind":p.kind,"phase":j.phase,"created_at":j.created_at,"expires_at":j.expires_at(),
-                "unresolved":false,"question":p.answer.map(|_| &j.detail),"confirmation_seq":p.answer.map(|(seq, _)| seq),"resolve":p.respond()})
+                "unresolved":p.recover,"question":p.answer.map(|_| &j.detail),"confirmation_seq":p.answer.map(|(seq, _)| seq),"resolve":resolve})
             })
             .collect::<Vec<_>>()
     )

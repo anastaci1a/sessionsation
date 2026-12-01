@@ -550,6 +550,9 @@ pub struct Job {
     /// 1.73.12: the question (phase, text) an answer restarted this worker for; not journaled.
     #[serde(skip)]
     pub resumed: Option<(String, String)>,
+    /// 1.73.13: read `failed` by [`jobs`] because its worker is gone; the journal is unfinished.
+    #[serde(skip)]
+    pub stalled: bool,
 }
 fn default_job_kind() -> String {
     "account".into()
@@ -1744,15 +1747,8 @@ pub fn jobs(paths: &Paths) -> Result<Vec<Job>> {
                 Err(LoadError::Io(e)) => return Err(e.into()),
                 Err(LoadError::Parse(_)) => None,
             };
-            if let Some(mut job) = loaded {
-                if job.confirmation_expired() {
-                    settle_expired(paths, &mut job);
-                }
-                if job.worker_stopped() {
-                    job.phase = "failed".into();
-                    job.detail = "The move worker stopped. The original history is preserved; requeue a running session or use recover for a stopped pane.".into();
-                }
-                result.push(job);
+            if let Some(job) = loaded {
+                result.push(observed(paths, job));
             }
         }
     }
@@ -1762,6 +1758,64 @@ pub fn jobs(paths: &Paths) -> Result<Vec<Job>> {
             .then_with(|| b.id.cmp(&a.id))
     });
     Ok(result)
+}
+/// A job as every reader sees it: an expired confirmation settles declined, and one whose
+/// worker is gone past the start grace reads `failed` (`stalled`; never written here).
+fn observed(paths: &Paths, mut job: Job) -> Job {
+    if job.confirmation_expired() {
+        settle_expired(paths, &mut job);
+    }
+    if job.worker_stopped() {
+        job.stalled = true;
+        job.phase = "failed".into();
+        job.detail = "The move worker stopped. The original history is preserved; requeue a running session or use recover for a stopped pane.".into();
+    }
+    job
+}
+/// 1.73.13: job `id` as [`jobs`] reads it, for a refusal naming it.
+pub(crate) fn observed_job(paths: &Paths, id: &str) -> Result<Job> {
+    Ok(observed(paths, load_job(paths, id)?))
+}
+/// 1.73.13: what a `queued` job left without a worker ends as: nothing was stopped or changed.
+const NOT_STARTED: &str = "The handoff worker stopped before the job started; nothing was stopped or changed. Request it again if it is still wanted.";
+/// Some worker took (or [`start_again`] marked) the job's `<id>.worker-lock`.
+fn worker_started(paths: &Paths, id: &str) -> bool {
+    jobs_dir(paths).is_ok_and(|d| d.join(format!("{id}.worker-lock")).exists())
+}
+/// A `queued` job that no worker runs and none ever took (its enqueuer or worker died first).
+fn unstarted(paths: &Paths, job: &Job) -> bool {
+    job.phase == "queued" && !worker_started(paths, &job.id) && !handoff_worker_alive(&job.id)
+}
+/// 1.73.13: one more worker for an [`unstarted`] job; creating its worker lock marks the try.
+fn start_again(paths: &Paths, id: &str) -> Result<()> {
+    worker_lock(paths, id)?;
+    spawn_worker(paths, id)
+}
+/// 1.73.13 (supervisor sweep, as 1.73.3 for conversation operations): a `queued` job whose
+/// worker is gone past the start grace gets one more worker if none ever took it and no other
+/// job holds its conversation; otherwise it fails as its worker would have (one that changed
+/// something or whose source pane died is left to recover).
+pub fn sweep_jobs(paths: &Paths) -> Result<()> {
+    let _queue = crate::paths::lock_existing_parent(&jobs_dir(paths)?.join("queue.lock"))?;
+    let listed = jobs(paths)?;
+    for job in listed.iter().filter(|j| j.stalled) {
+        let Ok(raw) = load_job(paths, &job.id) else {
+            continue;
+        };
+        let thread = &raw.source.thread_id;
+        let other = listed
+            .iter()
+            .any(|o| o.id != raw.id && o.pending() && &o.source.thread_id == thread);
+        let fresh = unstarted(paths, &raw);
+        if fresh && !other {
+            let _ = start_again(paths, &raw.id);
+        } else if raw.phase == "queued" && (fresh || !raw.worker_recovers(paths)) {
+            settle_job(paths, &mut raw.clone(), "failed", NOT_STARTED, |j| {
+                j.phase == "queued"
+            });
+        }
+    }
+    Ok(())
 }
 /// What a declined confirmation (`api respond ID no`) leaves as the job's detail.
 pub(crate) const DECLINED: &str = "confirmation declined; source history retained";
@@ -1775,8 +1829,21 @@ fn settle_expired(paths: &Paths, job: &mut Job) {
 pub(crate) const CANCELLED: &str = "move cancelled; source history retained";
 /// 1.73.12: a stop asking with no worker left is settled here by a no or a cancel (`settle`);
 /// a yes, or one its worker would recover, starts a worker that takes it (`movement::worker`).
+/// 1.73.13: a cancel of any other job no worker runs settles it here too, unless it changed
+/// something that recover must undo.
 fn unattended(paths: &Paths, job: &Job, settle: Option<&str>) -> Result<()> {
-    if !job.awaits_answer() || handoff_worker_alive(&job.id) {
+    if !job.pending() || handoff_worker_alive(&job.id) {
+        return Ok(());
+    }
+    if !job.awaits_answer() {
+        let Some(detail) = settle else {
+            return Ok(());
+        };
+        ensure!(!job.needs_rollback(), "{}", job.blocker().message());
+        let phase = &job.phase;
+        settle_job(paths, &mut job.clone(), "cancelled", detail, |j| {
+            &j.phase == phase
+        });
         return Ok(());
     }
     if let Some(detail) = settle {
@@ -1791,7 +1858,14 @@ fn unattended(paths: &Paths, job: &Job, settle: Option<&str>) -> Result<()> {
 /// [`settle_expired`] (as `detail`) once `due` holds for the journaled job under its free worker
 /// lock; 1.73.12: also a no or a cancel that no worker is left to read ([`unattended`]).
 fn settle_declined(paths: &Paths, job: &mut Job, detail: &str, due: impl Fn(&Job) -> bool) {
-    if handoff_worker_alive(&job.id) || job.worker_recovers(paths) {
+    if !job.worker_recovers(paths) {
+        settle_job(paths, job, "cancelled", detail, due);
+    }
+}
+/// Journals `job` as `phase` with `detail` once `due` holds for it under its free worker lock
+/// (never over a live worker); a settled stop releases its own gate while its source runs.
+fn settle_job(paths: &Paths, job: &mut Job, phase: &str, detail: &str, due: impl Fn(&Job) -> bool) {
+    if handoff_worker_alive(&job.id) {
         return;
     }
     let Ok(lock) = worker_lock(paths, &job.id) else {
@@ -1800,7 +1874,7 @@ fn settle_declined(paths: &Paths, job: &mut Job, detail: &str, due: impl Fn(&Job
     if lock.try_lock_exclusive().is_err() || !load_job(paths, &job.id).is_ok_and(|j| due(&j)) {
         return;
     }
-    (job.phase, job.detail) = ("cancelled".into(), detail.into());
+    (job.phase, job.detail) = (phase.into(), detail.into());
     if save_job(paths, job).is_ok() && source_still_running(job) {
         let thread = &job.source.thread_id;
         let _ = catalog::clear_stop_intent_if_matches(paths, thread, Some(&job.id));
@@ -1883,7 +1957,7 @@ pub fn is_current_account(paths: &Paths, source: &Instance, name: &str) -> bool 
 fn job_conflicts_with_source(paths: &Paths, job: &Job, source: &Instance) -> bool {
     let same = (!source.inactive && !job.source.inactive && job.source.pane == source.pane)
         || (!source.thread_id.is_empty() && job.source.thread_id == source.thread_id);
-    if !same || !job.pending() {
+    if !same || !(job.pending() || job.stalled) {
         return false;
     }
     if job.phase == "running_on_target" && !source.inactive && job.source.pane == source.pane {
@@ -1971,7 +2045,7 @@ pub async fn retry(paths: &Paths, id: &str) -> Result<Job> {
         !handoff_worker_alive(id),
         "the job is still finishing recovery; retry shortly"
     );
-    if job.needs_rollback() {
+    if job.needs_rollback() || job.stalled {
         recover(paths, id).await?;
     }
     let source = discover(paths).await?.into_iter().find(|s| s.thread_id == job.source.thread_id && crate::layout::same_home(&s.home, &job.source.home)).context("The original session is no longer in its original home. Open Sessions to choose its current copy.")?;
@@ -2115,17 +2189,7 @@ fn enqueue_with_id(
             "STALE_TARGET"
         );
     }
-    if let Some(existing) = jobs(paths)?
-        .into_iter()
-        .find(|j| job_conflicts_with_source(paths, j, &source))
-    {
-        let held = existing.blocker();
-        ensure!(automatic_id.is_none(), "{}", held.message());
-        ensure!(
-            !policy.non_steering || existing.non_steering,
-            "OPERATION_POLICY_CONFLICT: {}",
-            held.detail()
-        );
+    let same_request = |existing: &Job| {
         let same_relocation = match (&existing.relocation, &relocation) {
             (None, None) => true,
             (Some(a), Some(b)) => {
@@ -2136,8 +2200,40 @@ fn enqueue_with_id(
             }
             _ => false,
         };
+        existing.kind == kind && existing.target == target && same_relocation
+    };
+    while let Some(existing) = jobs(paths)?
+        .into_iter()
+        .find(|j| job_conflicts_with_source(paths, j, &source))
+    {
+        let held = existing.blocker();
+        let raw = load_job(paths, &existing.id)?;
+        // 1.73.13: no job is left queued without a worker. A repeat joins one none ever took
+        // and starts it; another whose worker is gone fails as that worker would have.
+        let fresh = unstarted(paths, &raw);
+        let joins = automatic_id.is_none() && same_request(&raw);
+        if fresh && joins && (!policy.non_steering || raw.non_steering) {
+            start_again(paths, &raw.id)?;
+            return Ok(raw);
+        }
+        if existing.stalled {
+            let detail = if fresh { NOT_STARTED } else { &existing.detail };
+            if fresh || !raw.worker_recovers(paths) {
+                settle_job(paths, &mut raw.clone(), "failed", detail, |j| {
+                    j.phase == raw.phase
+                });
+            }
+            ensure!(!load_job(paths, &raw.id)?.pending(), "{}", held.message());
+            continue;
+        }
+        ensure!(automatic_id.is_none(), "{}", held.message());
         ensure!(
-            existing.kind == kind && existing.target == target && same_relocation,
+            !policy.non_steering || existing.non_steering,
+            "OPERATION_POLICY_CONFLICT: {}",
+            held.detail()
+        );
+        ensure!(
+            same_request(&existing),
             "{}; it is a different request: cancel it before choosing another destination",
             held.message()
         );
@@ -2397,6 +2493,7 @@ impl Job {
             kind,
             phase,
             answer,
+            recover: self.stalled || self.worker_stopped(),
         }
     }
     /// Past the 10 s start grace of its worker (the dead-worker settle rule).

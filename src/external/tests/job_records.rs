@@ -182,3 +182,29 @@ async fn a_young_relocation_with_a_dead_worker_is_recovered_without_the_grace() 
         "{refused}"
     );
 }
+
+/// 1.73.13 sweep: a `queued` job whose worker took its lock and is gone fails as that worker
+/// would have; a young job and one past `queued` are left alone (the latter is recover's).
+#[test]
+fn the_sweep_fails_a_queued_job_its_worker_left() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let old = daemon::now() - 60;
+    for (id, at) in [("left", old), ("young", daemon::now()), ("waiting", old)] {
+        queued(&paths, id, "terminate", at);
+    }
+    for id in ["left", "waiting"] {
+        worker_lock(&paths, id).unwrap();
+    }
+    let mut waiting = load(&paths, "waiting");
+    waiting.phase = "waiting_for_idle".into();
+    save_job(&paths, &waiting).unwrap();
+    sweep_jobs(&paths).unwrap();
+    let left = load(&paths, "left");
+    assert_eq!(
+        (left.phase.as_str(), left.detail.as_str()),
+        ("failed", NOT_STARTED)
+    );
+    assert_eq!(load(&paths, "young").phase, "queued");
+    assert_eq!(load(&paths, "waiting").phase, "waiting_for_idle");
+}
