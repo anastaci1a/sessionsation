@@ -343,8 +343,11 @@ fn replay(paths: &Paths, request: &Target) -> Result<Option<Value>> {
 fn exclusive(paths: &Paths, thread: &str, own: &str) -> Result<((File, File), File)> {
     let admission = crate::lifecycle::admit(paths, thread, Some(own))?;
     crate::lifecycle::ensure_no_handoff(paths, thread, None)?;
-    let runtime = messaging_lock(paths, thread)
-        .map_err(|_| anyhow::anyhow!("SESSION_OPERATION_IN_PROGRESS"))?;
+    let runtime = messaging_lock(paths, thread).map_err(|e| {
+        anyhow::anyhow!(
+            "SESSION_OPERATION_IN_PROGRESS: the conversation is busy ({e}); retry shortly"
+        )
+    })?;
     Ok((runtime, admission))
 }
 pub async fn start(paths: &Paths, request: Target) -> Result<Value> {

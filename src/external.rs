@@ -1711,7 +1711,7 @@ fn job_path(paths: &Paths, id: &str) -> Result<PathBuf> {
 fn save_job(paths: &Paths, job: &Job) -> Result<()> {
     atomic_write(&job_path(paths, &job.id)?, &serde_json::to_vec_pretty(job)?)
 }
-fn load_job(paths: &Paths, id: &str) -> Result<Job> {
+pub(crate) fn load_job(paths: &Paths, id: &str) -> Result<Job> {
     Ok(serde_json::from_slice(&fs::read(job_path(paths, id)?)?)?)
 }
 /// The admitted journal marked failed: its worker never ran.
@@ -2032,12 +2032,13 @@ pub async fn queue_automatic(
                 && s.shared_server
         })
         .context("automatic move source changed; review before retrying")?;
-    ensure!(
-        !jobs(paths)?
-            .iter()
-            .any(|job| job_conflicts_with_source(paths, job, &source)),
-        "SESSION_OPERATION_IN_PROGRESS: another session operation is already in progress"
-    );
+    // 1.73.12: the refusal names the job that holds the conversation.
+    if let Some(held) = jobs(paths)?
+        .into_iter()
+        .find(|job| job_conflicts_with_source(paths, job, &source))
+    {
+        bail!("{}", held.blocker().message());
+    }
     enqueue_with_id(
         paths,
         source,
@@ -2100,13 +2101,12 @@ fn enqueue_with_id(
         .into_iter()
         .find(|j| job_conflicts_with_source(paths, j, &source))
     {
-        ensure!(
-            automatic_id.is_none(),
-            "SESSION_OPERATION_IN_PROGRESS: another session operation is already in progress"
-        );
+        let held = existing.blocker();
+        ensure!(automatic_id.is_none(), "{}", held.message());
         ensure!(
             !policy.non_steering || existing.non_steering,
-            "OPERATION_POLICY_CONFLICT"
+            "OPERATION_POLICY_CONFLICT: {}",
+            held.detail()
         );
         let same_relocation = match (&existing.relocation, &relocation) {
             (None, None) => true,
@@ -2120,8 +2120,8 @@ fn enqueue_with_id(
         };
         ensure!(
             existing.kind == kind && existing.target == target && same_relocation,
-            "SESSION_OPERATION_IN_PROGRESS: a different move is already queued for this conversation ({}); cancel it before choosing another destination",
-            existing.id
+            "{}; it is a different request: cancel it before choosing another destination",
+            held.message()
         );
         return Ok(existing);
     }
@@ -2358,6 +2358,26 @@ impl Job {
     /// Not yet finished: queued, waiting, confirming or running.
     pub fn pending(&self) -> bool {
         !job_settled(&self.phase)
+    }
+    /// 1.73.12: this job as the blocker a refusal or `pending_operations` names (public kind).
+    pub(crate) fn blocker(&self) -> crate::lifecycle::Pending {
+        let kind = match self.kind.as_str() {
+            "terminate" => "stop",
+            "account" => "switch",
+            "pause" => "pause",
+            "restart" => "restart",
+            "directory" => "directory",
+            _ => "move",
+        };
+        let asks = self.phase.starts_with("awaiting_");
+        let answer = asks.then(|| (self.confirmation_seq, self.expires_at()));
+        let (id, phase) = (self.id.clone(), self.phase.clone());
+        crate::lifecycle::Pending {
+            id,
+            kind,
+            phase,
+            answer,
+        }
     }
     /// Past the 10 s start grace of its worker (the dead-worker settle rule).
     pub(crate) fn past_start_grace(&self) -> bool {

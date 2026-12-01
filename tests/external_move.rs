@@ -11,6 +11,8 @@ mod autostart;
 mod launch;
 #[path = "external_move/parity.rs"]
 mod parity;
+#[path = "external_move/pending_stop.rs"]
+mod pending_stop;
 #[path = "external_move/recovery.rs"]
 mod recovery;
 use futures_util::{SinkExt, StreamExt};

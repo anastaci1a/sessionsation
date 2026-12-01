@@ -354,7 +354,12 @@ pub async fn start(paths: &Paths, kind: Kind, t: Target) -> Result<Value> {
     } else {
         ensure!(kind != Kind::Restore, "SESSION_NOT_ARCHIVED");
         let (s, i) = crate::api::selected(paths, &t.session, &t.expected_generation).await?;
-        ensure!(i.inactive && i.move_id.is_none(), "SESSION_ACTIVE");
+        // 1.73.12: a job holding the session is named, as other lifecycle refusals do.
+        let held = i.move_id.as_ref().map(|id| {
+            load_job(paths, id).map_or_else(|_| format!("operation {id}"), |j| j.blocker().detail())
+        });
+        let held = held.map_or(String::new(), |h| format!(": {h}"));
+        ensure!(i.inactive && held.is_empty(), "SESSION_ACTIVE{held}");
         (s, Some(i))
     };
     ensure!(

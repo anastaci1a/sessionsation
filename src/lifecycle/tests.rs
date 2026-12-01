@@ -343,7 +343,47 @@ fn an_unsettled_foreign_handoff_is_left_to_ensure_no_handoff() {
     // ... `ensure_no_handoff` does, except for the job itself.
     assert_eq!(
         format!("{:#}", ensure_no_handoff(&p, &thread, None).unwrap_err()),
-        "SESSION_OPERATION_IN_PROGRESS"
+        "SESSION_OPERATION_IN_PROGRESS: operation move (move, phase launching_target); retry when it finishes"
     );
     assert!(ensure_no_handoff(&p, &thread, Some("move")).is_ok());
+}
+/// Contract 1.73.12: a stop waiting for an answer is named by every lifecycle refusal on
+/// its conversation, with the command that answers it and its expiry; the code is unchanged.
+#[test]
+fn a_stop_awaiting_an_answer_is_named_with_how_to_answer_it() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let thread = uuid::Uuid::new_v4().to_string();
+    let jobs = p.root.join(crate::layout::HANDOFF_JOBS);
+    private_dir(&jobs).unwrap();
+    let mut job: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/handoff-jobs/terminate-waiting.json"
+    ))
+    .unwrap();
+    let (id, at) = ("5f04abed-baab-48b1-9c53-80fff2dbb685", 4_000_000_000_i64);
+    job["id"] = json!(id);
+    job["phase"] = json!("awaiting_background_approval");
+    (job["confirmation_seq"], job["expires_at"]) = (json!(1), json!(at));
+    job["source"]["thread_id"] = json!(thread);
+    fs::write(jobs.join(format!("{id}.json")), job.to_string()).unwrap();
+    let named = format!(
+        "SESSION_OPERATION_IN_PROGRESS: operation {id} (stop, phase awaiting_background_approval); it waits for an answer: api respond {id} yes|no --sequence 1 before expires_at {at} (unix seconds; unanswered, it settles as declined)"
+    );
+    let text = |r: Result<()>| format!("{:#}", r.unwrap_err());
+    assert_eq!(text(ensure_no_handoff(&p, &thread, None)), named);
+    // The admission lock held by a concurrent admission still names the journaled job ...
+    let root = p.root.join(crate::layout::LIFECYCLE_ADMISSION);
+    let held = admit(&p, &thread, None).unwrap();
+    assert_eq!(text(admit(&p, &thread, None).map(drop)), named);
+    // ... and says so when nothing is journaled yet.
+    fs::remove_file(jobs.join(format!("{id}.json"))).unwrap();
+    let busy = text(admit(&p, &thread, None).map(drop));
+    assert!(
+        busy.starts_with("SESSION_OPERATION_IN_PROGRESS: another admission"),
+        "{busy}"
+    );
+    assert!(busy.contains("cannot be named"), "{busy}");
+    drop(held);
+    assert!(root.join(format!("{thread}.lock")).exists());
+    assert!(admit(&p, &thread, None).is_ok());
 }

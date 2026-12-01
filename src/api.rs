@@ -23,8 +23,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 73;
-pub const CONTRACT_PATCH: u32 = 11;
-pub const CONTRACT_VERSION: &str = "1.73.11";
+pub const CONTRACT_PATCH: u32 = 12;
+pub const CONTRACT_VERSION: &str = "1.73.12";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2722,16 +2722,17 @@ fn overlay_codex_usage(value: &mut Value, status: Option<&Value>, now: i64, stal
 /// Queued session operations of one conversation that have not finished yet, so a
 /// caller sees a stop that is still waiting for idle (and when it gives up).
 /// `kind` is `stop`, `pause`, `switch` or `restart`; `expires_at` is null unless
-/// the operation expires.
+/// the operation expires. 1.73.12: one waiting for an answer adds the question, its
+/// `confirmation_seq` and the `resolve` command (all null otherwise).
 fn pending_operations(jobs: &[external::Job], thread: &str) -> Value {
     json!(
         jobs.iter()
             .filter(|j| j.pending() && j.source.thread_id == thread)
-            .map(|j| json!({"id":j.id,"kind":match j.kind.as_str() {
-                "terminate" => "stop",
-                "account" => "switch",
-                other => other,
-            },"phase":j.phase,"created_at":j.created_at,"expires_at":j.expires_at()}))
+            .map(|j| {
+                let p = j.blocker();
+                json!({"id":j.id,"kind":p.kind,"phase":j.phase,"created_at":j.created_at,"expires_at":j.expires_at(),
+                "question":p.answer.map(|_| &j.detail),"confirmation_seq":p.answer.map(|(seq, _)| seq),"resolve":p.respond()})
+            })
             .collect::<Vec<_>>()
     )
 }
@@ -3796,17 +3797,21 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
                         } else {
                             stop_preflight(paths, &source, interrupt, None).await?
                         };
-                    let queued = operation(
-                        paths,
-                        external::queue_snapshot(
-                            paths,
-                            source,
-                            "",
-                            external::MoveOptions::new(false, false, !keep_pane),
-                            "terminate",
-                        )
-                        .await?,
-                    )?;
+                    let options = external::MoveOptions::new(false, false, !keep_pane);
+                    let job =
+                        external::queue_snapshot(paths, source, "", options, "terminate").await?;
+                    // 1.73.12: a new stop is `queued`, so one waiting for an answer is the
+                    // earlier stop this one joined; no wait finishes it: name it at once.
+                    let held = job.blocker();
+                    let queued = operation(paths, job)?;
+                    if wait && held.answer.is_some() {
+                        return Err(crate::session_model::NotConfirmed {
+                            code: "SESSION_OPERATION_IN_PROGRESS",
+                            message: held.detail(),
+                            operation: queued,
+                        }
+                        .into());
+                    }
                     let mut v = if wait {
                         // Contract 1.61.0: the same wait owner as archive.
                         external::archiving::wait_job(queued, |id| {

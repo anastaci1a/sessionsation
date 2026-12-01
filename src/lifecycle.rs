@@ -1,6 +1,6 @@
 //! Admission serialization across resume, handoff and conversation operations.
 use crate::paths::{Paths, lock_file, private_dir};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fs;
 
@@ -18,8 +18,15 @@ pub(crate) struct Pending {
     pub id: String,
     pub kind: &'static str,
     pub phase: String,
+    /// 1.73.12: a handoff job waiting for an answer: its confirmation sequence and expiry.
+    pub answer: Option<(u64, Option<i64>)>,
 }
 impl Pending {
+    /// The command that answers a job waiting for an answer (1.73.12).
+    pub fn respond(&self) -> Option<String> {
+        let (seq, _) = self.answer?;
+        Some(format!("api respond {} yes|no --sequence {seq}", self.id))
+    }
     /// `uncertain` and `stuck` operations need an explicit recover or abandon.
     pub fn unresolved(&self) -> bool {
         matches!(self.phase.as_str(), "uncertain" | "stuck")
@@ -33,20 +40,29 @@ impl Pending {
     }
     /// The refusal text: code, operation id, kind and phase, and how an unresolved one ends.
     pub fn message(&self) -> String {
-        let how = if self.unresolved() {
-            "; api recover it or api abandon-operation it (operator) to unblock the session"
-        } else if self.kind == "conversation" {
-            "; retry when it finishes, or api abandon-operation it (operator) if its worker is gone"
-        } else {
-            "; retry when it finishes"
+        format!("{}: {}", self.code(), self.detail())
+    }
+    /// [`Self::message`] without its code.
+    pub fn detail(&self) -> String {
+        let how = match (self.respond(), self.answer) {
+            _ if self.unresolved() => {
+                "; api recover it or api abandon-operation it (operator) to unblock the session"
+                    .into()
+            }
+            (Some(respond), Some((_, at))) => format!(
+                "; it waits for an answer: {respond}{}",
+                at.map_or(String::new(), |at| format!(
+                    " before expires_at {at} (unix seconds; unanswered, it settles as declined)"
+                ))
+            ),
+            _ if self.kind == "conversation" => {
+                "; retry when it finishes, or api abandon-operation it (operator) if its worker is gone"
+                    .into()
+            }
+            _ => "; retry when it finishes".to_owned(),
         };
-        format!(
-            "{}: operation {} ({}, phase {}){how}",
-            self.code(),
-            self.id,
-            self.kind,
-            self.phase
-        )
+        let (id, kind, phase) = (&self.id, self.kind, &self.phase);
+        format!("operation {id} ({kind}, phase {phase}){how}")
     }
 }
 fn kind_of(directory: &str) -> &'static str {
@@ -204,6 +220,7 @@ fn judge(
             id: id.context("INVALID_OPERATION_ID")?.into(),
             kind: kind_of(directory),
             phase: r["phase"].as_str().unwrap_or("unknown").into(),
+            answer: None,
         })
     };
     // raw-path: a journal directory constant, not a filesystem path
@@ -304,13 +321,24 @@ pub(crate) fn ensure_no_handoff(paths: &Paths, thread: &str, own: Option<&str>) 
             Err(crate::file_cache::LoadError::Io(e)) => return Err(e.into()),
             Err(crate::file_cache::LoadError::Parse(e)) => return Err(e.into()),
         };
-        if r["source"]["thread_id"] == thread && r["id"].as_str() != own {
-            ensure!(
-                r["phase"]
-                    .as_str()
-                    .is_some_and(crate::external::job_settled),
-                "SESSION_OPERATION_IN_PROGRESS"
+        let settled = r["phase"]
+            .as_str()
+            .is_some_and(crate::external::job_settled);
+        if r["source"]["thread_id"] == thread && r["id"].as_str() != own && !settled {
+            // 1.73.12: named like every other blocker, with how a waiting job is answered.
+            let id = r["id"].as_str().unwrap_or_default();
+            let phase = r["phase"].as_str().unwrap_or("unknown").into();
+            let (kind, answer) = ("move", None);
+            let p = crate::external::load_job(paths, id).map_or_else(
+                |_| Pending {
+                    id: id.into(),
+                    kind,
+                    phase,
+                    answer,
+                },
+                |j| j.blocker(),
             );
+            anyhow::bail!("{}", p.message());
         }
     }
     Ok(())
@@ -320,7 +348,14 @@ pub(crate) fn admit(paths: &Paths, thread: &str, own: Option<&str>) -> Result<fs
     let root = paths.root.join(crate::layout::LIFECYCLE_ADMISSION);
     private_dir(&root)?;
     let lock = lock_file(&root.join(format!("{thread}.lock")))?;
-    crate::paths::try_lock_brief(&lock).context("SESSION_OPERATION_IN_PROGRESS")?;
+    if let Err(e) = crate::paths::try_lock_brief(&lock) {
+        // 1.73.12: name a journaled blocker; a concurrent admission has none yet.
+        ensure_no_handoff(paths, thread, own)?;
+        ensure_available(paths, thread, own)?;
+        anyhow::bail!(
+            "SESSION_OPERATION_IN_PROGRESS: another admission of this conversation holds its lock ({e}); its operation is not journaled yet, so it cannot be named; retry shortly"
+        );
+    }
     ensure_available(paths, thread, own)?;
     Ok(lock)
 }

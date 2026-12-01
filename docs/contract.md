@@ -537,10 +537,17 @@ read-only, bounded tail reads (128 KiB, one retry at 1 MiB), never message text:
 `sessions[].pending_operations` lists unfinished operations of that conversation as
 `[{id, kind, phase, created_at, expires_at, unresolved, resolve}]` (`kind` `stop`,
 `pause`, `switch`, `restart`, `resume`, `auto_recover`, `space_move`, `conversation`,
-`move` or `message_recovery`; `expires_at` only for a stop). A session blocked by an
+`move` or `message_recovery`; `expires_at` only for a stop). Since 1.73.12 a queued job
+waiting for an answer (`awaiting_*`) adds `question`, `confirmation_seq` and `resolve`
+(`api respond ID yes|no --sequence N`); they are null otherwise. A session blocked by an
 `uncertain` or stuck operation reports `RECOVERY_UNRESOLVED` (with
 `resume_block_reason:"recovery_unresolved"`), otherwise
-`SESSION_OPERATION_IN_PROGRESS`; refusals name the operation id, kind and phase.
+`SESSION_OPERATION_IN_PROGRESS`; refusals name the operation id, kind and phase
+(`operation ID (KIND, phase PHASE); ...`), and since 1.73.12 every lifecycle refusal
+caused by a queued job of the conversation does too (also `SESSION_ACTIVE` and
+`OPERATION_POLICY_CONFLICT`, codes unchanged), adding for one waiting for an answer
+`it waits for an answer: api respond ID yes|no --sequence N before expires_at T`. A
+refusal by a concurrent admission whose operation is not journaled yet says it cannot be named.
 
 ### Session meters and session id
 
@@ -1049,6 +1056,8 @@ fields `model` and `reasoning_effort`.
 [--discard-queued] [--disable-auto-start]` ends the selected agent and preserves resumable history. `--interrupt` first interrupts a Codex
 turn (`turn/interrupt`); Claude and Antigravity stops always do. A Codex `--wait` that ends while the job still waits
 for idle is retryable `OPERATION_TIMEOUT` (`operation.id`, `operation.phase`); a repeat stop returns that job.
+Since 1.73.12 a repeat `--wait` stop while that job awaits an answer (`awaiting_*`) returns at once, retryable
+`SESSION_OPERATION_IN_PROGRESS` naming the job and its `api respond` command, with `error.operation`.
 Queued Codex input refuses `--interrupt` before `turn/interrupt` (`QUEUED_INPUT`, not retryable, naming the client
 message ids; no job is added), as it refuses a plain stop whose last turn is already interrupted: Codex never starts
 queued input after an interrupted turn. A plain stop otherwise queues its job (Codex drains the queue at idle).
