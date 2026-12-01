@@ -236,6 +236,22 @@ pub fn carries_session(id: &str) -> Option<bool> {
     }
     Some(false)
 }
+/// The pid a `/proc` entry names; None for a name that is not a decimal `u32`.
+pub fn entry_pid(entry: &std::fs::DirEntry) -> Option<u32> {
+    entry.file_name().to_str()?.parse().ok()
+}
+/// Every numeric `/proc` entry in directory order except this process; unreadable entries
+/// are skipped.
+pub fn other_pids() -> Vec<u32> {
+    let me = std::process::id();
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| entry_pid(&e))
+        .filter(|pid| *pid != me)
+        .collect()
+}
 
 #[cfg(test)]
 mod tests;

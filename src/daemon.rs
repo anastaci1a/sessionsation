@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::OpenOptions,
     os::unix::fs::OpenOptionsExt,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncWriteExt, BufReader},
@@ -25,12 +25,7 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
+pub use crate::timing::now;
 
 struct Request {
     value: Value,
@@ -1282,8 +1277,7 @@ pub async fn ensure_started(paths: &Paths) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(log_path)?;
     let mut child = tokio::process::Command::new(executable);
-    // SAFETY: close_inherited_fds only makes raw async-signal-safe syscalls.
-    unsafe { child.pre_exec(crate::background::close_inherited_fds) };
+    crate::background::no_inherited_fds(child.as_std_mut());
     child
         .arg("--data-dir")
         .arg(&paths.root)

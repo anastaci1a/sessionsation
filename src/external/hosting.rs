@@ -25,10 +25,9 @@ use crate::terminal::{call, target};
 /// HERDR socket of a still-identical process (same start time), read from the
 /// HERDR_SOCKET_PATH it was started with; for sessions sessionsation did not launch.
 pub(crate) fn live_process_socket(pid: u32, start_time: u64) -> Option<PathBuf> {
-    process_info(pid)
-        .ok()
-        .filter(|p| p.start_time == start_time && !matches!(p.state, 'Z' | 'X'))
-        .and_then(|p| process_socket(p.pid))
+    alive(pid, start_time)
+        .then_some(pid)
+        .and_then(process_socket)
 }
 fn process_socket(pid: u32) -> Option<PathBuf> {
     let bytes = fs::read(format!("/proc/{pid}/environ")).ok()?;
@@ -100,12 +99,9 @@ pub(crate) fn socket_for(paths: &Paths, pane: &str) -> Result<Option<PathBuf>> {
     );
     let record: HerdrBinding = serde_json::from_slice(&fs::read(file)?)?;
     ensure!(record.target == pane, "HERDR_BINDING_MISMATCH");
-    let socket = record.socket.or_else(|| {
-        process_info(record.binding.pid)
-            .ok()
-            .filter(|p| p.start_time == record.binding.start_time && !matches!(p.state, 'Z' | 'X'))
-            .and_then(|p| process_socket(p.pid))
-    });
+    let socket = record
+        .socket
+        .or_else(|| live_process_socket(record.binding.pid, record.binding.start_time));
     if socket.is_some() {
         Ok(socket)
     } else {

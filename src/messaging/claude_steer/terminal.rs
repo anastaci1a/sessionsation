@@ -893,12 +893,7 @@ async fn cleanup_orphan(paths: &Paths, id: &str, r: &Record) -> Result<()> {
 
 // ---------------------------------------------------------------- transcript
 
-pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+pub(crate) use crate::timing::now_ms;
 /// Milliseconds of an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.fff]Z`).
 pub(crate) fn timestamp_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();

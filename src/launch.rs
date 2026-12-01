@@ -1090,10 +1090,7 @@ const PENDING: [&str; 6] = [
 ];
 /// `availability_reason` of a launching row; the launch phase follows the colon.
 pub const LAUNCHING: &str = "LAUNCHING";
-/// The code part of an error text (`CODE: detail`).
-fn code(text: &'static str) -> &'static str {
-    text.split(':').next().unwrap_or(text)
-}
+use crate::messaging::claude_steer::typing::code;
 /// The `availability_reason` codes: launching, running without a conversation, and a
 /// launched session whose provider process is no longer running.
 pub(crate) fn availability_reasons() -> [&'static str; 3] {

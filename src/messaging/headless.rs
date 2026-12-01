@@ -13,6 +13,7 @@
 //! `DATA_ROOT/messaging/claude-deliveries/` (the directory keeps its original name so
 //! existing receipts stay readable); each record names its provider.
 use super::Reads as _;
+use super::claude_steer::typing::code;
 use crate::background::SpawnReaped as _;
 use crate::{
     catalog,
@@ -479,9 +480,6 @@ fn finish(paths: &Paths, r: &mut Record, state: &str, reason: Option<String>) ->
     r.finished_at = Some(crate::daemon::now());
     save(paths, r)
 }
-fn code(e: &anyhow::Error) -> String {
-    super::claude_steer::typing::code(&e.to_string()).to_owned()
-}
 
 /// Detached worker: recheck, journal `executing`, run once, record the outcome.
 pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
@@ -503,7 +501,7 @@ pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
     let prepared = prepare(paths, &r).await;
     let (home, _conversation_lock) = match prepared {
         Ok(v) => v,
-        Err(e) => return finish(paths, &mut r, "rejected", Some(code(&e))),
+        Err(e) => return finish(paths, &mut r, "rejected", Some(code(&e.to_string()).into())),
     };
     r.phase = "executing".into();
     r.state = "execution_started".into();

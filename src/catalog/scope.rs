@@ -6,6 +6,7 @@
 //! releases before 1.48.0 never touch: a rollback that rewrites `catalog.json`
 //! without `space` is healed from it, like `identity.json` heals aliases.
 use super::*;
+use crate::timing::now;
 use serde_json::Value;
 
 /// Sidecar file name, next to `catalog.json` and `identity.json`.
@@ -25,13 +26,6 @@ struct Entry {
     space: Option<String>,
     set_at: i64,
     source: String,
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default()
 }
 
 pub(super) fn read_sidecar(file: &std::path::Path) -> Result<Sidecar> {

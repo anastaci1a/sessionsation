@@ -416,16 +416,7 @@ fn open_conversation(pid: u32, home: &Path) -> Option<String> {
     }
     db
 }
-fn pids() -> Vec<u32> {
-    let me = std::process::id();
-    fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()))
-        .filter(|pid| *pid != me)
-        .collect()
-}
+use crate::proc::other_pids as pids;
 /// One /proc pass: every live interactive agy process (pid, start, args).
 pub struct ProcessSnapshot(Vec<(u32, u64, Vec<String>)>);
 impl ProcessSnapshot {
@@ -584,9 +575,7 @@ pub fn launch_observed(session: &catalog::Session) -> bool {
     let Some(a) = &session.attachment else {
         return false;
     };
-    if proc_start(a.pid)
-        .is_none_or(|(state, start)| start != a.process_start || matches!(state, 'Z' | 'X'))
-    {
+    if crate::proc::identity::gone(a.pid, a.process_start) {
         return false;
     }
     let Some(args) = arguments(a.pid) else {

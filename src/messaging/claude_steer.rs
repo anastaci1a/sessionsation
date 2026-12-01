@@ -675,10 +675,7 @@ pub async fn send_planned(
             let started = std::time::Instant::now();
             let until = std::time::Instant::now()
                 + Duration::from_secs(
-                    std::env::var("SESSIONSATION_NATIVE_WAIT_SECONDS")
-                        .ok()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(5),
+                    crate::timing::env_parse("SESSIONSATION_NATIVE_WAIT_SECONDS").unwrap_or(5),
                 );
             while !peer_on && std::time::Instant::now() < until {
                 tokio::time::sleep(crate::timing::scaled(Duration::from_millis(250))).await;

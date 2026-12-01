@@ -36,3 +36,16 @@ fn compression_has_floors_and_never_lengthens() {
     );
     assert_eq!(compress(ms(500), 10, one), ms(500));
 }
+
+#[test]
+fn clocks_agree_and_env_knobs_parse_untrimmed() {
+    let (s, ms) = (now(), now_ms());
+    assert!(s > 1_700_000_000 && (ms / 1000 - s).abs() <= 1, "{s} {ms}");
+    assert_eq!(
+        env_parse::<u64>("SESSIONSATION_TEST_UNSET_KNOB"),
+        None::<u64>
+    );
+    // The raw text is parsed as is (no trim): a String knob is the variable verbatim.
+    assert_eq!(env_parse::<String>("PATH"), std::env::var("PATH").ok());
+    assert_eq!(env_parse::<u64>("PATH"), None);
+}

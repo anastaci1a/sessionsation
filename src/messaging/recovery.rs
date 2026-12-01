@@ -65,7 +65,7 @@ fn explicit_nullable<'de, D: serde::Deserializer<'de>>(
 }
 
 fn hash(value: impl AsRef<[u8]>) -> String {
-    format!("{:x}", Sha256::digest(value.as_ref()))
+    crate::generation::hex(value)
 }
 fn identity(path: &Path) -> anyhow::Result<String> {
     let m = fs::metadata(path)?;

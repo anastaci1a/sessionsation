@@ -32,7 +32,6 @@ use ledger::{Ledger, LedgerRead, Reads};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,

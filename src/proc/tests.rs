@@ -155,3 +155,21 @@ fn terminate_signals_only_the_exact_process() {
     assert!(eventually(|| !child.running()));
     terminate(pid, start).unwrap();
 }
+
+#[test]
+fn proc_entries_are_decimal_pids_and_other_pids_skips_this_process() {
+    let me = std::process::id();
+    let named = |n: &str| {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name() == n)
+            .unwrap()
+    };
+    assert_eq!(super::entry_pid(&named(&me.to_string())), Some(me));
+    assert_eq!(super::entry_pid(&named("self")), None);
+    let (child, pid, _) = Spawned::sleeper();
+    let others = super::other_pids();
+    assert!(others.contains(&pid) && !others.contains(&me));
+    drop(child);
+}

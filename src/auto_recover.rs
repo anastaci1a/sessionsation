@@ -56,10 +56,7 @@ fn order(phase: &str) -> usize {
     ORDER.iter().position(|p| *p == phase).unwrap_or(usize::MAX)
 }
 fn seconds(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    crate::timing::env_parse(name).unwrap_or(default)
 }
 
 // -------------------------------------------------------------------- settings

@@ -380,11 +380,7 @@ async fn project_users(paths: &Paths, job: &Job, root: &Path) -> Result<Vec<u32>
     let mut users = Vec::new();
     let mut checked_homes = std::collections::HashMap::new();
     for entry in fs::read_dir("/proc")?.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
+        let Some(pid) = crate::proc::entry_pid(&entry) else {
             continue;
         };
         if pid == std::process::id() {

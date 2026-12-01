@@ -165,11 +165,9 @@ fn effective(o: &Operation) -> Value {
         return v;
     } else if !matches!(o.phase.as_str(), "complete" | "failed")
         && daemon::now() - o.updated_at > 10
-        && o.worker_pid.zip(o.worker_start).is_none_or(|(pid, ticks)| {
-            process_info(pid).map_or(true, |p| {
-                p.start_time != ticks || matches!(p.state, 'Z' | 'X')
-            })
-        })
+        && o.worker_pid
+            .zip(o.worker_start)
+            .is_none_or(|(pid, ticks)| gone(pid, ticks))
     {
         v["phase"] = json!("failed");
         v["detail"] = json!(

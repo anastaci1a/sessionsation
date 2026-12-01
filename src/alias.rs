@@ -177,6 +177,12 @@ pub fn starts_with(path: &Path, prefix: &Path) -> bool {
     path.starts_with(prefix) || logical(path).starts_with(logical(prefix))
 }
 
+/// Both names follow to the same device and inode; an error on either means false.
+pub fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+    id(a).zip(id(b)).is_some_and(|(x, y)| x == y)
+}
 /// The share spelling and its disk spelling (Unraid FUSE share vs the array disk).
 pub const SHARE_SPELLING: (&str, &str) = ("/mnt/user", "/mnt/disk1");
 /// A search-path list (`PATH`) with each `<share>/<rest>` entry rewritten to `<disk>/<rest>`
@@ -188,19 +194,13 @@ pub fn normalize_search_path(
     share: &Path,
     disk: &Path,
 ) -> std::ffi::OsString {
-    use std::os::unix::fs::MetadataExt;
     let mut seen: Vec<PathBuf> = Vec::new();
     for entry in std::env::split_paths(list) {
         let mapped = entry
             .strip_prefix(share)
             .ok()
             .map(|rest| disk.join(rest))
-            .filter(
-                |candidate| match (std::fs::metadata(&entry), std::fs::metadata(candidate)) {
-                    (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-                    _ => false,
-                },
-            )
+            .filter(|candidate| same_inode(&entry, candidate))
             .unwrap_or(entry);
         if !seen.contains(&mapped) {
             seen.push(mapped);

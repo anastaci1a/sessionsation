@@ -596,8 +596,7 @@ fn async_state(message: &Value) -> &'static str {
 }
 
 fn digest(request: &str, answers: &Answers) -> String {
-    let bytes = serde_json::to_vec(&json!([request, answers])).unwrap_or_default();
-    format!("{:x}", Sha256::digest(bytes))
+    crate::generation::of(&json!([request, answers])).unwrap_or_default()
 }
 
 // ------------------------------------------------------------------ projection

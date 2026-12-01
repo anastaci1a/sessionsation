@@ -786,10 +786,7 @@ pub async fn read(paths: &Paths, q: Query<'_>) -> Result<Value> {
 
 /// The supervisor loop (`SESSIONSATION_EVENTS_SECONDS`, default 2; 0 disables).
 pub async fn monitor(paths: Paths) {
-    let every = std::env::var("SESSIONSATION_EVENTS_SECONDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(INGEST_SECONDS);
+    let every = crate::timing::env_parse("SESSIONSATION_EVENTS_SECONDS").unwrap_or(INGEST_SECONDS);
     if every == 0 {
         return;
     }

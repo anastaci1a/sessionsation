@@ -103,9 +103,7 @@ pub const ERRORS: &[&str] = &[
 fn step_index(step: &str) -> usize {
     STEPS.iter().position(|s| *s == step).unwrap_or(0)
 }
-fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
+use crate::generation::hex as sha;
 fn now() -> i64 {
     crate::daemon::now()
 }

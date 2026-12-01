@@ -8,7 +8,6 @@ use super::ProviderId;
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -84,11 +83,8 @@ pub(crate) fn parse_rfc3339(s: &str) -> Option<i64> {
 }
 pub(crate) fn last_record_time(path: &Path, len: u64) -> Option<i64> {
     let mut file = fs::File::open(path).ok()?;
-    let from = len.saturating_sub(TAIL);
-    file.seek(SeekFrom::Start(from)).ok()?;
-    let mut bytes = vec![];
-    file.take(TAIL).read_to_end(&mut bytes).ok()?;
-    last_record_in(&bytes, from > 0)
+    let (bytes, cut) = crate::provider::claude::read_window(&mut file, len, TAIL)?;
+    last_record_in(&bytes, cut)
 }
 /// The newest record time in a window of complete records; `cut_front`: the window starts
 /// mid-file, so its first (possibly partial) line is dropped.

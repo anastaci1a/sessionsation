@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 pub mod attach;
 pub mod bypass;
 mod facts;
+pub(crate) use facts::read_window;
 pub mod hooks;
 pub mod hosted;
 pub mod launch;
@@ -582,16 +583,12 @@ const CONTINUATION_TAIL: u64 = 1024 * 1024;
 /// only while no user/assistant record follows it, i.e. the old session was not
 /// continued again after the hand-off.
 pub fn continued_in(path: &Path) -> Option<String> {
-    use std::io::{Seek, SeekFrom};
     let stem = path.file_stem()?.to_str()?;
     let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(CONTINUATION_TAIL);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = vec![];
-    file.take(CONTINUATION_TAIL).read_to_end(&mut bytes).ok()?;
+    let (bytes, cut) = read_window(&mut file, len, CONTINUATION_TAIL)?;
     let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-    if start > 0 && !lines.is_empty() {
+    if cut && !lines.is_empty() {
         lines.remove(0);
     }
     #[derive(serde::Deserialize)]
@@ -750,12 +747,8 @@ pub fn process_started_at(ticks: u64) -> Option<i64> {
 /// process start and not in the future, else the verified process start itself.
 fn active_since(l: &Live, attachment: Option<&catalog::Attachment>) -> Option<i64> {
     if l.spare {
-        let a = attachment.filter(|a| a.pid != l.pid)?;
-        let (state, start) = proc_start(a.pid)?;
-        if start != a.process_start || matches!(state, 'Z' | 'X') {
-            return None;
-        }
-        return process_started_at(start);
+        let a = attachment.filter(|a| a.pid != l.pid && alive(a.pid, a.process_start))?;
+        return process_started_at(a.process_start);
     }
     let floor = process_started_at(l.process_start);
     let registry = l.registry_started_ms.map(|ms| (ms / 1000) as i64);
@@ -766,6 +759,7 @@ fn active_since(l: &Live, attachment: Option<&catalog::Attachment>) -> Option<i6
 }
 /// (state, starttime) from /proc/<pid>/stat field 22.
 pub use crate::proc::identity::proc_start;
+use crate::proc::identity::{alive, gone};
 pub(crate) fn environ(pid: u32) -> Option<Vec<(String, String)>> {
     let bytes = fs::read(format!("/proc/{pid}/environ")).ok()?;
     Some(
@@ -850,10 +844,9 @@ fn verify_entry(pid: u32, v: &Value, home: &Path) -> Option<Live> {
     if v["pid"].as_u64() != Some(pid as u64) {
         return None;
     }
-    let recorded = recorded_start(v)?;
+    let start = recorded_start(v)?;
     let session_id = v["sessionId"].as_str()?.to_owned();
-    let (state, start) = proc_start(pid)?;
-    if start != recorded || matches!(state, 'Z' | 'X') || !environ_matches(pid, home) {
+    if !alive(pid, start) || !environ_matches(pid, home) {
         return None;
     }
     let text = |k: &str| v[k].as_str().map(str::to_owned);
@@ -1080,10 +1073,7 @@ pub(crate) fn cmdline(pid: u32) -> Vec<String> {
 /// the background session with this job id: the terminal a `bg` session is
 /// typed into. PID reuse is guarded by the start time.
 pub fn is_attach_client(pid: u32, process_start: u64, job_id: &str) -> bool {
-    if job_id.is_empty()
-        || proc_start(pid)
-            .is_none_or(|(state, start)| start != process_start || matches!(state, 'Z' | 'X'))
-    {
+    if job_id.is_empty() || gone(pid, process_start) {
         return false;
     }
     cmdline(pid)
@@ -1091,10 +1081,7 @@ pub fn is_attach_client(pid: u32, process_start: u64, job_id: &str) -> bool {
         .any(|w| w[0] == "attach" && w[1] == job_id)
 }
 pub fn attach_client_observed(a: &catalog::Attachment, live: &Live) -> bool {
-    if !live.attachable()
-        || proc_start(a.pid)
-            .is_none_or(|(state, start)| start != a.process_start || matches!(state, 'Z' | 'X'))
-    {
+    if !live.attachable() || gone(a.pid, a.process_start) {
         return false;
     }
     let args = cmdline(a.pid);
@@ -1150,20 +1137,11 @@ pub fn launch_observed(session: &catalog::Session) -> bool {
 }
 /// The exact recorded process (PID and start time) runs Claude for this native session.
 fn process_runs_session(a: &catalog::Attachment, conversation_id: &str) -> bool {
-    if proc_start(a.pid)
-        .is_none_or(|(state, start)| start != a.process_start || matches!(state, 'Z' | 'X'))
-    {
+    if gone(a.pid, a.process_start) {
         return false;
     }
-    let Ok(cmdline) = fs::read(format!("/proc/{}/cmdline", a.pid)) else {
-        return false;
-    };
-    let args: Vec<_> = cmdline
-        .split(|b| *b == 0)
-        .map(|a| String::from_utf8_lossy(a).into_owned())
-        .collect();
     // `view <conversation>` is the viewer of a Sessionsation-hosted session.
-    args.windows(2).any(|w| {
+    cmdline(a.pid).windows(2).any(|w| {
         matches!(w[0].as_str(), "--session-id" | "--resume" | "view") && w[1] == conversation_id
     })
 }

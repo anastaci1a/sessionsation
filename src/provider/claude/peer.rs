@@ -7,7 +7,7 @@
 //! `crossSessionInbound`; Sessionsation sets it to `accept` only when the
 //! operator enables live steering for that account and removes it again on
 //! disable, preserving every other key.
-use super::{Live, proc_start};
+use super::Live;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 use std::{
@@ -185,8 +185,7 @@ pub fn endpoint(home: &Path, live: &Live) -> Result<Endpoint> {
         v["pid"].as_u64() == Some(live.pid as u64)
             && v["sessionId"].as_str() == Some(live.session_id.as_str())
             && recorded == Some(live.process_start)
-            && proc_start(live.pid)
-                .is_some_and(|(s, start)| start == live.process_start && !matches!(s, 'Z' | 'X')),
+            && crate::proc::identity::alive(live.pid, live.process_start),
         "STALE_TARGET: the live Claude process changed"
     );
     ensure!(

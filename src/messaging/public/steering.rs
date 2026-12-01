@@ -152,10 +152,7 @@ pub async fn target(paths: &Paths, id: &str, generation: &str) -> anyhow::Result
 }
 
 pub(super) fn accept(db: &mut Ledger, b: &Binding, timing: super::Timing) -> Result<Receipt> {
-    let hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&b.request).map_err(|_| Fault("invalid_request"))?)
-    );
+    let hash = crate::generation::of(&b.request).map_err(|_| Fault("invalid_request"))?;
     db.accept_timed(
         &b.native,
         crate::daemon::now(),

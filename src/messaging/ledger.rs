@@ -23,7 +23,6 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     future::Future,
@@ -685,10 +684,7 @@ impl Ledger {
         {
             return Err(Fault("invalid_request"));
         }
-        let hash = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(input).map_err(|_| Fault("invalid_request"))?)
-        );
+        let hash = crate::generation::of(input).map_err(|_| Fault("invalid_request"))?;
         let hash = mode_hash.unwrap_or(&hash).to_owned();
         if let Some(receipt) = self.get(&input.message_id)? {
             let old: String = self.db.query_row(

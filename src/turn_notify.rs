@@ -386,10 +386,8 @@ pub async fn events(paths: &Paths, after: u64, wait: u64) -> Result<Value> {
 
 /// The supervisor loop (`SESSIONSATION_TURN_NOTIFY_SECONDS`, default 5; 0 disables).
 pub async fn monitor(paths: Paths) {
-    let every = std::env::var("SESSIONSATION_TURN_NOTIFY_SECONDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(POLL_SECONDS);
+    let every =
+        crate::timing::env_parse("SESSIONSATION_TURN_NOTIFY_SECONDS").unwrap_or(POLL_SECONDS);
     if every == 0 {
         return;
     }

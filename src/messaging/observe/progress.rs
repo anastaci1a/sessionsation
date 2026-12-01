@@ -42,8 +42,7 @@ struct Progress {
     candidate: Option<Receipt>,
 }
 fn hash(value: &impl Serialize) -> Result<String> {
-    let bytes = serde_json::to_vec(value).map_err(|_| Fault("storage_error"))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    crate::generation::of(value).map_err(|_| Fault("storage_error"))
 }
 async fn page(control: &mut Transport, id: &str, cursor: Option<&str>) -> Result<Page> {
     let p: Page = control.passive_summary_page(id, cursor, 50).await?;

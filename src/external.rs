@@ -5,7 +5,7 @@ use crate::{
     config::LaunchPermissions,
     daemon,
     paths::{Paths, atomic_write, private_dir, validate_name},
-    proc::identity::{Pidfd, Stat as ProcessInfo, stat as process_info},
+    proc::identity::{Pidfd, Stat as ProcessInfo, alive, gone, stat as process_info},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use fs2::FileExt;
@@ -932,7 +932,7 @@ pub fn host_instances(paths: &Paths) -> Result<Vec<Instance>> {
 pub(crate) fn home_has_processes(home: &Path, clients_only: bool) -> Result<bool> {
     for e in fs::read_dir("/proc")? {
         let e = e?;
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+        let Some(pid) = crate::proc::entry_pid(&e) else {
             continue;
         };
         if clients_only
@@ -2274,11 +2274,7 @@ fn child_processes(pid: u32) -> Result<Vec<ProcessInfo>> {
     let mut processes = Vec::new();
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
-        let Some(number) = entry
-            .file_name()
-            .to_str()
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
+        let Some(number) = crate::proc::entry_pid(&entry) else {
             continue;
         };
         if let Ok(info) = process_info(number) {
@@ -3011,9 +3007,7 @@ pub(crate) fn messaging_recorded_bindings(
             if uuid::Uuid::parse_str(&binding.thread).is_err() {
                 continue;
             }
-            if !process_info(binding.pid)
-                .is_ok_and(|p| p.start_time == binding.start_time && !matches!(p.state, 'Z' | 'X'))
-            {
+            if !alive(binding.pid, binding.start_time) {
                 continue;
             }
             if !catalog::messaging_owner(paths, &binding.thread, &binding.home)? {
@@ -3137,10 +3131,7 @@ fn stale_stop_intent(paths: &Paths, id: &str, stop: &str) -> bool {
 }
 /// The exact process the job was going to stop is still alive.
 pub(crate) fn source_still_running(job: &Job) -> bool {
-    !job.source.inactive
-        && job.source.pid != 0
-        && process_info(job.source.pid)
-            .is_ok_and(|p| p.start_time == job.source.start_time && !matches!(p.state, 'Z' | 'X'))
+    !job.source.inactive && job.source.pid != 0 && alive(job.source.pid, job.source.start_time)
 }
 pub(crate) fn messaging_clear_stop_intent(paths: &Paths, id: &str) -> Result<()> {
     catalog::set_stop_intent(paths, id, None)

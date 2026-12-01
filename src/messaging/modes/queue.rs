@@ -3,10 +3,7 @@
 use super::*;
 
 pub(super) fn capability_id(generation: &str) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(format!("{VERSION}:queue:0.163.0:{generation}").as_bytes())
-    )
+    crate::generation::hex(format!("{VERSION}:queue:0.163.0:{generation}"))
 }
 pub(in crate::messaging) fn sending_enabled(paths: &Paths) -> Result<bool> {
     match fs::symlink_metadata(paths.root.join("messaging/native-send.disabled")) {

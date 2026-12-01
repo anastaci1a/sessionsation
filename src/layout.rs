@@ -557,12 +557,7 @@ pub fn admit(root: &Path) -> Result<()> {
     }
 }
 
-pub(crate) fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default()
-}
+pub(crate) use crate::timing::now;
 
 #[cfg(test)]
 mod tests;

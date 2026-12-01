@@ -8,7 +8,10 @@
 //! unparsable means real time, which is what production always runs. Only waits
 //! and poll cadences are compressed; deadlines persisted as wall-clock seconds
 //! (expiries, retention, freshness) are not.
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::OnceLock,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 /// Name of the environment variable; set by `scripts/check.sh` and the nextest
 /// profile, never by production deployments.
@@ -45,6 +48,25 @@ pub fn secs(n: u64) -> Duration {
 /// one second so a loaded machine cannot turn a healthy peer into a failure.
 pub fn budget(d: Duration) -> Duration {
     compress(d, scale(), Duration::from_secs(1))
+}
+
+/// Whole Unix seconds; 0 before the epoch.
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+/// Unix milliseconds; 0 before the epoch.
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+/// An environment knob parsed as `T` (untrimmed); `None` when unset or unparsable.
+pub fn env_parse<T: std::str::FromStr>(name: &str) -> Option<T> {
+    std::env::var(name).ok()?.parse().ok()
 }
 
 #[cfg(test)]

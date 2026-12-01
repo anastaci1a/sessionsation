@@ -336,3 +336,16 @@ pub(super) fn store_mutex() -> &'static Mutex<Store> {
 pub(super) fn scanned() {
     SCANS.with(|c| c.set(c.get() + 1));
 }
+
+#[test]
+fn read_window_reports_whether_the_window_starts_mid_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t");
+    fs::write(&path, b"one\ntwo\n").unwrap();
+    let mut f = fs::File::open(&path).unwrap();
+    assert_eq!(read_window(&mut f, 8, 4), Some((b"two\n".to_vec(), true)));
+    assert_eq!(
+        read_window(&mut f, 8, 64),
+        Some((b"one\ntwo\n".to_vec(), false))
+    );
+}

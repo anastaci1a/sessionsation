@@ -382,7 +382,7 @@ fn marker(bytes: &[u8], cut_front: bool, stem: &str) -> Marker {
     Marker::Undecided
 }
 
-fn read_window(file: &mut fs::File, len: u64, limit: u64) -> Option<(Vec<u8>, bool)> {
+pub(crate) fn read_window(file: &mut fs::File, len: u64, limit: u64) -> Option<(Vec<u8>, bool)> {
     let start = len.saturating_sub(limit);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = vec![];

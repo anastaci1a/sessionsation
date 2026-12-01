@@ -69,10 +69,7 @@ pub(super) async fn check(paths: &Paths, id: &str, expected: Option<&str>) -> Re
 }
 
 pub(super) fn capability_id(generation: &str) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(format!("{VERSION}:submit:0.163.0:{generation}").as_bytes())
-    )
+    crate::generation::hex(format!("{VERSION}:submit:0.163.0:{generation}"))
 }
 
 pub(super) fn wrap(delivery: Value) -> Value {

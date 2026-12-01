@@ -58,10 +58,9 @@ pub enum ArchiveFilter {
 }
 
 pub fn version() -> Result<Value> {
-    use sha2::{Digest, Sha256};
     let executable = std::env::current_exe()?;
     Ok(
-        json!({"package":"sessionsation","package_version":env!("CARGO_PKG_VERSION"),"commit":env!("SESSIONSATION_BUILD_COMMIT"),"api_version":VERSION,"contract_revision":CONTRACT_MINOR,"contract_version":CONTRACT_VERSION,"executable":{"path":executable,"sha256":format!("{:x}",Sha256::digest(std::fs::read(&executable)?))}}),
+        json!({"package":"sessionsation","package_version":env!("CARGO_PKG_VERSION"),"commit":env!("SESSIONSATION_BUILD_COMMIT"),"api_version":VERSION,"contract_revision":CONTRACT_MINOR,"contract_version":CONTRACT_VERSION,"executable":{"path":executable,"sha256":crate::generation::hex(std::fs::read(&executable)?)}}),
     )
 }
 /// `api version` with the data root (contract 1.54.0): the spelling requested

@@ -28,7 +28,6 @@ use anyhow::{Context, Result, ensure};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -277,9 +276,7 @@ fn check_brief(bytes: &[u8], delivery: &str, paths: &Paths) -> Result<String> {
     Ok(text)
 }
 
-fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
+use crate::generation::hex as sha;
 
 /// Build the launch request from the flags (no I/O beyond the directory check).
 fn request(args: &Args, id: &str) -> Result<launch::Request> {

@@ -76,9 +76,7 @@ const LAUNCH_LOCK_MAX_RETRY: std::time::Duration = std::time::Duration::from_sec
 
 /// [`LAUNCH_LOCK_WAIT`], or `SESSIONSATION_ACCOUNT_WAIT_MS` (tests use a short window).
 pub fn launch_lock_wait() -> std::time::Duration {
-    std::env::var("SESSIONSATION_ACCOUNT_WAIT_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
+    crate::timing::env_parse("SESSIONSATION_ACCOUNT_WAIT_MS")
         .map_or(LAUNCH_LOCK_WAIT, std::time::Duration::from_millis)
 }
 

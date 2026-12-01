@@ -539,16 +539,7 @@ fn home_matches(pid: u32, home: &Path) -> bool {
                     .is_some_and(|c| crate::alias::canonical(home).is_ok_and(|h| c == h))
         })
 }
-fn pids() -> Vec<u32> {
-    let me = std::process::id();
-    fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()))
-        .filter(|pid| *pid != me)
-        .collect()
-}
+use crate::proc::other_pids as pids;
 /// Verified live interactive sessions of one home: a Gemini process whose
 /// command line names the session, whose `GEMINI_CLI_HOME` is this home and
 /// that is not a zombie. The PID plus /proc start time is the identity.
@@ -606,9 +597,7 @@ pub fn launch_observed(session: &catalog::Session) -> bool {
     let Some(a) = &session.attachment else {
         return false;
     };
-    if proc_start(a.pid)
-        .is_none_or(|(state, start)| start != a.process_start || matches!(state, 'Z' | 'X'))
-    {
+    if crate::proc::identity::gone(a.pid, a.process_start) {
         return false;
     }
     arguments(a.pid).is_some_and(|args| {

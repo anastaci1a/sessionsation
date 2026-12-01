@@ -123,8 +123,7 @@ impl Rpc {
         if let Some((p, n)) = account {
             cmd.envs(session_tmp_env(p, Codex, n)?);
         }
-        // SAFETY: close_inherited_fds only makes raw async-signal-safe syscalls.
-        unsafe { cmd.pre_exec(crate::background::close_inherited_fds) };
+        crate::background::no_inherited_fds(cmd.as_std_mut());
         let mut child = cmd
             .spawn()
             .context("could not start isolated Codex app-server")?;

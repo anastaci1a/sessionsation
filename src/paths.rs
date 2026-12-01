@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -87,7 +86,7 @@ impl Paths {
 /// The runtime directory of a root spelling: `/tmp/sessionsation-<uid>-<16 hex of
 /// sha256(root)>` (clients such as Agent-DM compute the same path).
 pub fn runtime_for(root: &Path) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
+    let hash = crate::generation::hex(root.as_os_str().as_encoded_bytes());
     PathBuf::from(format!(
         "/tmp/sessionsation-{}-{}",
         unsafe { libc::geteuid() },
@@ -118,10 +117,7 @@ fn redirect(root: &Path) -> Result<PathBuf> {
     if canonical.as_path() == root {
         return Ok(root.to_path_buf());
     }
-    let same_inode = match (fs::metadata(root), fs::metadata(&canonical)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    };
+    let same_inode = crate::alias::same_inode(root, &canonical);
     let same_record = fs::read(canonical.join(crate::layout::LAYOUT_FILE))
         .ok()
         .is_some_and(|other| {

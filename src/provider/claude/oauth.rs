@@ -22,6 +22,7 @@
 //! A revoked refresh token (`invalid_grant`) is `AUTH_REQUIRED` (log in again). A
 //! contended lock or a transient failure is `AUTH_STALE`, retryable: a running Claude
 //! session on the account renews the token itself, and the next attempt renews it here.
+use crate::timing::now_ms;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -30,7 +31,7 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 use tokio::io::AsyncWriteExt;
 
@@ -94,12 +95,6 @@ pub struct Login {
     pub client_id: Option<String>,
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
-}
 /// Claude Code's `KC(expiresAt)`: no expiry is never expired.
 pub fn expired(expires_at_ms: Option<i64>, now_ms: i64) -> bool {
     expires_at_ms.is_some_and(|e| now_ms + EXPIRY_SKEW_MS >= e)

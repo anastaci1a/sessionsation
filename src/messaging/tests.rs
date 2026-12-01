@@ -1,5 +1,6 @@
 use super::*;
 use futures_util::{SinkExt, StreamExt};
+use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 use tokio::net::UnixListener;
 use tokio_tungstenite::tungstenite::Message;

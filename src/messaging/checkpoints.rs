@@ -52,10 +52,7 @@ struct Journal {
     legacy_pending: bool,
 }
 fn digest(value: &impl Serialize) -> Result<String> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(value).map_err(|_| Fault("invalid_request"))?)
-    ))
+    crate::generation::of(value).map_err(|_| Fault("invalid_request"))
 }
 fn valid(s: &str) -> bool {
     !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)

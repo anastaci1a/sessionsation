@@ -220,10 +220,7 @@ pub fn newest_observation(home: &Path, now: i64) -> Option<i64> {
 }
 
 fn refresh_seconds() -> i64 {
-    std::env::var(REFRESH_ENV)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(REFRESH_SECONDS)
+    crate::timing::env_parse(REFRESH_ENV).unwrap_or(REFRESH_SECONDS)
 }
 
 /// The supervisor's background read of idle Claude meters (one account at a time).

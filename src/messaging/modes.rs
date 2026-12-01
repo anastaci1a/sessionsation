@@ -127,10 +127,7 @@ impl Request {
     }
     fn fingerprint(&self) -> Result<String> {
         // Typed struct serializes in fixed field order; null defaults normalize omitted fields.
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(self).map_err(|_| Fault("invalid_request"))?)
-        ))
+        crate::generation::of(self).map_err(|_| Fault("invalid_request"))
     }
 }
 fn capabilities(paths: &Paths) -> Result<Value> {

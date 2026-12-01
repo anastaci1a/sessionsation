@@ -29,11 +29,7 @@
 //!   app-server, which state rows do not read; Gemini and Antigravity report none: `null`
 //!   with the reason.
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-};
+use std::{fs, path::Path};
 
 pub const FIELDS: [&str; 3] = ["context_pct", "subagents_running", "background_tasks"];
 
@@ -82,17 +78,14 @@ const TAILS: [u64; 2] = [64 * 1024, 256 * 1024];
 pub(crate) fn tail(path: &Path, limit: u64) -> Option<(String, bool)> {
     let meta = fs::symlink_metadata(path).ok().filter(|m| m.is_file())?;
     let mut file = fs::File::open(path).ok()?;
-    let from = meta.len().saturating_sub(limit);
-    file.seek(SeekFrom::Start(from)).ok()?;
-    let mut bytes = vec![];
-    file.take(limit).read_to_end(&mut bytes).ok()?;
+    let (bytes, cut) = crate::provider::claude::read_window(&mut file, meta.len(), limit)?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    let text = if from > 0 {
+    let text = if cut {
         text.split_once('\n').map(|(_, rest)| rest.to_owned())?
     } else {
         text
     };
-    Some((text, from == 0))
+    Some((text, !cut))
 }
 /// The newest `token_count` event with usage and a context window in a bounded rollout tail.
 pub fn codex_context(rollout: &Path) -> Option<Context> {

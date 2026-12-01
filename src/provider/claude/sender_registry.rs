@@ -28,9 +28,7 @@ pub const MARKER_FIELD: &str = "registeredBy";
 pub const MARKER_VALUE: &str = "sessionsation";
 
 fn ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    crate::timing::now_ms() as u64
 }
 fn owned(v: &Value) -> bool {
     v["entrypoint"] == ENTRYPOINT && v[MARKER_FIELD] == MARKER_VALUE
