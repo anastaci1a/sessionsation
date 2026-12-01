@@ -24,7 +24,7 @@
 //! `SHARED_STATE_UNMIGRATED` refusal. Adopted (operator-owned) config
 //! directories are never linked.
 use crate::{
-    paths::{Paths, atomic_write, lock_file, validate_name},
+    paths::{Paths, lock_file, validate_name},
     provider::ProviderId,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -216,9 +216,9 @@ pub fn enable(root: &Path) -> Result<()> {
     crate::paths::private_dir(&store(root))?;
     let marker = store(root).join(MARKER);
     if fs::symlink_metadata(&marker).is_err() {
-        atomic_write(
+        crate::record::store(
             &marker,
-            &serde_json::to_vec(&json!({"version":1,"since_contract":"1.39.0","names":NAMES}))?,
+            &json!({"version":1,"since_contract":"1.39.0","names":NAMES}),
         )?;
     }
     Ok(())

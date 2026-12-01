@@ -89,9 +89,7 @@ fn purge_input_history(home: &Path, ids: &BTreeSet<String>) -> Result<()> {
 }
 fn journal(paths: &Paths, id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id)?;
-    let dir = paths.root.join(crate::layout::DELETIONS);
-    private_dir(&dir)?;
-    Ok(dir.join(format!("{id}.json")))
+    Ok(prepared_dir(paths.root.join(crate::layout::DELETIONS))?.join(format!("{id}.json")))
 }
 fn homes(paths: &Paths, source: &Instance) -> Result<BTreeSet<PathBuf>> {
     let mut homes = BTreeSet::from([source.home.clone()]);
@@ -334,7 +332,7 @@ pub(super) async fn delete_history(
             "conversation history still has a writer; wait before deleting"
         );
     }
-    atomic_write(&journal(paths, confirm)?, &serde_json::to_vec(&plan)?)?;
+    crate::record::store(&journal(paths, confirm)?, &plan)?;
     for id in &plan.thread_ids {
         catalog::deletion_state(paths, id, false)?;
     }

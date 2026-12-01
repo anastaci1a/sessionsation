@@ -57,9 +57,7 @@ struct Operation {
     updated_at: i64,
 }
 fn dir(paths: &Paths) -> Result<PathBuf> {
-    let dir = paths.root.join(crate::layout::SPACE_MOVES);
-    private_dir(&dir)?;
-    Ok(dir)
+    prepared_dir(paths.root.join(crate::layout::SPACE_MOVES))
 }
 fn file(paths: &Paths, id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id).context("INVALID_REQUEST_ID")?;
@@ -80,19 +78,10 @@ fn save(paths: &Paths, op: &mut Operation, phase: &str, detail: &str) -> Result<
     op.phase = phase.into();
     op.detail = detail.into();
     op.updated_at = daemon::now();
-    atomic_write(
-        &file(paths, &op.request.request_id)?,
-        &serde_json::to_vec(op)?,
-    )
+    crate::record::store(&file(paths, &op.request.request_id)?, op)
 }
 fn records(paths: &Paths) -> Result<Vec<Operation>> {
-    let mut result = vec![];
-    for entry in crate::paths::journal_paths(&dir(paths)?)? {
-        if entry.is_file() {
-            result.push(serde_json::from_slice(&fs::read(entry)?)?);
-        }
-    }
-    Ok(result)
+    crate::paths::journal_records(&dir(paths)?)
 }
 fn public(paths: &Paths, op: &Operation) -> Result<Value> {
     let recovering = !matches!(op.phase.as_str(), "complete" | "failed");
@@ -455,8 +444,7 @@ pub async fn start(paths: &Paths, request: Target) -> Result<Value> {
 /// The requester may exit immediately after admission. Only this locked worker
 /// dispatches a host mutation; duplicate workers never replay a recorded intent.
 pub fn worker(paths: &Paths, id: &str) -> Result<()> {
-    let lock = crate::paths::lock_file(&file(paths, id)?.with_extension("lock"))?;
-    lock.lock_exclusive()?;
+    let _lock = crate::paths::lock_existing_parent(&file(paths, id)?.with_extension("lock"))?;
     let mut op = read(paths, id)?;
     if op.phase != "admitted" {
         return Ok(());
@@ -610,12 +598,8 @@ pub(crate) fn receipt_location(paths: &Paths, id: &str) -> Result<Option<(String
         if !root.is_dir() {
             continue;
         }
-        for entry in fs::read_dir(root)? {
+        for entry in crate::paths::json_entries(&root)? {
             let entry = entry?;
-            if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|e| e != "json")
-            {
-                continue;
-            }
             let Ok(record) = serde_json::from_slice::<Value>(&fs::read(entry.path())?) else {
                 continue;
             };

@@ -221,12 +221,8 @@ pub fn event_hook() -> i32 {
     0
 }
 fn append(home: &Path, line: &Value) -> Result<()> {
-    use fs2::FileExt;
     let file = crate::provider::events::hook_file(home);
-    let dir = file.parent().expect("hook file has a parent");
-    crate::paths::private_dir(dir)?;
-    let lock = crate::paths::lock_file(&crate::provider::events::hook_lock(home))?;
-    lock.lock_exclusive()?;
+    let _lock = crate::record::lock_exclusive(&crate::provider::events::hook_lock(home))?;
     let mut text = line.to_string();
     text.push('\n');
     let mut f = std::fs::OpenOptions::new()

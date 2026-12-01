@@ -17,11 +17,12 @@
 //! treats it as `first_turn` (still held until the model is verified); the record says so.
 use crate::{
     launch,
-    paths::{Paths, atomic_write, lock_file, private_dir},
+    paths::{Paths, lock_file, private_dir},
     provider::{
         AccountRef,
         ops::{self, ModelGrammar},
     },
+    record::Journal,
     session_model::{self, Observed},
 };
 use anyhow::{Context, Result, ensure};
@@ -100,69 +101,25 @@ impl Record {
     }
 }
 
-fn dir(paths: &Paths) -> PathBuf {
-    paths.root.join(crate::layout::SESSION_LAUNCHES)
-}
-fn file(paths: &Paths, id: &str) -> Result<PathBuf> {
-    uuid::Uuid::parse_str(id).context("INVALID_REQUEST_ID")?;
-    Ok(dir(paths).join(format!("{id}.json")))
-}
+crate::record::journal!(
+    Record,
+    SESSION_LAUNCHES,
+    LOCK = Some(crate::layout::SESSION_LAUNCHES_LOCK),
+    STAMP_ON_SAVE = false;
+    fn check_id(id: &str) -> Result<()> {
+        uuid::Uuid::parse_str(id).context("INVALID_REQUEST_ID")?;
+        Ok(())
+    }
+);
 fn brief_file(paths: &Paths, id: &str) -> Result<PathBuf> {
-    Ok(file(paths, id)?.with_extension("brief"))
+    Ok(Record::file(paths, id)?.with_extension("brief"))
 }
 pub fn exists(paths: &Paths, id: &str) -> bool {
-    file(paths, id).is_ok_and(|f| f.is_file())
+    Record::exists(paths, id)
 }
-/// Parsed records by file version (see [`crate::file_cache`]): a settled record is parsed once.
-static RECORDS: crate::file_cache::FileCache<Record> = crate::file_cache::FileCache::new();
-fn read(paths: &Paths, id: &str) -> Result<Record> {
-    use crate::file_cache::LoadError;
-    match RECORDS.load(&file(paths, id)?, |b| serde_json::from_slice::<Record>(b)) {
-        Ok(r) => Ok((*r).clone()),
-        Err(LoadError::Io(e)) => Err(anyhow::Error::new(e).context("OPERATION_NOT_FOUND")),
-        Err(LoadError::Parse(e)) => {
-            Err(anyhow::Error::new(e).context("UNREADABLE_OPERATION_RECORD"))
-        }
-    }
-}
-fn save(paths: &Paths, r: &Record) -> Result<()> {
-    private_dir(&dir(paths))?;
-    atomic_write(&file(paths, &r.id)?, &serde_json::to_vec_pretty(r)?)
-}
-fn list(paths: &Paths) -> Result<Vec<Record>> {
-    let mut all = vec![];
-    if !dir(paths).is_dir() {
-        return Ok(all);
-    }
-    let entries = crate::paths::journal_paths(&dir(paths))?;
-    RECORDS.retain_dir(&dir(paths), &entries.iter().map(|e| e.as_path()).collect());
-    for entry in entries {
-        if let Some(id) = entry
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".json"))
-            && let Ok(r) = read(paths, id)
-        {
-            all.push(r);
-        }
-    }
-    all.sort_by_key(|r| (r.created_at, r.id.clone()));
-    Ok(all)
-}
-fn journal_lock(paths: &Paths) -> Result<fs::File> {
-    private_dir(&dir(paths))?;
-    let f = lock_file(&dir(paths).join("journal.lock"))?;
-    f.lock_exclusive()?;
-    Ok(f)
-}
+/// [`Journal::change`] with an infallible edit.
 fn update(paths: &Paths, id: &str, edit: impl FnOnce(&mut Record) -> bool) -> Result<Record> {
-    let _lock = journal_lock(paths)?;
-    let mut r = read(paths, id)?;
-    if edit(&mut r) {
-        r.updated_at = crate::daemon::now();
-        save(paths, &r)?;
-    }
-    Ok(r)
+    Record::change(paths, id, |r| Ok(edit(r)))
 }
 fn end(paths: &Paths, id: &str, phase: &str, reason: &str, detail: Option<String>) {
     let _ = update(paths, id, |r| {
@@ -396,14 +353,9 @@ pub async fn launch(paths: &Paths, args: Args) -> Result<Value> {
         return Ok(v);
     }
     {
-        let _admission = {
-            private_dir(&dir(paths))?;
-            let f = lock_file(&dir(paths).join("admission.lock"))?;
-            f.lock_exclusive()?;
-            f
-        };
+        let _admission = crate::record::lock_exclusive(&Record::dir(paths).join("admission.lock"))?;
         if exists(paths, &id) {
-            let r = read(paths, &id)?;
+            let r = Record::read(paths, &id)?;
             ensure!(
                 r.request == request && r.brief.sha256 == digest,
                 "REQUEST_ID_CONFLICT"
@@ -419,7 +371,7 @@ pub async fn launch(paths: &Paths, args: Args) -> Result<Value> {
                     r.phase = "launching".into();
                     true
                 });
-                read(paths, &id)?
+                Record::read(paths, &id)?
             } else {
                 r
             };
@@ -465,7 +417,7 @@ pub async fn launch(paths: &Paths, args: Args) -> Result<Value> {
             updated_at: now,
             deadline_at: now + deadline,
         };
-        private_dir(&dir(paths))?;
+        private_dir(&Record::dir(paths))?;
         let brief = brief_file(paths, &id)?;
         fs::OpenOptions::new()
             .write(true)
@@ -474,11 +426,11 @@ pub async fn launch(paths: &Paths, args: Args) -> Result<Value> {
             .mode(0o600)
             .open(&brief)
             .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))?;
-        save(paths, &r)?;
+        r.write(paths)?;
         if let Err(e) = launch::admit(paths, request, false).await {
             // Nothing was created: the refusal is the answer.
             let _ = fs::remove_file(&brief);
-            let _ = fs::remove_file(file(paths, &id)?);
+            let _ = fs::remove_file(Record::file(paths, &id)?);
             return Err(e);
         }
         let _ = update(paths, &id, |r| {
@@ -489,7 +441,7 @@ pub async fn launch(paths: &Paths, args: Args) -> Result<Value> {
             true
         });
     }
-    let mut v = public(paths, &read(paths, &id)?);
+    let mut v = public(paths, &Record::read(paths, &id)?);
     v["existing"] = json!(false);
     finish_wait(paths, &id, v, wait).await
 }
@@ -503,7 +455,7 @@ async fn finish_wait(paths: &Paths, id: &str, first: Value, wait: u64) -> Result
     let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     loop {
         advance(paths, id).await;
-        let r = read(paths, id)?;
+        let r = Record::read(paths, id)?;
         if r.terminal() || std::time::Instant::now() >= until {
             let mut v = public(paths, &r);
             v["existing"] = first["existing"].clone();
@@ -534,12 +486,12 @@ async fn finish_wait(paths: &Paths, id: &str, first: Value, wait: u64) -> Result
 }
 
 pub fn status(paths: &Paths, id: &str) -> Result<Value> {
-    Ok(public(paths, &read(paths, id)?))
+    Ok(public(paths, &Record::read(paths, id)?))
 }
 
 /// Cancel while the brief has not been handed over; a started session keeps running.
 pub fn cancel(paths: &Paths, id: &str) -> Result<Value> {
-    let r = read(paths, id)?;
+    let r = Record::read(paths, id)?;
     if r.phase == "cancelled" {
         return Ok(public(paths, &r));
     }
@@ -567,7 +519,7 @@ pub fn cancel(paths: &Paths, id: &str) -> Result<Value> {
 
 pub fn operations(paths: &Paths) -> Result<Vec<Value>> {
     let now = crate::daemon::now();
-    Ok(list(paths)?
+    Ok(Record::list(paths)?
         .iter()
         .filter(|r| !r.terminal() || now - r.updated_at < 3600)
         .map(|r| public(paths, r))
@@ -580,7 +532,7 @@ pub fn initial_prompt(paths: &Paths, id: &str) -> Result<Option<String>> {
     if !exists(paths, id) {
         return Ok(None);
     }
-    let r = read(paths, id)?;
+    let r = Record::read(paths, id)?;
     if r.brief.delivery != "initial_prompt" || r.terminal() {
         return Ok(None);
     }
@@ -594,14 +546,14 @@ pub fn initial_prompt(paths: &Paths, id: &str) -> Result<Option<String>> {
 
 /// Daemon pass (run by the model monitor) over pending one-pass launches.
 pub async fn tick(paths: &Paths) {
-    let Ok(all) = list(paths) else { return };
+    let Ok(all) = Record::list(paths) else { return };
     for r in all.iter().filter(|r| !r.terminal()) {
         advance(paths, &r.id).await;
     }
 }
 
 async fn advance(paths: &Paths, id: &str) {
-    let Ok(lock_path) = file(paths, id).map(|f| f.with_extension("advance.lock")) else {
+    let Ok(lock_path) = Record::file(paths, id).map(|f| f.with_extension("advance.lock")) else {
         return;
     };
     let Ok(lock) = lock_file(&lock_path) else {
@@ -610,7 +562,9 @@ async fn advance(paths: &Paths, id: &str) {
     if lock.try_lock_exclusive().is_err() {
         return;
     }
-    let Ok(r) = read(paths, id) else { return };
+    let Ok(r) = Record::read(paths, id) else {
+        return;
+    };
     if r.terminal() {
         if let Ok(f) = brief_file(paths, id) {
             let _ = fs::remove_file(f);
@@ -623,7 +577,7 @@ async fn advance(paths: &Paths, id: &str) {
             // A send is in flight: one last read; never reported as not sent.
             if r.phase == "delivering_brief" {
                 deliver(paths, &r).await;
-                match read(paths, id) {
+                match Record::read(paths, id) {
                     Ok(x) if x.terminal() => return,
                     // The read proved nothing was written: an ordinary timeout.
                     Ok(x) if x.brief.state != "sending" => {

@@ -57,7 +57,7 @@ fn attempt_file(home: &Path) -> PathBuf {
 }
 /// The last read attempt: `{attempted_at, ok, code, message}` (never a token).
 pub fn last_attempt(home: &Path) -> Option<Value> {
-    serde_json::from_slice(&std::fs::read(attempt_file(home)).ok()?).ok()
+    crate::record::load(&attempt_file(home))
 }
 fn note_attempt(home: &Path, value: &Value) {
     let dir = home.join(".sessionsation");

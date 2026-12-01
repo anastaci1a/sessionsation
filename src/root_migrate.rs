@@ -41,6 +41,7 @@ use crate::{
         ProviderId, claude, native,
         ops::{self, Rekey},
     },
+    record::Journal,
 };
 use anyhow::{Context, Result, bail, ensure};
 
@@ -113,12 +114,8 @@ fn now() -> i64 {
 pub(crate) fn dir(paths: &Paths) -> PathBuf {
     paths.root.join(layout::ROOT_MIGRATIONS)
 }
-fn run_file(paths: &Paths, id: &str) -> Result<PathBuf> {
-    uuid::Uuid::parse_str(id).context("INVALID_OPERATION_ID")?;
-    Ok(dir(paths).join(format!("{id}.json")))
-}
 fn changes_file(paths: &Paths, id: &str) -> Result<PathBuf> {
-    Ok(run_file(paths, id)?.with_extension("changes.jsonl"))
+    Ok(Run::file(paths, id)?.with_extension("changes.jsonl"))
 }
 pub(crate) fn session_file(paths: &Paths, catalog_id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(catalog_id).context("INVALID_SESSION_ID")?;
@@ -187,18 +184,14 @@ pub struct Run {
     pub updated_at: i64,
     pub activated_at: Option<i64>,
 }
-fn save_run(paths: &Paths, r: &mut Run) -> Result<()> {
-    r.updated_at = now();
-    private_dir(&dir(paths))?;
-    atomic_write(&run_file(paths, &r.id)?, &serde_json::to_vec_pretty(r)?)
-}
+crate::record::journal!(Run, ROOT_MIGRATIONS, PLAIN_LIST = true);
 fn step(paths: &Paths, r: &mut Run, name: &str, detail: &str) -> Result<()> {
     // Death after the step's work, before its journal save (tests).
     #[cfg(test)]
     tests::die_check(&format!("before:{name}"));
     r.step = name.into();
     r.detail = detail.into();
-    save_run(paths, r)?;
+    r.save(paths)?;
     #[cfg(test)]
     tests::die_check(name);
     #[cfg(test)]
@@ -206,18 +199,7 @@ fn step(paths: &Paths, r: &mut Run, name: &str, detail: &str) -> Result<()> {
     Ok(())
 }
 pub(crate) fn runs(paths: &Paths) -> Vec<Run> {
-    let mut out: Vec<Run> = fs::read_dir(dir(paths))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.ends_with(".json") && uuid::Uuid::parse_str(n.trim_end_matches(".json")).is_ok()
-        })
-        .filter_map(|e| serde_json::from_slice::<Run>(&fs::read(e.path()).ok()?).ok())
-        .collect();
-    out.sort_by_key(|r| (r.created_at, r.id.clone()));
-    out
+    Run::list(paths).unwrap_or_default()
 }
 fn latest_run(paths: &Paths) -> Option<Run> {
     runs(paths).pop()
@@ -370,14 +352,10 @@ fn new_rec(s: &Session, run: &str) -> SessionRec {
 }
 
 fn read_bases(paths: &Paths) -> keys::Bases {
-    fs::read(bases_file(paths))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    crate::record::load(&bases_file(paths)).unwrap_or_default()
 }
 fn save_bases(paths: &Paths, b: &keys::Bases) -> Result<()> {
-    private_dir(&dir(paths))?;
-    atomic_write(&bases_file(paths), &serde_json::to_vec_pretty(b)?)
+    crate::record::store_pretty(&bases_file(paths), b)
 }
 
 // -------------------------------------------------------------------- locks
@@ -1755,7 +1733,7 @@ pub async fn migrate(paths: &Paths, o: &Options) -> Result<Value> {
                 created_at: now(),
                 ..Default::default()
             };
-            save_run(paths, &mut r)?;
+            r.save(paths)?;
             r
         }
     };
@@ -2366,7 +2344,7 @@ fn relink(paths: &Paths, run: &mut Run, plan: &Plan) -> Result<()> {
             .any(|x| x.home == l.home && x.name == l.name)
         {
             run.links.push(l.clone());
-            save_run(paths, run)?;
+            run.save(paths)?;
         }
         repoint(&link, &l.new)?;
     }
@@ -2437,7 +2415,7 @@ fn rewrite_json(
     // Journaled before the write: a crash after the write is always recoverable.
     // Rollback remaps go to their own log, so a rerun never undoes them.
     if run.state == "rolling_back" || run.state.starts_with("rollback") {
-        let path = run_file(paths, &run.id)?.with_extension("rollback.jsonl");
+        let path = Run::file(paths, &run.id)?.with_extension("rollback.jsonl");
         let mut f = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -2496,7 +2474,7 @@ fn claude_step(paths: &Paths, run: &mut Run, alias: &Alias, plan: &Plan) -> Resu
             home: home.clone(),
             added: planned,
         });
-        save_run(paths, run)?;
+        run.save(paths)?;
         keys::clone_project_entries(&home, alias, None, false)?;
     }
     // Memory: every key pair, before any session moves.
@@ -2525,7 +2503,7 @@ fn claude_step(paths: &Paths, run: &mut Run, alias: &Alias, plan: &Plan) -> Resu
         save_bases(paths, &bases)?;
     }
     run.memory_conflict_keys = conflicted.iter().cloned().collect();
-    save_run(paths, run)?;
+    run.save(paths)?;
     for p in plan.sessions.iter().filter(|p| project_keyed(&p.provider)) {
         let Ok(s) = catalog::find(paths, &p.id) else {
             continue;
@@ -2939,7 +2917,7 @@ pub fn rollback(paths: &Paths, dry_run: bool) -> Result<Value> {
     record.state = State::RollingBack;
     layout::write_record(&paths.root, &record)?;
     run.state = "rolling_back".into();
-    save_run(paths, &mut run)?;
+    run.save(paths)?;
     let mut problems = vec![];
     // Sessions first (they may use the alias for comparisons).
     for mut r in recs.into_iter().filter(|r| undo(r)) {
@@ -2982,7 +2960,7 @@ pub fn rollback(paths: &Paths, dry_run: bool) -> Result<Value> {
         layout::write_record(&paths.root, &record)?;
         run.state = "rollback_incomplete".into();
         run.verify = problems.clone();
-        save_run(paths, &mut run)?;
+        run.save(paths)?;
         return Ok(
             json!({"rolled_back":false,"state":"rollback_incomplete","run":run.id,"plan":plan,"problems":problems,
                 "detail":"fix the problems and run `root rollback` again; the alias stays active meanwhile"}),

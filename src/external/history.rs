@@ -140,7 +140,7 @@ pub(super) async fn preserve_selected_history(
             native,
         });
     }
-    atomic_write(&proof, &serde_json::to_vec(&checks)?)
+    crate::record::store(&proof, &checks)
 }
 
 fn canonical_entry(entry: &Value, items: bool, version: u8) -> Value {

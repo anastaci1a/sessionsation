@@ -106,15 +106,11 @@ struct Archive {
     facts: Value,
 }
 fn root(paths: &Paths) -> Result<PathBuf> {
-    let p = paths.root.join(crate::layout::ARCHIVED_SESSIONS);
-    private_dir(&p)?;
-    Ok(p)
+    prepared_dir(paths.root.join(crate::layout::ARCHIVED_SESSIONS))
 }
 fn slot(paths: &Paths, id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id)?;
-    let p = root(paths)?.join(id);
-    private_dir(&p)?;
-    Ok(p)
+    prepared_dir(root(paths)?.join(id))
 }
 fn manifest(paths: &Paths, id: &str) -> Result<PathBuf> {
     Ok(slot(paths, id)?.join("manifest.json"))
@@ -126,12 +122,10 @@ fn load(paths: &Paths, id: &str) -> Result<Archive> {
     Ok(a)
 }
 fn save(paths: &Paths, a: &Archive) -> Result<()> {
-    atomic_write(&manifest(paths, &a.session.id)?, &serde_json::to_vec(a)?)
+    crate::record::store(&manifest(paths, &a.session.id)?, a)
 }
 fn ops_root(paths: &Paths) -> Result<PathBuf> {
-    let p = paths.root.join(crate::layout::CONVERSATION_OPERATIONS);
-    private_dir(&p)?;
-    Ok(p)
+    prepared_dir(paths.root.join(crate::layout::CONVERSATION_OPERATIONS))
 }
 fn op_path(paths: &Paths, id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id)?;
@@ -141,7 +135,7 @@ fn op_load(paths: &Paths, id: &str) -> Result<Operation> {
     Ok(serde_json::from_slice(&fs::read(op_path(paths, id)?)?)?)
 }
 fn op_save(paths: &Paths, o: &Operation) -> Result<()> {
-    atomic_write(&op_path(paths, &o.id)?, &serde_json::to_vec(o)?)
+    crate::record::store(&op_path(paths, &o.id)?, o)
 }
 fn phase(paths: &Paths, o: &mut Operation, p: &str, text: &str) -> Result<()> {
     o.phase = p.into();
@@ -178,13 +172,7 @@ fn effective(o: &Operation) -> Value {
 }
 /// Every journaled operation record.
 fn records(paths: &Paths) -> Result<Vec<Operation>> {
-    let mut out = vec![];
-    for e in crate::paths::journal_paths(&ops_root(paths)?)? {
-        if e.is_file() {
-            out.push(serde_json::from_slice(&fs::read(e)?)?);
-        }
-    }
-    Ok(out)
+    crate::paths::journal_records(&ops_root(paths)?)
 }
 pub fn operations(paths: &Paths) -> Result<Vec<Value>> {
     Ok(records(paths)?.iter().map(effective).collect())
@@ -285,8 +273,7 @@ pub fn list(paths: &Paths) -> Result<Value> {
 pub async fn start(paths: &Paths, kind: Kind, t: Target) -> Result<Value> {
     ensure!(t.confirm == t.session, "CONFIRMATION_REQUIRED");
     op_path(paths, &t.request_id)?;
-    let admission = crate::paths::lock_file(&ops_root(paths)?.join("admission.lock"))?;
-    admission.lock_exclusive()?;
+    let _admission = crate::paths::lock_existing_parent(&ops_root(paths)?.join("admission.lock"))?;
     if op_path(paths, &t.request_id)?.exists() {
         let o = op_load(paths, &t.request_id)?;
         ensure!(
@@ -530,11 +517,8 @@ fn safe_relative(p: &Path) -> bool {
         && (p.starts_with("sessions") || p.starts_with("archived_sessions"))
 }
 fn bundle(paths: &Paths, a: &Archive) -> Result<PathBuf> {
-    let base = slot(paths, &a.session.id)?.join("bundles");
-    private_dir(&base)?;
-    let dir = base.join(&a.bundle);
-    private_dir(&dir)?;
-    Ok(dir)
+    let base = prepared_dir(slot(paths, &a.session.id)?.join("bundles"))?;
+    prepared_dir(base.join(&a.bundle))
 }
 /// Contract 1.55.0: the exclusive account lock for a worker. It waits (bounded by
 /// `SESSIONSATION_ACCOUNT_WAIT_MS`, default 120 s) for another account operation or a launch

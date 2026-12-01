@@ -62,10 +62,7 @@ impl Drop for Registration {
     }
 }
 fn remove_if_ours(path: &Path, pid: u32) {
-    let ours = fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .is_some_and(|v| owned(&v) && v["pid"] == pid);
+    let ours = crate::record::load::<Value>(path).is_some_and(|v| owned(&v) && v["pid"] == pid);
     if ours {
         let _ = fs::remove_file(path);
     }
@@ -81,10 +78,7 @@ pub fn skip_reason(home: &Path, name: &str) -> Option<String> {
         return Some("SENDER_REGISTRY_UNAVAILABLE".into());
     }
     for e in fs::read_dir(&dir).ok()?.flatten() {
-        let Some(v) = fs::read(e.path())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        else {
+        let Some(v) = crate::record::load::<Value>(&e.path()) else {
             continue;
         };
         if owned(&v) || v["name"].as_str() != Some(name) {
@@ -135,10 +129,7 @@ pub fn sweep(home: &Path) -> usize {
     };
     let mut removed = 0;
     for e in dir.flatten() {
-        let Some(v) = fs::read(e.path())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        else {
+        let Some(v) = crate::record::load::<Value>(&e.path()) else {
             continue;
         };
         if !owned(&v) {

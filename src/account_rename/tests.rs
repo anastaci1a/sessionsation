@@ -272,7 +272,7 @@ fn crash_before_the_move_reconciles_to_failed_without_changes() {
         let home = f.home(ProviderId::Codex, "p");
         let plan = f.plan(ProviderId::Codex, "p", Some("q"), &g).unwrap();
         assert!(f.run(plan, ID, Some(step)).is_err());
-        assert!(!is_terminal(&read(&f.paths, ID).unwrap()));
+        assert!(!is_terminal(&Record::read(&f.paths, ID).unwrap()));
         // The unfinished rename blocks launches and further renames of either name.
         assert!(
             accounts::ensure_available(&f.paths, ProviderId::Codex, "p")
@@ -374,7 +374,7 @@ fn a_failed_move_leaves_everything_unchanged() {
     let plan = f.plan(ProviderId::Codex, "p", Some("q"), &g).unwrap();
     let e = f.run(plan, ID, None).unwrap_err().to_string();
     assert!(e.contains("ACCOUNT_HOME_UNAVAILABLE"), "{e}");
-    assert_eq!(read(&f.paths, ID).unwrap().phase, "failed");
+    assert_eq!(Record::read(&f.paths, ID).unwrap().phase, "failed");
     assert!(f.state.account(ProviderId::Codex, "p").is_some());
     assert!(accounts::ensure_available(&f.paths, ProviderId::Codex, "p").is_ok());
 }

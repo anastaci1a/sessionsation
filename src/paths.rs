@@ -245,6 +245,35 @@ pub fn lock_file(path: &Path) -> Result<fs::File> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?)
 }
+/// [`lock_file`] locked exclusively (blocking); its directory is not created.
+pub fn lock_existing_parent(path: &Path) -> Result<fs::File> {
+    let f = lock_file(path)?;
+    fs2::FileExt::lock_exclusive(&f)?;
+    Ok(f)
+}
+/// `path` once it is a [`private_dir`].
+pub fn prepared_dir(path: PathBuf) -> Result<PathBuf> {
+    private_dir(&path)?;
+    Ok(path)
+}
+/// The regular `.json` entries of `dir`; entry and file-type errors are yielded in place.
+pub fn json_entries(
+    dir: &Path,
+) -> std::io::Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>> {
+    let json = |e: &fs::DirEntry| e.path().extension().is_some_and(|x| x == "json");
+    let typed = fs::read_dir(dir)?.map(|e| e.and_then(|e| Ok((e.file_type()?, e))));
+    Ok(typed.filter_map(move |e| match e {
+        Ok((t, e)) => (t.is_file() && json(&e)).then_some(Ok(e)),
+        Err(e) => Some(Err(e)),
+    }))
+}
+/// Every regular file of [`journal_paths`], parsed in order (any error fails the listing).
+pub(crate) fn journal_records<T: serde::de::DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {
+    let files = journal_paths(dir)?.into_iter().filter(|e| e.is_file());
+    files
+        .map(|e| Ok(serde_json::from_slice(&fs::read(e)?)?))
+        .collect()
+}
 
 /// Atomic replacement can hide a changing JSON directory entry from a concurrent
 /// readdir (notably on overlayfs). Worker locks/logs have stable entries: resolve

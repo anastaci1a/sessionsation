@@ -142,10 +142,7 @@ impl ScanCache {
             .root
             .join(crate::layout::SESSION_CATALOG)
             .join("rollout-scan.json");
-        let entries = fs::read(&file)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let entries = crate::record::load(&file).unwrap_or_default();
         Self {
             file,
             entries,
@@ -194,12 +191,7 @@ impl ScanCache {
             .into_iter()
             .filter(|(k, _)| used.contains(k))
             .collect();
-        if let Some(dir) = self.file.parent()
-            && private_dir(dir).is_ok()
-            && let Ok(bytes) = serde_json::to_vec(&entries)
-        {
-            let _ = atomic_write(&self.file, &bytes);
-        }
+        let _ = crate::record::store(&self.file, &entries);
     }
 }
 

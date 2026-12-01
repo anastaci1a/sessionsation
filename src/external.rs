@@ -4,7 +4,7 @@ pub(crate) use crate::terminal::{shell_quote, tmux};
 use crate::{
     config::LaunchPermissions,
     daemon,
-    paths::{Paths, atomic_write, private_dir, validate_name},
+    paths::{Paths, atomic_write, prepared_dir, private_dir, validate_name},
     proc::identity::{Pidfd, Stat as ProcessInfo, alive, gone, stat as process_info},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -585,9 +585,7 @@ fn binding_path(paths: &Paths, pane: &str) -> Result<PathBuf> {
         name.bytes().all(|b| b.is_ascii_digit()) && !name.is_empty(),
         "invalid tmux pane ID"
     );
-    let dir = paths.root.join(crate::layout::MANAGED_PANES);
-    private_dir(&dir)?;
-    Ok(dir.join(format!("{name}.json")))
+    Ok(prepared_dir(paths.root.join(crate::layout::MANAGED_PANES))?.join(format!("{name}.json")))
 }
 fn bind_pane(paths: &Paths, pane: &str, pid: u32, home: &Path, thread: &str) -> Result<()> {
     let binding = Binding {
@@ -599,7 +597,7 @@ fn bind_pane(paths: &Paths, pane: &str, pid: u32, home: &Path, thread: &str) -> 
     if pane.starts_with("herdr/") {
         return hosting::bind(paths, pane, binding);
     }
-    atomic_write(&binding_path(paths, pane)?, &serde_json::to_vec(&binding)?)?;
+    crate::record::store(&binding_path(paths, pane)?, &binding)?;
     let name = tmux(&["display-message", "-p", "-t", pane, "#{session_name}"])?;
     catalog::remember_name(paths, thread, &name)
 }
@@ -1703,9 +1701,7 @@ async fn run_account_thread_inner(
     Err(error).context("could not launch Codex")
 }
 fn jobs_dir(paths: &Paths) -> Result<PathBuf> {
-    let dir = paths.root.join(crate::layout::HANDOFF_JOBS);
-    private_dir(&dir)?;
-    Ok(dir)
+    prepared_dir(paths.root.join(crate::layout::HANDOFF_JOBS))
 }
 fn job_path(paths: &Paths, id: &str) -> Result<PathBuf> {
     validate_name(id)?;
@@ -2098,8 +2094,7 @@ fn enqueue_with_id(
     policy: EnqueuePolicy<'_>,
 ) -> Result<Job> {
     let automatic_id = policy.automatic_id;
-    let queue_lock = crate::paths::lock_file(&jobs_dir(paths)?.join("queue.lock"))?;
-    queue_lock.lock_exclusive()?;
+    let _queue_lock = crate::paths::lock_existing_parent(&jobs_dir(paths)?.join("queue.lock"))?;
     let _admission = if source.thread_id.is_empty() {
         None
     } else {
@@ -2353,11 +2348,9 @@ pub fn respond_move_sequence(
         sequence.is_none_or(|s| s == job.confirmation_seq),
         "the confirmation changed; refresh the move before answering"
     );
-    atomic_write(
+    crate::record::store(
         &jobs_dir(paths)?.join(format!("{id}.response")),
-        &serde_json::to_vec(
-            &json!({"phase":job.phase,"sequence":job.confirmation_seq,"approve":approve}),
-        )?,
+        &json!({"phase":job.phase,"sequence":job.confirmation_seq,"approve":approve}),
     )?;
     unattended(paths, &job, (!approve).then_some(DECLINED))
 }
@@ -2459,8 +2452,9 @@ impl Job {
 }
 pub fn cancel_move(paths: &Paths, id: &str) -> Result<()> {
     validate_name(id)?;
-    let lock = crate::paths::lock_file(&jobs_dir(paths)?.join(format!("{id}.transition-lock")))?;
-    lock.lock_exclusive()?;
+    let _lock = crate::paths::lock_existing_parent(
+        &jobs_dir(paths)?.join(format!("{id}.transition-lock")),
+    )?;
     let job = load_job(paths, id)?;
     ensure!(
         can_cancel_move(&job),
@@ -2992,12 +2986,8 @@ pub(crate) fn messaging_recorded_bindings(
         if !dir.exists() {
             continue;
         }
-        for entry in fs::read_dir(dir)? {
+        for entry in crate::paths::json_entries(&dir)? {
             let entry = entry?;
-            if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|s| s != "json")
-            {
-                continue;
-            }
             let value: Value = serde_json::from_slice(&fs::read(entry.path())?)?;
             let binding: Binding = serde_json::from_value(if name == crate::layout::HERDR_PANES {
                 value["binding"].clone()
@@ -3143,12 +3133,8 @@ pub(crate) fn messaging_inventory(paths: &Paths) -> Result<Vec<String>> {
         if !dir.exists() {
             continue;
         }
-        for entry in fs::read_dir(dir)? {
+        for entry in crate::paths::json_entries(&dir)? {
             let entry = entry?;
-            if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|s| s != "json")
-            {
-                continue;
-            }
             ensure!(entry.metadata()?.len() <= 65536, "invalid binding");
             let record: Value = serde_json::from_slice(&fs::read(entry.path())?)?;
             let binding: Binding =

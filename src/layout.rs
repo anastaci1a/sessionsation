@@ -107,6 +107,7 @@ pub const MODEL_CHANGES: &str = "operations/model-changes";
 pub const MODEL_CHANGES_LOCK: &str = "operations/model-changes.lock";
 /// One-pass session launches: brief, verification, delivery (contract 1.49.0).
 pub const SESSION_LAUNCHES: &str = "operations/session-launches";
+pub const SESSION_LAUNCHES_LOCK: &str = "operations/session-launches/journal.lock";
 pub const MOVE_BACKUPS: &str = "operations/move-backups";
 /// `root migrate` run and per-session journals (contract 1.54.0); never pruned.
 pub const ROOT_MIGRATIONS: &str = "operations/root-migrations";
@@ -352,7 +353,7 @@ pub fn rewrite_home_refs(root: &Path, moves: &[(PathBuf, PathBuf)]) -> Result<us
                 .and_then(|s| moves.iter().find(|(from, _)| from.as_os_str() == s));
             if let Some((_, to)) = target {
                 *value.pointer_mut(field).expect("checked") = serde_json::json!(to);
-                crate::paths::atomic_write(&path, &serde_json::to_vec(&value)?)?;
+                crate::record::store(&path, &value)?;
                 changed += 1;
             }
         }
@@ -442,7 +443,7 @@ pub fn read_record(root: &Path) -> Result<Option<Record>> {
     }
 }
 pub fn write_record(root: &Path, record: &Record) -> Result<()> {
-    crate::paths::atomic_write(&root.join(LAYOUT_FILE), &serde_json::to_vec_pretty(record)?)
+    crate::record::store_pretty(&root.join(LAYOUT_FILE), record)
 }
 
 /// Legacy (version 1) content: any legacy top-level store or account parent,

@@ -195,9 +195,7 @@ fn prune_operations(
         if !meta.file_type().is_file() || age_days(&meta, now) < days.into() {
             continue;
         }
-        let Some(phase) = fs::read(journal)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        let Some(phase) = crate::record::load::<Value>(journal)
             .and_then(|v| v["phase"].as_str().map(str::to_owned))
         else {
             continue;

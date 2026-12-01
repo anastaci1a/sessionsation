@@ -1,7 +1,7 @@
 use crate::{
     config::Config,
     model::State,
-    paths::{Paths, atomic_write, lock_file},
+    paths::{Paths, lock_file},
 };
 use anyhow::{Context, Result};
 use fs2::FileExt;
@@ -133,10 +133,7 @@ pub fn load_config(paths: &Paths) -> Result<Config> {
 }
 pub fn save_config(paths: &Paths, config: &Config) -> Result<()> {
     config.validate()?;
-    atomic_write(
-        &paths.root.join("config.json"),
-        &serde_json::to_vec_pretty(config)?,
-    )
+    crate::record::store_pretty(&paths.root.join("config.json"), config)
 }
 
 pub const ACCOUNT_KEY_EVENT: &str = "account.key_migrated_per_provider";

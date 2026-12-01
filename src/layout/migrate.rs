@@ -422,10 +422,7 @@ fn backup(root: &Path, dir: &Path, record: Option<&Record>) -> Result<Value> {
         })
         .collect();
     let manifest = json!({"root":root,"created_at":now(),"databases":databases,"homes":homes,"layout_before":record.map(|r| serde_json::to_value(r).unwrap_or_default())});
-    crate::paths::atomic_write(
-        &dir.join("layout-backup.json"),
-        &serde_json::to_vec_pretty(&manifest)?,
-    )?;
+    crate::record::store_pretty(&dir.join("layout-backup.json"), &manifest)?;
     Ok(manifest)
 }
 fn real_file(p: &Path) -> bool {

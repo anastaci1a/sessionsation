@@ -979,9 +979,9 @@ pub(super) async fn stop_source(
     job: &mut Job,
     mut files: Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
-    let boundary =
-        crate::paths::lock_file(&jobs_dir(paths)?.join(format!("{}.transition-lock", job.id)))?;
-    boundary.lock_exclusive()?;
+    let boundary = crate::paths::lock_existing_parent(
+        &jobs_dir(paths)?.join(format!("{}.transition-lock", job.id)),
+    )?;
     ensure!(
         !cancelled(paths, job),
         "move cancelled before stopping source"

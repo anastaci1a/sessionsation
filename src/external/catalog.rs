@@ -14,9 +14,7 @@ struct Record {
 }
 fn record_path(paths: &Paths, id: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id)?;
-    let dir = paths.root.join(crate::layout::CONVERSATIONS);
-    private_dir(&dir)?;
-    Ok(dir.join(format!("{id}.json")))
+    Ok(prepared_dir(paths.root.join(crate::layout::CONVERSATIONS))?.join(format!("{id}.json")))
 }
 fn read(paths: &Paths, id: &str) -> Result<Record> {
     let p = record_path(paths, id)?;
@@ -28,11 +26,10 @@ fn read(paths: &Paths, id: &str) -> Result<Record> {
 }
 fn update(paths: &Paths, id: &str, change: impl FnOnce(&mut Record)) -> Result<()> {
     let p = record_path(paths, id)?;
-    let lock = crate::paths::lock_file(&p.with_extension("lock"))?;
-    lock.lock_exclusive()?;
+    let _lock = crate::paths::lock_existing_parent(&p.with_extension("lock"))?;
     let mut record = read(paths, id)?;
     change(&mut record);
-    atomic_write(&p, &serde_json::to_vec(&record)?)
+    crate::record::store(&p, &record)
 }
 pub(super) fn operation_lock(paths: &Paths, id: &str) -> Result<File> {
     uuid::Uuid::parse_str(id)?;
@@ -276,11 +273,8 @@ pub(super) fn messaging_inventory(paths: &Paths) -> Result<Vec<String>> {
     if !dir.exists() {
         return Ok(ids);
     }
-    for entry in fs::read_dir(dir)? {
+    for entry in crate::paths::json_entries(&dir)? {
         let entry = entry?;
-        if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|e| e != "json") {
-            continue;
-        }
         let path = entry.path();
         let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
@@ -317,15 +311,14 @@ pub(super) fn clear_stop_intent_if_matches(
     expected: Option<&str>,
 ) -> Result<bool> {
     let p = record_path(paths, id)?;
-    let lock = crate::paths::lock_file(&p.with_extension("lock"))?;
-    lock.lock_exclusive()?;
+    let _lock = crate::paths::lock_existing_parent(&p.with_extension("lock"))?;
     let mut record = read(paths, id)?;
     if record.stop_intent.as_deref() != expected {
         return Ok(false);
     }
     if record.stop_intent.is_some() {
         record.stop_intent = None;
-        atomic_write(&p, &serde_json::to_vec(&record)?)?;
+        crate::record::store(&p, &record)?;
     }
     Ok(true)
 }

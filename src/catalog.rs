@@ -219,10 +219,8 @@ fn settled_hit(dir: &std::path::Path) -> Option<std::sync::Arc<Settled>> {
 /// is waited for.
 fn read_catalog<T>(paths: &Paths, read: impl FnOnce(&Catalog) -> Result<T>) -> Result<T> {
     let dir = paths.root.join(crate::layout::SESSION_CATALOG);
-    private_dir(&dir)?;
     {
-        let lock = lock_file(&dir.join("catalog.lock"))?;
-        lock.lock_exclusive()?;
+        let lock = crate::record::lock_exclusive(&dir.join("catalog.lock"))?;
         if let Some(settled) = settled_hit(&dir) {
             drop(lock);
             return read(&settled.catalog);
@@ -236,9 +234,7 @@ fn healing_transaction<T>(
     change: impl FnOnce(&mut Catalog, &Healed) -> Result<T>,
 ) -> Result<T> {
     let dir = paths.root.join(crate::layout::SESSION_CATALOG);
-    private_dir(&dir)?;
-    let lock = lock_file(&dir.join("catalog.lock"))?;
-    lock.lock_exclusive()?;
+    let _lock = crate::record::lock_exclusive(&dir.join("catalog.lock"))?;
     let file = dir.join("catalog.json");
     let identity_file = dir.join("identity.json");
     let spaces_file = dir.join(scope::SIDECAR);
@@ -291,7 +287,7 @@ fn healing_transaction<T>(
     let next = scope::next_sidecar(&mut catalog, &spaces, backfill);
     let wrote_spaces = next != spaces || !spaces_file.exists();
     if wrote_spaces {
-        atomic_write(&spaces_file, &serde_json::to_vec(&next)?)?;
+        crate::record::store(&spaces_file, &next)?;
     }
     // The identity record is written first: a crash between the two writes
     // leaves a record the next transaction restores from, never a loss.
@@ -299,7 +295,7 @@ fn healing_transaction<T>(
     let wrote_identity =
         next != identity && (identity_file.exists() || next != Identity::of(&Catalog::default()));
     if wrote_identity {
-        atomic_write(&identity_file, &serde_json::to_vec(&next)?)?;
+        crate::record::store(&identity_file, &next)?;
     }
     let wrote_catalog = before != after || !file.exists();
     if wrote_catalog {

@@ -30,12 +30,12 @@ use crate::{
     catalog::{self, Session},
     daemon,
     external::archiving::native as files,
-    paths::{Paths, atomic_write, lock_file, private_dir},
+    paths::{Paths, lock_file},
     proc::identity::gone,
     provider::{AccountRef, ProviderId, claude, native},
+    record::Journal,
 };
 use anyhow::{Context, Result, bail, ensure};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -118,63 +118,23 @@ pub struct Record {
     updated_at: i64,
 }
 
-fn dir(paths: &Paths) -> PathBuf {
-    paths.root.join(crate::layout::CLAUDE_SWITCHES)
-}
-fn file(paths: &Paths, id: &str) -> Result<PathBuf> {
-    uuid::Uuid::parse_str(id).context("INVALID_OPERATION_ID")?;
-    Ok(dir(paths).join(format!("{id}.json")))
-}
-fn worker_lock_path(paths: &Paths, id: &str) -> Result<PathBuf> {
-    Ok(file(paths, id)?.with_extension("worker.lock"))
-}
+crate::record::journal!(Record, CLAUDE_SWITCHES);
 pub fn exists(paths: &Paths, id: &str) -> bool {
-    file(paths, id).is_ok_and(|f| f.is_file())
-}
-fn read(paths: &Paths, id: &str) -> Result<Record> {
-    let bytes = fs::read(file(paths, id)?).context("OPERATION_NOT_FOUND")?;
-    serde_json::from_slice(&bytes).context("UNREADABLE_OPERATION_RECORD")
-}
-fn save(paths: &Paths, r: &mut Record) -> Result<()> {
-    r.updated_at = daemon::now();
-    private_dir(&dir(paths))?;
-    atomic_write(&file(paths, &r.id)?, &serde_json::to_vec_pretty(r)?)
+    Record::exists(paths, id)
 }
 fn phase(paths: &Paths, r: &mut Record, name: &str, detail: &str) -> Result<()> {
     r.phase = name.into();
     r.detail = detail.into();
-    save(paths, r)?;
+    r.save(paths)?;
     #[cfg(test)]
     tests::crash_check(name)?;
     Ok(())
-}
-fn list(paths: &Paths) -> Result<Vec<Record>> {
-    let mut all = vec![];
-    if !dir(paths).is_dir() {
-        return Ok(all);
-    }
-    for entry in crate::paths::journal_paths(&dir(paths))? {
-        let Some(id) = entry
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".json"))
-        else {
-            continue;
-        };
-        if let Ok(r) = read(paths, id) {
-            all.push(r);
-        }
-    }
-    all.sort_by_key(|r| (r.created_at, r.id.clone()));
-    Ok(all)
 }
 pub fn is_terminal(r: &Record) -> bool {
     PHASES_TERMINAL.contains(&r.phase.as_str())
 }
 fn worker_stopped(paths: &Paths, r: &Record) -> bool {
-    worker_lock_path(paths, &r.id)
-        .and_then(|p| crate::background::worker_stopped(&p))
-        .unwrap_or(false)
+    Record::worker_stopped(paths, &r.id).unwrap_or(false)
 }
 fn stalled(paths: &Paths, r: &Record) -> bool {
     !is_terminal(r) && daemon::now() - r.updated_at > 10 && worker_stopped(paths, r)
@@ -205,7 +165,10 @@ fn public(paths: &Paths, r: &Record) -> Value {
     }})
 }
 pub fn operations(paths: &Paths) -> Result<Vec<Value>> {
-    Ok(list(paths)?.iter().map(|r| public(paths, r)).collect())
+    Ok(Record::list(paths)?
+        .iter()
+        .map(|r| public(paths, r))
+        .collect())
 }
 
 // ------------------------------------------------------------------ admission
@@ -343,11 +306,9 @@ pub async fn start(
         "TARGET_CONFLICT: claude:{target} already holds a copy of this conversation; nothing was moved"
     );
     let id = uuid::Uuid::new_v4().to_string();
-    private_dir(&dir(paths))?;
-    let admission = lock_file(&dir(paths).join("admission.lock"))?;
-    admission.lock_exclusive()?;
+    let _admission = crate::record::lock_exclusive(&Record::dir(paths).join("admission.lock"))?;
     ensure!(
-        !list(paths)?
+        !Record::list(paths)?
             .iter()
             .any(|o| o.session_id == s.id && !is_terminal(o)),
         "OPERATION_BUSY"
@@ -382,8 +343,8 @@ pub async fn start(
         updated_at: daemon::now(),
         session: s,
     };
-    save(paths, &mut r)?;
-    let log = file(paths, &r.id)?.with_extension("worker.log");
+    r.save(paths)?;
+    let log = Record::file(paths, &r.id)?.with_extension("worker.log");
     let worker = crate::background::self_worker(paths, &log, &["claude-switch-worker", &r.id]);
     let child = worker?.spawn_reaped();
     if let Err(e) = child {
@@ -400,9 +361,8 @@ pub async fn start(
 // --------------------------------------------------------------------- worker
 
 pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
-    let lock = lock_file(&worker_lock_path(paths, id)?)?;
-    lock.lock_exclusive()?;
-    let mut r = read(paths, id)?;
+    let _lock = crate::paths::lock_existing_parent(&Record::worker_lock(paths, id)?)?;
+    let mut r = Record::read(paths, id)?;
     if r.phase != "admitted" {
         return Ok(());
     }
@@ -881,10 +841,10 @@ async fn resume(paths: &Paths, r: &mut Record) -> Result<()> {
 /// process, copy/switch/remove are idempotent, and a dispatched resume is only
 /// re-checked, never re-sent.
 pub async fn recover(paths: &Paths, id: &str) -> Result<Value> {
-    let lock = lock_file(&worker_lock_path(paths, id)?)?;
+    let lock = lock_file(&Record::worker_lock(paths, id)?)?;
     crate::paths::try_lock_brief(&lock)
         .context("SESSION_OPERATION_IN_PROGRESS: the operation's worker is still running")?;
-    let mut r = read(paths, id)?;
+    let mut r = Record::read(paths, id)?;
     if is_terminal(&r) {
         return Ok(public(paths, &r));
     }
@@ -895,7 +855,7 @@ pub async fn recover(paths: &Paths, id: &str) -> Result<Value> {
             .unwrap_or_else(|| "admitted".into());
         r.uncertain_from = None;
         r.phase = from;
-        save(paths, &mut r)?;
+        r.save(paths)?;
     }
     run(paths, &mut r).await;
     drop(lock);
@@ -905,7 +865,7 @@ pub async fn recover(paths: &Paths, id: &str) -> Result<Value> {
 /// Operator abandon of an uncertain or stuck switch (terminal; moves nothing).
 pub fn abandon(paths: &Paths, id: &str, confirm: &str) -> Result<Value> {
     ensure!(id == confirm, "CONFIRMATION_MISMATCH");
-    let mut r = read(paths, id)?;
+    let mut r = Record::read(paths, id)?;
     ensure!(!is_terminal(&r), "OPERATION_ALREADY_TERMINAL");
     ensure!(
         r.phase == "uncertain" || stalled(paths, &r),

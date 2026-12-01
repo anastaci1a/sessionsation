@@ -962,21 +962,7 @@ pub struct Record {
     created_at: i64,
     updated_at: i64,
 }
-impl Journal for Record {
-    const DIR: &'static str = crate::layout::AUTO_RECOVERIES;
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn key(&self) -> (i64, &str) {
-        (self.created_at, &self.id)
-    }
-    fn touch(&mut self, now: i64) {
-        self.updated_at = now;
-    }
-}
-pub fn exists(paths: &Paths, id: &str) -> bool {
-    Record::exists(paths, id)
-}
+crate::record::journal!(Record, AUTO_RECOVERIES);
 fn phase(paths: &Paths, r: &mut Record, name: &str, detail: &str) -> Result<()> {
     r.phase = name.into();
     r.detail = detail.into();

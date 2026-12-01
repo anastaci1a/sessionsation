@@ -15,11 +15,10 @@
 //! Neither file is part of the catalog row, so a model change never changes a session
 //! generation, and an older release ignores both files.
 use crate::{
-    paths::{Paths, atomic_write, lock_file, private_dir},
+    paths::{Paths, private_dir},
     provider::{ProviderId, ops::ModelGrammar},
 };
 use anyhow::{Result, ensure};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -138,8 +137,7 @@ pub fn hook_file(home: &Path, session_id: &str) -> Option<PathBuf> {
         .map(|_| hook_dir(home).join(format!("{session_id}.json")))
 }
 pub fn hook_record(home: &Path, session_id: &str) -> Option<HookRecord> {
-    let bytes = fs::read(hook_file(home, session_id)?).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    crate::record::load(&hook_file(home, session_id)?)
 }
 
 /// Record the model facts of one status-line payload. Returns whether the file was written.
@@ -175,10 +173,7 @@ pub fn record_hook(home: &Path, input: &Value, now_ms: i64) -> Result<bool> {
             .as_u64()
             .filter(|n| *n > 0),
     };
-    if let Some(old) = fs::read(&file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<HookRecord>(&b).ok())
-    {
+    if let Some(old) = crate::record::load::<HookRecord>(&file) {
         let unchanged = old.model_id == fresh.model_id
             && old.effort_level == fresh.effort_level
             && old.thinking_enabled == fresh.thinking_enabled
@@ -199,7 +194,7 @@ pub fn record_hook(home: &Path, input: &Value, now_ms: i64) -> Result<bool> {
     }
     private_dir(&hook_dir(home))?;
     sweep_hook_records(&hook_dir(home), now_ms / 1000);
-    atomic_write(&file, &serde_json::to_vec(&fresh)?)?;
+    crate::record::store(&file, &fresh)?;
     Ok(true)
 }
 fn sweep_hook_records(dir: &Path, now: i64) {
@@ -259,17 +254,12 @@ fn sidecar_file(paths: &Paths) -> PathBuf {
         .join(MODELS_FILE)
 }
 fn load(paths: &Paths) -> Sidecar {
-    fs::read(sidecar_file(paths))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    crate::record::load(&sidecar_file(paths)).unwrap_or_default()
 }
 /// Store an observed value of one conversation; written only when it changed.
 pub fn store(paths: &Paths, conversation: &str, observed: Observed) -> Result<()> {
     let dir = paths.root.join(crate::layout::SESSION_CATALOG);
-    private_dir(&dir)?;
-    let lock = lock_file(&dir.join("models.lock"))?;
-    lock.lock_exclusive()?;
+    let _lock = crate::record::lock_exclusive(&dir.join("models.lock"))?;
     let mut all = load(paths);
     let changed = all.sessions.get(conversation).is_none_or(|old| {
         old.model != observed.model
@@ -294,7 +284,7 @@ pub fn store(paths: &Paths, conversation: &str, observed: Observed) -> Result<()
             all.sessions.remove(&k);
         }
     }
-    atomic_write(&sidecar_file(paths), &serde_json::to_vec_pretty(&all)?)
+    crate::record::store_pretty(&sidecar_file(paths), &all)
 }
 /// Codex threads read by the inventory (`thread/read` values): keep their model facts.
 pub fn record_codex_threads(paths: &Paths, threads: &[Value]) {

@@ -87,10 +87,7 @@ pub(super) fn load(paths: &Paths, id: &str) -> Result<Option<Manifest>> {
     }
 }
 fn save(paths: &Paths, m: &Manifest) -> Result<()> {
-    atomic_write(
-        &manifest_path(paths, &m.session.id)?,
-        &serde_json::to_vec(m)?,
-    )
+    crate::record::store(&manifest_path(paths, &m.session.id)?, m)
 }
 pub(super) fn is_archived(paths: &Paths, id: &str) -> Result<bool> {
     Ok(load(paths, id)?.is_some_and(|m| archived_state(&m.state)))
@@ -482,9 +479,7 @@ pub(crate) fn not_open(p: &Path) -> Result<()> {
     Ok(())
 }
 fn bundle_dir(paths: &Paths, m: &Manifest) -> Result<PathBuf> {
-    let dir = slot(paths, &m.session.id)?.join("native").join(&m.bundle);
-    private_dir(&dir)?;
-    Ok(dir)
+    prepared_dir(slot(paths, &m.session.id)?.join("native").join(&m.bundle))
 }
 
 // ------------------------------------------------------------------- jobs
@@ -744,11 +739,9 @@ fn delete(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()> 
             staged: i.to_string(),
         })
         .collect();
-    atomic_write(
+    crate::record::store(
         &staging.join("plan.json"),
-        &serde_json::to_vec(
-            &json!({"version":1,"operation":o.id,"session":s,"provider":provider.as_str(),"conversation_ids":ids,"files":staged}),
-        )?,
+        &json!({"version":1,"operation":o.id,"session":s,"provider":provider.as_str(),"conversation_ids":ids,"files":staged}),
     )?;
     phase(
         paths,

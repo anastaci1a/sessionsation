@@ -11,18 +11,15 @@ fn read(paths: &Paths) -> Result<BTreeMap<String, i64>> {
 }
 pub fn record(paths: &Paths, thread: &str) -> Result<()> {
     uuid::Uuid::parse_str(thread).context("invalid conversation identity")?;
-    let lock = crate::paths::lock_file(&paths.root.join(crate::layout::SESSION_ACCESS_LOCK))?;
-    lock.lock_exclusive()?;
+    let _lock =
+        crate::paths::lock_existing_parent(&paths.root.join(crate::layout::SESSION_ACCESS_LOCK))?;
     let mut access = read(paths)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis() as i64;
     let previous = access.values().copied().max().unwrap_or(0);
     access.insert(thread.into(), now.max(previous.saturating_add(1)));
-    atomic_write(
-        &paths.root.join(crate::layout::SESSION_ACCESS),
-        &serde_json::to_vec(&access)?,
-    )
+    crate::record::store(&paths.root.join(crate::layout::SESSION_ACCESS), &access)
 }
 pub(super) fn sort(paths: &Paths, items: &mut [Instance]) -> Result<()> {
     let mut access = read(paths)?;
@@ -56,17 +53,15 @@ pub(super) fn sort(paths: &Paths, items: &mut [Instance]) -> Result<()> {
             result
         });
     if !observed.is_empty() {
-        let lock = crate::paths::lock_file(&paths.root.join(crate::layout::SESSION_ACCESS_LOCK))?;
-        lock.lock_exclusive()?;
+        let _lock = crate::paths::lock_existing_parent(
+            &paths.root.join(crate::layout::SESSION_ACCESS_LOCK),
+        )?;
         access = read(paths)?;
         for (id, at) in observed {
             let value = access.entry(id).or_insert(at);
             *value = (*value).max(at);
         }
-        atomic_write(
-            &paths.root.join(crate::layout::SESSION_ACCESS),
-            &serde_json::to_vec(&access)?,
-        )?;
+        crate::record::store(&paths.root.join(crate::layout::SESSION_ACCESS), &access)?;
     }
     for i in items.iter_mut() {
         i.last_accessed = access

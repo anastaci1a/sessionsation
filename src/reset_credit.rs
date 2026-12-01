@@ -53,31 +53,20 @@ pub struct Record {
     pub updated_at: i64,
 }
 
-impl Journal for Record {
-    const DIR: &'static str = crate::layout::ACCOUNT_RESET_CREDITS;
-    const PLAIN_LIST: bool = true;
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn key(&self) -> (i64, &str) {
-        (self.created_at, &self.id)
-    }
-    fn touch(&mut self, now: i64) {
-        self.updated_at = now;
-    }
+crate::record::journal!(
+    Record,
+    ACCOUNT_RESET_CREDITS,
+    PLAIN_LIST = true;
     fn check_id(id: &str) -> Result<()> {
         validate_request_id(id)
     }
-}
+);
 pub fn validate_request_id(id: &str) -> Result<()> {
     uuid::Uuid::parse_str(id)
         .ok()
         .filter(|u| u.hyphenated().to_string() == id)
         .context("INVALID_REQUEST_ID: --request-id must be a lowercase hyphenated UUID")?;
     Ok(())
-}
-pub fn list(paths: &Paths) -> Result<Vec<Record>> {
-    Record::list(paths)
 }
 /// Operation row for `api operations`.
 pub fn public(r: &Record) -> Value {

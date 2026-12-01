@@ -332,9 +332,7 @@ fn resolve_mode(
     if requested != "account" {
         return Ok((requested.into(), Some(requested.into())));
     }
-    let account_default = fs::read(home.join("settings.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    let account_default = crate::record::load::<Value>(&home.join("settings.json"))
         .and_then(|v| v["permissions"]["defaultMode"].as_str().map(str::to_owned));
     // Never bypass implicitly.
     let effective =

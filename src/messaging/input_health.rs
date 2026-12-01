@@ -8,7 +8,6 @@ use super::{Fault, Paths};
 use crate::paths::atomic_write;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fs;
 
 /// The newest error of a native transport, as shown on a receipt (`facts.native_error`) and in the
 /// session health. `message` is a fixed bounded sentence per kind (never provider text).
@@ -74,8 +73,7 @@ fn file(paths: &Paths, conversation: &str) -> Option<std::path::PathBuf> {
 
 pub fn read(paths: &Paths, conversation: &str) -> Health {
     file(paths, conversation)
-        .and_then(|f| fs::read(f).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|f| crate::record::load(&f))
         .unwrap_or_default()
 }
 

@@ -123,9 +123,7 @@ pub(super) fn attach(file: PathBuf) {
     if s.file.as_ref() == Some(&file) {
         return;
     }
-    let loaded = fs::read(&file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Persisted>(&b).ok())
+    let loaded = crate::record::load::<Persisted>(&file)
         .filter(|f| f.version == VERSION)
         .map(|f| f.entries)
         .unwrap_or_default();

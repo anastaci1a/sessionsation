@@ -12,13 +12,8 @@
 //! re-check it right before typing their command and open a new tab when it no longer
 //! holds. Every uncertainty (an older HERDR without `tab list`, an unreadable catalog,
 //! a failed claim) means "no reuse". The `reuse_idle_tabs` setting turns it off.
-use crate::{
-    catalog, daemon,
-    paths::{Paths, atomic_write, lock_file, private_dir},
-    terminal,
-};
+use crate::{catalog, daemon, paths::Paths, record, terminal};
 use anyhow::Result;
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -236,14 +231,9 @@ struct Claim {
 /// not pick the same pane. The same owner may claim again (a retry). False on any doubt.
 pub fn claim(paths: &Paths, target: &str, owner: &str) -> bool {
     let attempt = || -> Result<bool> {
-        private_dir(&paths.root.join(crate::layout::REGISTRY))?;
-        let lock = lock_file(&paths.root.join(crate::layout::PANE_CLAIMS_LOCK))?;
-        lock.lock_exclusive()?;
+        let _lock = record::lock_exclusive(&paths.root.join(crate::layout::PANE_CLAIMS_LOCK))?;
         let path = paths.root.join(crate::layout::PANE_CLAIMS);
-        let mut claims: Claims = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut claims: Claims = record::load(&path).unwrap_or_default();
         let now = daemon::now();
         claims
             .panes
@@ -258,7 +248,7 @@ pub fn claim(paths: &Paths, target: &str, owner: &str) -> bool {
                 at: now,
             },
         );
-        atomic_write(&path, &serde_json::to_vec(&claims)?)?;
+        record::store(&path, &claims)?;
         Ok(true)
     };
     attempt().unwrap_or(false)

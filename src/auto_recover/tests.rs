@@ -226,7 +226,7 @@ fn abandon_needs_the_confirmation_and_a_stuck_operation() {
     let done = abandon(&paths, &r.id, &r.id).unwrap();
     assert_eq!(done["phase"], "abandoned");
     assert_eq!(done["terminal"], true);
-    assert!(exists(&paths, &r.id));
+    assert!(Record::exists(&paths, &r.id));
     assert!(
         abandon(&paths, &r.id, &r.id)
             .unwrap_err()

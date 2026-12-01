@@ -45,7 +45,7 @@ pub struct Record {
 }
 impl Journal for Record {
     const DIR: &'static str = crate::layout::ACCOUNT_DELETIONS;
-    const NOT_FOUND: &'static str = "ACCOUNT_DELETION_NOT_FOUND";
+    const NOT_FOUND: Option<&'static str> = Some("ACCOUNT_DELETION_NOT_FOUND");
     const UNREADABLE: Option<&'static str> = None;
     fn id(&self) -> &str {
         &self.id

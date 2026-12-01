@@ -18,8 +18,8 @@ pub trait Journal: Serialize + DeserializeOwned + Clone + Send + Sync + 'static 
     const DIR: &'static str;
     /// Directory-wide lock of [`Journal::update`] (a `layout` constant); `None`: unlocked.
     const LOCK: Option<&'static str> = None;
-    /// Error context of a missing record.
-    const NOT_FOUND: &'static str = "OPERATION_NOT_FOUND";
+    /// Error context of a missing record (`None`: the io error's own message).
+    const NOT_FOUND: Option<&'static str> = Some("OPERATION_NOT_FOUND");
     /// [`Journal::save`] stamps `updated_at`; when false only [`Journal::update`] does.
     const STAMP_ON_SAVE: bool = true;
     /// [`Journal::list`] reads the directory plainly (unreadable entries skipped) instead of
@@ -66,11 +66,8 @@ pub trait Journal: Serialize + DeserializeOwned + Clone + Send + Sync + 'static 
                 .downcast_ref::<Self>()
                 .cloned()
                 .context("UNREADABLE_OPERATION_RECORD"),
-            Err(LoadError::Io(e)) => Err(anyhow::Error::new(e).context(Self::NOT_FOUND)),
-            Err(LoadError::Parse(e)) => Err(match Self::UNREADABLE {
-                Some(code) => anyhow::Error::new(e).context(code),
-                None => e.into(),
-            }),
+            Err(LoadError::Io(e)) => Err(coded(e.into(), Self::NOT_FOUND)),
+            Err(LoadError::Parse(e)) => Err(coded(e.into(), Self::UNREADABLE)),
         }
     }
     /// Stamp (unless [`Journal::STAMP_ON_SAVE`] is false) and replace the record.
@@ -82,10 +79,7 @@ pub trait Journal: Serialize + DeserializeOwned + Clone + Send + Sync + 'static 
     }
     /// Replace the record atomically, as it is.
     fn write(&self, paths: &Paths) -> Result<()> {
-        crate::paths::atomic_write(
-            &Self::file(paths, self.id())?,
-            &serde_json::to_vec_pretty(self)?,
-        )
+        store_pretty(&Self::file(paths, self.id())?, self)
     }
     /// Every readable record in list order (unreadable ones are skipped).
     fn list(paths: &Paths) -> Result<Vec<Self>> {
@@ -113,23 +107,66 @@ pub trait Journal: Serialize + DeserializeOwned + Clone + Send + Sync + 'static 
         };
         lock_exclusive(&paths.root.join(name)).map(Some)
     }
-    /// Apply `edit` to the stored record when it returns true; `None` when it declined. Every
-    /// transition goes through this, so a concurrent cancel or expiry is never overwritten.
+    /// Under the lock: `edit` the stored record, stamped and replaced when it returns true.
+    fn change(
+        paths: &Paths,
+        id: &str,
+        edit: impl FnOnce(&mut Self) -> Result<bool>,
+    ) -> Result<Self> {
+        let _lock = Self::lock(paths)?;
+        let mut r = Self::read(paths, id)?;
+        if edit(&mut r)? {
+            r.touch(crate::daemon::now());
+            r.write(paths)?;
+        }
+        Ok(r)
+    }
+    /// [`Journal::change`], `None` when `edit` declined. Every transition goes through this, so
+    /// a concurrent cancel or expiry is never overwritten.
     fn update(
         paths: &Paths,
         id: &str,
         edit: impl FnOnce(&mut Self) -> bool,
     ) -> Result<Option<Self>> {
-        let _lock = Self::lock(paths)?;
-        let mut r = Self::read(paths, id)?;
-        if !edit(&mut r) {
-            return Ok(None);
-        }
-        r.touch(crate::daemon::now());
-        r.write(paths)?;
-        Ok(Some(r))
+        let mut changed = false;
+        let r = Self::change(paths, id, |r| {
+            changed = edit(r);
+            Ok(changed)
+        })?;
+        Ok(changed.then_some(r))
     }
 }
+
+/// `error` with `code` as its context (`None`: as it is).
+fn coded(error: anyhow::Error, code: Option<&'static str>) -> anyhow::Error {
+    code.into_iter().fold(error, |e, code| e.context(code))
+}
+
+/// `impl Journal` for a record with `id`, `created_at` and `updated_at` fields under the
+/// `layout` constant `$dir`: the kind's constant overrides (`STAMP_ON_SAVE` and `PLAIN_LIST`
+/// take a `bool`, the others an `Option`), then its own items (a `check_id`).
+macro_rules! journal {
+    ($record:ty, $dir:ident $(, $k:ident = $v:expr)* $(; $($item:item)*)?) => {
+        impl crate::record::Journal for $record {
+            const DIR: &'static str = crate::layout::$dir;
+            $(crate::record::journal!(@const $k = $v);)*
+            fn id(&self) -> &str {
+                &self.id
+            }
+            fn key(&self) -> (i64, &str) {
+                (self.created_at, &self.id)
+            }
+            fn touch(&mut self, now: i64) {
+                self.updated_at = now;
+            }
+            $($($item)*)?
+        }
+    };
+    (@const STAMP_ON_SAVE = $v:expr) => { const STAMP_ON_SAVE: bool = $v; };
+    (@const PLAIN_LIST = $v:expr) => { const PLAIN_LIST: bool = $v; };
+    (@const $k:ident = $v:expr) => { const $k: Option<&'static str> = $v; };
+}
+pub(crate) use journal;
 
 /// The `.json` files of a plain directory listing: an unreadable directory lists nothing and an
 /// unreadable entry is skipped (never an error).
@@ -142,9 +179,7 @@ fn plain_files(
 /// A lock file in a private parent directory, locked exclusively (blocking).
 pub fn lock_exclusive(path: &std::path::Path) -> Result<fs::File> {
     crate::paths::private_dir(path.parent().context("lock parent")?)?;
-    let f = crate::paths::lock_file(path)?;
-    fs2::FileExt::lock_exclusive(&f)?;
-    Ok(f)
+    crate::paths::lock_existing_parent(path)
 }
 /// Read a JSON file written by [`store`] (`None` when missing or unreadable).
 pub fn load<T: DeserializeOwned>(path: &std::path::Path) -> Option<T> {
@@ -153,6 +188,10 @@ pub fn load<T: DeserializeOwned>(path: &std::path::Path) -> Option<T> {
 /// Replace a compact JSON file atomically (records outside `operations/`).
 pub fn store<T: Serialize>(path: &std::path::Path, value: &T) -> Result<()> {
     crate::paths::atomic_write(path, &serde_json::to_vec(value)?)
+}
+/// Replace a pretty JSON file atomically.
+pub fn store_pretty<T: Serialize>(path: &std::path::Path, value: &T) -> Result<()> {
+    crate::paths::atomic_write(path, &serde_json::to_vec_pretty(value)?)
 }
 
 // ------------------------------------------------------------ idle-point operations
@@ -166,20 +205,12 @@ const RELEASE_CLAIM_SECONDS: i64 = 120;
 /// `<dir>/<id>.json` under a directory-wide lock, `updated_at` stamped by [`Journal::update`].
 macro_rules! idle_op {
     ($record:ty, $dir:ident, $lock:ident) => {
-        impl crate::record::Journal for $record {
-            const DIR: &'static str = crate::layout::$dir;
-            const LOCK: Option<&'static str> = Some(crate::layout::$lock);
-            const STAMP_ON_SAVE: bool = false;
-            fn id(&self) -> &str {
-                &self.id
-            }
-            fn key(&self) -> (i64, &str) {
-                (self.created_at, &self.id)
-            }
-            fn touch(&mut self, now: i64) {
-                self.updated_at = now;
-            }
-        }
+        crate::record::journal!(
+            $record,
+            $dir,
+            LOCK = Some(crate::layout::$lock),
+            STAMP_ON_SAVE = false
+        );
         impl crate::record::IdleOp for $record {
             fn fields(&mut self) -> crate::record::Fields<'_> {
                 crate::record::Fields {

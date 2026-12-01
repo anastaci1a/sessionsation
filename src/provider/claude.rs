@@ -9,7 +9,7 @@ use crate::{
     catalog,
     config::{Config, LaunchPermissions},
     model::State,
-    paths::{Paths, atomic_write, private_dir, validate_name},
+    paths::{Paths, atomic_write, validate_name},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
@@ -1361,9 +1361,7 @@ fn load_recorded(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Recorded::Missing, Value::Null),
         Err(_) => (Recorded::Unreadable, Value::Null),
     };
-    let stored: Option<Vec<Slot>> = fs::read(cycles_file(home))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    let stored: Option<Vec<Slot>> = crate::record::load::<Value>(&cycles_file(home))
         .filter(Value::is_object)
         .map(|v| {
             WINDOWS
@@ -1475,10 +1473,9 @@ fn write_cycles(home: &Path, slots: &[super::usage_cycle::Slot]) -> Result<()> {
 pub struct RecorderLock(#[allow(dead_code)] std::fs::File);
 pub fn recorder_lock(home: &Path) -> Result<RecorderLock> {
     let dir = home.join(".sessionsation");
-    private_dir(&dir)?;
-    let lock = crate::paths::lock_file(&dir.join("usage.lock"))?;
-    fs2::FileExt::lock_exclusive(&lock)?;
-    Ok(RecorderLock(lock))
+    Ok(RecorderLock(crate::record::lock_exclusive(
+        &dir.join("usage.lock"),
+    )?))
 }
 /// The one owner of `usage.json` for both sources (statusline and OAuth read, contract
 /// 1.62.0): `limits` holds `five_hour` / `seven_day` as `{used_percentage, resets_at}` (Unix
@@ -1660,8 +1657,7 @@ pub fn statusline_hook(record_only: bool) -> i32 {
 }
 /// The account's own statusline command, unless it is this recorder.
 fn chained_command(home: &Path) -> Option<String> {
-    let bytes = fs::read(home.join("settings.json")).ok()?;
-    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    let v: Value = crate::record::load(&home.join("settings.json"))?;
     let command = v["statusLine"]["command"].as_str()?.trim();
     (!command.is_empty() && !command.contains(HOOK_MARKER)).then(|| command.to_owned())
 }

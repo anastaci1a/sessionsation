@@ -204,8 +204,7 @@ async fn websocket_probe(binary: &str, home: &Path, cwd: &Path) -> Result<()> {
 }
 
 pub fn save_report(path: &Path, report: &Report) -> Result<()> {
-    crate::paths::atomic_write(path, &serde_json::to_vec_pretty(report)?)
-        .context("could not save compatibility report")
+    crate::record::store_pretty(path, report).context("could not save compatibility report")
 }
 
 /// Fail closed. No boolean in user configuration can certify a runtime.

@@ -53,12 +53,8 @@ fn receipt_socket(paths: &Paths, pane: &str, thread: Option<&str>) -> Result<Opt
         if !dir.exists() {
             continue;
         }
-        for entry in fs::read_dir(dir)? {
+        for entry in crate::paths::json_entries(&dir)? {
             let entry = entry?;
-            if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|e| e != "json")
-            {
-                continue;
-            }
             let value: Value = serde_json::from_slice(&fs::read(entry.path())?)?;
             if value["request"]["host"]["session"] != session
                 || value["pane_id"] != pane_id
@@ -161,16 +157,15 @@ pub(super) fn relaunch(paths: &Paths, pane: &str, cwd: &str, command: &str) -> R
 
 pub(super) fn bind(paths: &Paths, pane: &str, binding: Binding) -> Result<()> {
     target(pane)?;
-    let dir = paths.root.join(crate::layout::HERDR_PANES);
-    private_dir(&dir)?;
+    let dir = prepared_dir(paths.root.join(crate::layout::HERDR_PANES))?;
     let key = format!("{:x}", Sha256::digest(pane.as_bytes()));
-    atomic_write(
+    crate::record::store(
         &dir.join(format!("{key}.json")),
-        &serde_json::to_vec(&HerdrBinding {
+        &HerdrBinding {
             target: pane.into(),
             socket: process_socket(binding.pid),
             binding,
-        })?,
+        },
     )
 }
 
@@ -682,7 +677,7 @@ pub(super) fn rebind(
     }
     r.target = new.into();
     r.socket = Some(socket.into());
-    atomic_write(&from, &serde_json::to_vec(&r)?)?;
+    crate::record::store(&from, &r)?;
     if from != to {
         fs::rename(&from, &to)?;
         fs::File::open(to.parent().unwrap())?.sync_all()?;

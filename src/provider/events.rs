@@ -22,7 +22,7 @@
 //! No event carries prompt, reply or tool text.
 use crate::{
     live_activity::{self, TurnFacts},
-    paths::{Paths, atomic_write, lock_file, private_dir},
+    paths::{Paths, atomic_write, lock_file},
     provider::ProviderId,
 };
 use anyhow::{Result, ensure};
@@ -185,16 +185,11 @@ fn state_file(paths: &Paths) -> PathBuf {
     paths.root.join(crate::layout::EVENTS_STATE)
 }
 fn load(paths: &Paths) -> State {
-    fs::read(state_file(paths))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    crate::record::load(&state_file(paths)).unwrap_or_default()
 }
 /// One read-modify-write of the state and journal at a time; never held across an await.
 fn with_state<R>(paths: &Paths, f: impl FnOnce(&mut State, &mut Vec<Event>) -> R) -> Result<R> {
-    private_dir(&paths.root.join(crate::layout::REGISTRY))?;
-    let lock = lock_file(&paths.root.join(crate::layout::EVENTS_LOCK))?;
-    lock.lock_exclusive()?;
+    let _lock = crate::record::lock_exclusive(&paths.root.join(crate::layout::EVENTS_LOCK))?;
     let mut state = load(paths);
     let before = serde_json::to_vec(&state)?;
     let mut fresh = Vec::new();

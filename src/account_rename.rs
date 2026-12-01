@@ -56,35 +56,14 @@ pub struct Record {
     pub updated_at: i64,
 }
 
-impl Journal for Record {
-    const DIR: &'static str = crate::layout::ACCOUNT_RENAMES;
-    const PLAIN_LIST: bool = true;
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn key(&self) -> (i64, &str) {
-        (self.created_at, &self.id)
-    }
-    fn touch(&mut self, now: i64) {
-        self.updated_at = now;
-    }
-}
-pub fn exists(paths: &Paths, id: &str) -> bool {
-    Record::exists(paths, id)
-}
-pub fn read(paths: &Paths, id: &str) -> Result<Record> {
-    Record::read(paths, id)
-}
-pub fn list(paths: &Paths) -> Result<Vec<Record>> {
-    Record::list(paths)
-}
+crate::record::journal!(Record, ACCOUNT_RENAMES, PLAIN_LIST = true);
 pub fn is_terminal(r: &Record) -> bool {
     PHASES_TERMINAL.contains(&r.phase.as_str())
 }
 /// A rename that has neither finished nor been abandoned and involves this
 /// account (as its old or its new name).
 pub fn unresolved_for(paths: &Paths, provider: ProviderId, name: &str) -> Result<Option<Record>> {
-    Ok(list(paths)?.into_iter().find(|r| {
+    Ok(Record::list(paths)?.into_iter().find(|r| {
         !is_terminal(r) && r.provider == provider && (r.old_name == name || r.new_name == name)
     }))
 }
@@ -375,7 +354,10 @@ pub fn execute(
         created_at: now,
         updated_at: now,
     };
-    ensure!(!exists(paths, request_id), "OPERATION_ALREADY_EXISTS");
+    ensure!(
+        !Record::exists(paths, request_id),
+        "OPERATION_ALREADY_EXISTS"
+    );
     r.save(paths)?;
     hook("admitted")?;
     phase(paths, &mut r, "moving_home", "Moving the account home.")?;
@@ -473,7 +455,7 @@ pub fn reconcile(
     id: &str,
     hook: &dyn Fn(&str) -> Result<()>,
 ) -> Result<Value> {
-    let mut r = read(paths, id)?;
+    let mut r = Record::read(paths, id)?;
     if is_terminal(&r) {
         return Ok(public(&r));
     }
@@ -521,7 +503,7 @@ pub fn reconcile(
 
 /// Reconcile every unfinished rename (supervisor start). Never fails the caller.
 pub fn reconcile_all(paths: &Paths, state: &mut State, store: &mut Store) {
-    let Ok(all) = list(paths) else { return };
+    let Ok(all) = Record::list(paths) else { return };
     for r in all
         .into_iter()
         .filter(|r| !is_terminal(r) && r.phase != "uncertain")
@@ -535,7 +517,7 @@ pub fn reconcile_all(paths: &Paths, state: &mut State, store: &mut Store) {
 /// Operator abandon of an `uncertain` rename (terminal; changes no account data).
 pub fn abandon(paths: &Paths, id: &str, confirm: &str) -> Result<Value> {
     ensure!(id == confirm, "CONFIRMATION_MISMATCH");
-    let mut r = read(paths, id)?;
+    let mut r = Record::read(paths, id)?;
     ensure!(!is_terminal(&r), "OPERATION_ALREADY_TERMINAL");
     ensure!(r.phase == "uncertain", "OPERATION_NOT_STUCK");
     let from = r.phase.clone();

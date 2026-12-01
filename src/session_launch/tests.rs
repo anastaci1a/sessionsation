@@ -1,5 +1,22 @@
 use super::*;
 
+// The journal functions these tests were written against, now `Journal` methods.
+fn read(paths: &Paths, id: &str) -> Result<Record> {
+    Record::read(paths, id)
+}
+fn save(paths: &Paths, r: &Record) -> Result<()> {
+    r.write(paths)
+}
+fn list(paths: &Paths) -> Result<Vec<Record>> {
+    Record::list(paths)
+}
+fn file(paths: &Paths, id: &str) -> Result<PathBuf> {
+    Record::file(paths, id)
+}
+fn journal_lock(paths: &Paths) -> Result<Option<fs::File>> {
+    Record::lock(paths)
+}
+
 #[test]
 fn brief_rules_follow_the_delivery() {
     let dir = tempfile::tempdir().unwrap();

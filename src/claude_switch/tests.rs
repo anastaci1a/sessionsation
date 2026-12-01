@@ -13,6 +13,22 @@ pub(super) fn crash_check(name: &str) -> Result<()> {
     );
     Ok(())
 }
+// The journal functions these tests were written against, now `Journal` methods.
+fn read(paths: &Paths, id: &str) -> Result<Record> {
+    Record::read(paths, id)
+}
+fn save(paths: &Paths, r: &mut Record) -> Result<()> {
+    r.save(paths)
+}
+fn list(paths: &Paths) -> Result<Vec<Record>> {
+    Record::list(paths)
+}
+fn file(paths: &Paths, id: &str) -> Result<PathBuf> {
+    Record::file(paths, id)
+}
+fn worker_lock_path(paths: &Paths, id: &str) -> Result<PathBuf> {
+    Record::worker_lock(paths, id)
+}
 fn crash_at(phase: Option<&'static str>) {
     CRASH_AT.with(|c| *c.borrow_mut() = phase);
 }

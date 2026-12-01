@@ -145,8 +145,7 @@ pub fn account_uuid(home: &Path) -> Option<String> {
     oauth_account_uuid(home, "accountUuid")
 }
 fn oauth_account_uuid(home: &Path, key: &str) -> Option<String> {
-    let bytes = fs::read(home.join(".claude.json")).ok()?;
-    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    let v: Value = crate::record::load(&home.join(".claude.json"))?;
     v["oauthAccount"][key]
         .as_str()
         .filter(|u| uuid::Uuid::parse_str(u).is_ok())

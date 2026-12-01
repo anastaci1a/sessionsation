@@ -53,18 +53,7 @@ pub struct Record {
     pub expires_at: i64,
 }
 
-impl Journal for Record {
-    const DIR: &'static str = crate::layout::CLAUDE_IDLE_NOTIFY;
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn key(&self) -> (i64, &str) {
-        (self.created_at, &self.id)
-    }
-    fn touch(&mut self, now: i64) {
-        self.updated_at = now;
-    }
-}
+crate::record::journal!(Record, CLAUDE_IDLE_NOTIFY);
 fn is_terminal(r: &Record) -> bool {
     r.phase == "complete"
 }
@@ -82,7 +71,7 @@ fn all(paths: &Paths) -> Vec<Record> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .filter_map(|p| serde_json::from_slice(&fs::read(p).ok()?).ok())
+        .filter_map(|p| crate::record::load(&p))
         .collect();
     records.sort_by_key(|r| (r.created_at, r.id.clone()));
     records
@@ -90,9 +79,7 @@ fn all(paths: &Paths) -> Vec<Record> {
 fn stalled(paths: &Paths, r: &Record) -> bool {
     !is_terminal(r)
         && daemon::now() - r.updated_at > 10
-        && Record::worker_lock(paths, &r.id)
-            .and_then(|p| crate::background::worker_stopped(&p))
-            .unwrap_or(false)
+        && Record::worker_stopped(paths, &r.id).unwrap_or(false)
 }
 
 pub fn public(paths: &Paths, r: &Record) -> Value {

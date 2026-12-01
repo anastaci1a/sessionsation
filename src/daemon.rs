@@ -1009,9 +1009,9 @@ pub async fn serve(paths: Paths) -> Result<()> {
                             let (provider, key) = (account.provider, account.key());
                             let request_id = params["request_id"].as_str().context("INVALID_ARGUMENT: request_id is required")?;
                             uuid::Uuid::parse_str(request_id).context("INVALID_ARGUMENT: request_id must be a UUID")?;
-                            if crate::account_rename::exists(&paths,request_id) {
+                            if <crate::account_rename::Record as crate::record::Journal>::exists(&paths,request_id) {
                                 // Never replayed: report the recorded operation.
-                                let record = crate::account_rename::read(&paths,request_id)?;
+                                let record = <crate::account_rename::Record as crate::record::Journal>::read(&paths,request_id)?;
                                 return Ok(json!({"already_recorded":true,"operation":crate::account_rename::public(&record)}));
                             }
                             let expected = params["expected_generation"].as_str().context("INVALID_ARGUMENT: expected_generation is required")?;

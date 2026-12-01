@@ -39,8 +39,7 @@ async fn one(paths: &Paths, t: Target, policy: &Policy) -> anyhow::Result<Value>
         .join(crate::layout::OBSERVATIONS)
         .join(format!("{}.json", s.id));
     if *policy != Policy::Refresh
-        && let Ok(bytes) = fs::read(&file)
-        && let Ok(c) = serde_json::from_slice::<Cached>(&bytes)
+        && let Some(c) = crate::record::load::<Cached>(&file)
         && c.runtime_generation == runtime
         && c.value["generation"] == s.generation()
         && c.value["explicit_intent"]["id"]
@@ -149,14 +148,12 @@ pub async fn observations(paths: &Paths, r: BatchRequest) -> anyhow::Result<Valu
     let policy = &r.policy;
     let mut ordered = r.sessions.into_iter().enumerate().collect::<Vec<_>>();
     ordered.sort_by_key(|(_, t)| {
-        fs::read(
-            paths
+        crate::record::load::<Cached>(
+            &paths
                 .root
                 .join(crate::layout::OBSERVATIONS)
                 .join(format!("{}.json", t.session_id)),
         )
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Cached>(&b).ok())
         .and_then(|c| c.value["observed_at"].as_i64())
         .unwrap_or(0)
     });

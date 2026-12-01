@@ -1,6 +1,7 @@
 //! Public machine interface. The inherited CLI and native conversation IDs are
 //! implementation details; consumers use stable catalog IDs and generations.
 use crate::background::SpawnReaped as _;
+use crate::record::Journal as _;
 use crate::{
     account_deletion, account_rename, accounts, auto_recover, catalog, claude_switch, config,
     daemon, disk_space, external, inline, launch, layout, messaging,
@@ -81,11 +82,12 @@ pub fn operations_list(paths: &Paths) -> Result<Vec<Value>> {
         .collect::<Result<Vec<_>>>()?;
     ops.extend(account_deletion::list(paths)?.into_iter().map(|r| json!(r)));
     ops.extend(
-        account_rename::list(paths)?
+        account_rename::Record::list(paths)?
             .iter()
             .map(account_rename::public),
     );
-    ops.extend(reset_credit::list(paths)?.iter().map(reset_credit::public));
+    let credits = reset_credit::Record::list(paths)?;
+    ops.extend(credits.iter().map(reset_credit::public));
     ops.extend(claude_switch::operations(paths)?);
     ops.extend(auto_recover::operations(paths)?);
     ops.extend(external::archiving::operations(paths)?);
@@ -2568,15 +2570,11 @@ fn snapshot_file(paths: &Paths, filter: ArchiveFilter) -> std::path::PathBuf {
 /// Every full `state` leaves its result for `state --cached` (atomic replace;
 /// best effort, never the catalog).
 fn write_snapshot(paths: &Paths, filter: ArchiveFilter, value: &Value) {
-    if let Ok(bytes) = serde_json::to_vec(value) {
-        let _ = crate::paths::atomic_write(&snapshot_file(paths, filter), &bytes);
-    }
+    let _ = crate::record::store(&snapshot_file(paths, filter), value);
 }
 /// The last full result of `filter`, when one was written and still parses.
 fn read_snapshot(paths: &Paths, filter: ArchiveFilter) -> Option<Value> {
-    std::fs::read(snapshot_file(paths, filter))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    crate::record::load::<Value>(&snapshot_file(paths, filter))
         .filter(|v| v["observed_at"].is_i64() && v["sessions"].is_array())
 }
 /// Non-cached `state`; when the refresh fails because the disk is full, the cached snapshot is
@@ -3905,11 +3903,11 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
             json!({"id":id,"response_recorded":true})
         }
         Command::AbandonOperation { operation, confirm } => {
-            if auto_recover::exists(paths, &operation) {
+            if auto_recover::Record::exists(paths, &operation) {
                 auto_recover::abandon(paths, &operation, &confirm)?
             } else if claude_switch::exists(paths, &operation) {
                 claude_switch::abandon(paths, &operation, &confirm)?
-            } else if account_rename::exists(paths, &operation) {
+            } else if account_rename::Record::exists(paths, &operation) {
                 account_rename::abandon(paths, &operation, &confirm)?
             } else if external::archiving::exists(paths, &operation) {
                 external::archiving::abandon(paths, &operation, &confirm)?
@@ -3935,7 +3933,7 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
             external::cancel_move(paths, &id)?;
             json!({"id":id,"cancellation_requested":true})
         }
-        Command::Recover { operation: id } if auto_recover::exists(paths, &id) => {
+        Command::Recover { operation: id } if auto_recover::Record::exists(paths, &id) => {
             auto_recover::recover(paths, &id).await?
         }
         Command::Recover { operation: id } if claude_switch::exists(paths, &id) => {
@@ -3944,7 +3942,7 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
         Command::Recover { operation: id } if external::spaces::exists(paths, &id) => {
             external::spaces::recover(paths, &id)?
         }
-        Command::Recover { operation: id } if account_rename::exists(paths, &id) => {
+        Command::Recover { operation: id } if account_rename::Record::exists(paths, &id) => {
             daemon::ensure_started(paths).await?;
             daemon::call(
                 paths,

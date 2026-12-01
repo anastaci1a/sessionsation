@@ -1,6 +1,14 @@
 use super::*;
 use std::cell::RefCell;
 
+// The Run journal functions these tests were written against, now `Journal` methods.
+fn save_run(paths: &Paths, r: &mut Run) -> Result<()> {
+    r.save(paths)
+}
+fn run_file(paths: &Paths, id: &str) -> Result<PathBuf> {
+    Run::file(paths, id)
+}
+
 thread_local! {
     static CRASH_AT: RefCell<Option<&'static str>> = const { RefCell::new(None) };
 }

@@ -617,12 +617,11 @@ pub(super) fn record_location(paths: &Paths, job: &mut Job) -> Result<()> {
     transition(paths, job, "complete")
 }
 pub(crate) fn save_location(paths: &Paths, thread: &str, directory: &Path) -> Result<()> {
-    let dir = paths.root.join(crate::layout::THREAD_LOCATIONS);
-    private_dir(&dir)?;
+    let dir = prepared_dir(paths.root.join(crate::layout::THREAD_LOCATIONS))?;
     uuid::Uuid::parse_str(thread)?;
-    atomic_write(
+    crate::record::store(
         &dir.join(format!("{thread}.json")),
-        &serde_json::to_vec(&json!({"cwd":directory}))?,
+        &json!({"cwd":directory}),
     )
 }
 pub(crate) fn saved_location(paths: &Paths, thread: &str) -> Option<String> {

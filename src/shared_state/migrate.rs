@@ -116,8 +116,7 @@ fn journal_file(paths: &Paths, id: &str) -> PathBuf {
 }
 fn save(paths: &Paths, r: &mut Record) -> Result<()> {
     r.updated_at = daemon::now();
-    crate::paths::private_dir(&journal_dir(paths))?;
-    atomic_write(&journal_file(paths, &r.id), &serde_json::to_vec_pretty(r)?)
+    crate::record::store_pretty(&journal_file(paths, &r.id), r)
 }
 fn phase(paths: &Paths, r: &mut Record, name: &str, detail: &str) -> Result<()> {
     r.phase = name.into();
@@ -132,7 +131,7 @@ fn unfinished(paths: &Paths, account: &str) -> Option<Record> {
         .ok()?
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| serde_json::from_slice::<Record>(&fs::read(e.path()).ok()?).ok())
+        .filter_map(|e| crate::record::load::<Record>(&e.path()))
         .filter(|r| r.account == account && r.phase != "complete")
         .collect();
     found.sort_by_key(|r| (r.created_at, r.id.clone()));

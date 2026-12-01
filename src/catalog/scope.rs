@@ -62,10 +62,7 @@ fn usable_label(label: &str) -> bool {
 }
 
 fn read_json(path: &std::path::Path) -> Value {
-    fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null)
+    crate::record::load(path).unwrap_or(Value::Null)
 }
 
 /// One-time backfill (pure file reads, no host call): placement evidence, else the
