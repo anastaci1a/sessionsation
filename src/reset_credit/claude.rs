@@ -22,6 +22,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
+use oauth::strings;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -119,16 +120,6 @@ pub fn parse_time(text: &str) -> Option<i64> {
 fn time_field(v: &Value) -> Option<i64> {
     v.as_str().and_then(parse_time)
 }
-fn strings(v: &Value) -> Vec<String> {
-    v.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
 /// Claude Code's grant kind (`qe`).
 fn grant_kind(g: &Value, clears: &[String]) -> &'static str {
     if g["gives_back_weekly"].as_bool() == Some(true) {
@@ -182,6 +173,11 @@ fn grant(g: &Value) -> Option<ResetCredit> {
     })
 }
 
+/// Uses left on the grants that are not paused.
+fn available(rows: &[ResetCredit]) -> u64 {
+    let unpaused = rows.iter().filter(|r| r.paused != Some(true));
+    unpaused.map(|r| r.resets_left.unwrap_or(0)).sum()
+}
 /// The `cedar_ember` block of a usage answer. `Ok(None)`: the block is absent (the account
 /// is not offered resets). The body must be a JSON object; a block that is not one, or has
 /// no boolean `eligible`, is malformed.
@@ -201,11 +197,7 @@ pub fn parse_status(body: &Value, at: i64) -> Result<Option<ResetCredits>> {
         .as_array()
         .map(|g| g.iter().filter_map(grant).collect())
         .unwrap_or_default();
-    let available = rows
-        .iter()
-        .filter(|r| r.paused != Some(true))
-        .map(|r| r.resets_left.unwrap_or(0))
-        .sum();
+    let available = available(&rows);
     let next = block["next_grant_id"]
         .as_str()
         .filter(|id| rows.iter().any(|r| r.id == *id))
@@ -228,9 +220,12 @@ pub fn parse_status(body: &Value, at: i64) -> Result<Option<ResetCredits>> {
 pub fn cache_file(home: &Path) -> PathBuf {
     home.join(".sessionsation/reset-credits.json")
 }
+fn cache(home: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(cache_file(home)).ok()?).ok()
+}
 /// The last status read: `(observed_at, reset_credits)`.
 pub fn cached(home: &Path) -> Option<(i64, Option<ResetCredits>)> {
-    let v: Value = serde_json::from_slice(&std::fs::read(cache_file(home)).ok()?).ok()?;
+    let v = cache(home)?;
     let at = v["observed_at"].as_i64()?;
     let credits = serde_json::from_value(v["reset_credits"].clone()).ok()?;
     Some((at, credits))
@@ -406,14 +401,7 @@ pub fn claimed(
         if row.resets_left == Some(0) && row.paused != Some(true) {
             row.status = Some("used".into());
         }
-        s.available = s
-            .credits
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .filter(|r| r.paused != Some(true))
-            .map(|r| r.resets_left.unwrap_or(0))
-            .sum();
+        s.available = available(s.credits.as_deref().unwrap_or_default());
     }
     atomic_write(
         &cache_file(home),
@@ -423,8 +411,7 @@ pub fn claimed(
 }
 /// When this account's own last claim was answered (see [`claimed`]).
 fn claimed_at(home: &Path) -> Option<i64> {
-    let v: Value = serde_json::from_slice(&std::fs::read(cache_file(home)).ok()?).ok()?;
-    v["claimed_at"].as_i64()
+    cache(home)?["claimed_at"].as_i64()
 }
 fn store(home: &Path, at: i64, credits: &Option<ResetCredits>) -> Result<()> {
     atomic_write(
@@ -465,17 +452,12 @@ async fn read_after(
     }
     // Contract 1.65.0: a reading is as old as its request.
     let sent_at = crate::daemon::now();
-    let response = match oauth::authed(client, home, account, "GET", STATUS_PATH, None).await? {
-        Ok(r) => r,
-        Err(e) => bail!("RESET_CREDITS_READ_FAILED: the Claude usage endpoint gave {e}; retry"),
-    };
-    ensure!(
-        response.status == 200,
-        "RESET_CREDITS_READ_FAILED: the Claude usage endpoint answered HTTP {}; retry",
-        response.status
-    );
-    let body: Value = serde_json::from_str(&response.body)
-        .context("RESET_CREDITS_UNREADABLE: the usage answer is not JSON")?;
+    let sent = oauth::authed(client, home, account, "GET", STATUS_PATH, None).await?;
+    let body = oauth::usage_body(
+        sent,
+        "RESET_CREDITS_READ_FAILED",
+        "RESET_CREDITS_UNREADABLE",
+    )?;
     absorb(home, &body, sent_at, own).credits
 }
 
@@ -784,13 +766,7 @@ pub async fn limits_read(paths: &Paths, name: &str, home: &Path) -> (Value, Valu
         Ok(_) => (usage_field(home, crate::daemon::now()), json!({"ok":true})),
         Err(e) => {
             let text = format!("{e}");
-            let code = text.split(':').next().unwrap_or_default();
-            let code =
-                if !code.is_empty() && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
-                    code
-                } else {
-                    "RESET_CREDITS_READ_FAILED"
-                };
+            let code = oauth::error_code(&text, "RESET_CREDITS_READ_FAILED");
             (
                 usage_field(home, crate::daemon::now()),
                 json!({"ok":false,"code":code,"message":text,"retryable":code == "AUTH_STALE" || code == "RESET_CREDITS_READ_FAILED"}),

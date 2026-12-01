@@ -18,24 +18,13 @@ pub fn key(directory: &str) -> String {
 pub const KEY_MAX: usize = 200;
 
 pub(super) fn sha256_file(path: &Path) -> Result<(u64, String)> {
-    let mut f = crate::layout::open_nofollow(path)?;
+    let f = crate::layout::open_nofollow(path)?;
     ensure!(
         f.metadata()?.is_file(),
         "HISTORY_NOT_REGULAR: {}",
         path.display()
     );
-    let mut hash = Sha256::new();
-    let mut buf = vec![0; 1 << 16];
-    let mut n_total = 0u64;
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        n_total += n as u64;
-        hash.update(&buf[..n]);
-    }
-    Ok((n_total, format!("{:x}", hash.finalize())))
+    Ok(crate::external::archiving::sha256_of(f)?)
 }
 /// sha256 of the first `bytes` bytes (the pre-move transcript as a prefix of the live one).
 pub(super) fn sha256_prefix(path: &Path, bytes: u64) -> Result<Option<String>> {

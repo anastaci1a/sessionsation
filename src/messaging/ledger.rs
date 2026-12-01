@@ -371,13 +371,7 @@ fn connect(paths: &Paths, create: bool) -> Result<Option<(Connection, i64)>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Mode 0600 from the start; SQLite would create it with the umask.
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&path)
-            {
+            match crate::layout::create_private(&path) {
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(_) => return Err(Fault("storage_error")),

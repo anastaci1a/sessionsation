@@ -64,7 +64,7 @@ pub fn exec_login(
                 "AUTH_MODE_API_KEY: gemini:{name} uses an API key, which needs no login; store a key with `sessionsation account auth gemini:{name} --mode api-key --key-stdin`, or switch to Google login with `--mode google` first"
             );
             let mut command = super::gemini::login_command(config, home);
-            command.current_dir(super::gemini::login_directory(home));
+            command.current_dir(super::native::login_directory(home));
             if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 // Gemini continues into its chat after sign-in: supervise it and
                 // end the login as soon as the credentials exist.
@@ -89,7 +89,7 @@ pub fn exec_login(
             // agy shows "Select login method" (Google OAuth), prints the Google URL
             // and reads the pasted code; the user completes it, nothing is automated.
             let mut command = super::antigravity::login_command(config, home);
-            command.current_dir(super::antigravity::login_directory(home));
+            command.current_dir(super::native::login_directory(home));
             if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 // agy continues into its chat after sign-in: supervise it and end
                 // the login as soon as the token exists.

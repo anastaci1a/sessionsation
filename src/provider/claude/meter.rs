@@ -22,7 +22,7 @@
 //!   due for renewal is left alone (the next on-demand read or Claude Code renews it).
 use super::{
     UsageSource,
-    oauth::{self, Client, SendError},
+    oauth::{self, Client},
     record_windows,
 };
 use crate::{
@@ -128,15 +128,6 @@ pub fn record_answer_locked(
     super::record_windows_locked(lock, home, &windows(body), now, UsageSource::OAuth, None)
 }
 
-fn code_of(text: &str) -> &str {
-    let code = text.split(':').next().unwrap_or_default();
-    if !code.is_empty() && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
-        code
-    } else {
-        "USAGE_READ_FAILED"
-    }
-}
-
 /// Read the account's usage now (unless `force` is false and an attempt is younger than
 /// [`CACHE_SECONDS`]). Never fails: the result says what happened, as
 /// `{attempted, ok, code, message, attempted_at}`; the meter keeps its last value on failure.
@@ -162,7 +153,8 @@ pub async fn read(client: &Client, home: &Path, account: &str, force: bool, rene
         Ok(()) => (true, Value::Null, Value::Null),
         Err(e) => {
             let text = format!("{e:#}");
-            (false, json!(code_of(&text)), json!(text))
+            let code = oauth::error_code(&text, "USAGE_READ_FAILED");
+            (false, json!(code), json!(text))
         }
     };
     let result = json!({"attempted_at":now,"ok":ok,"code":code,"message":message});
@@ -192,24 +184,13 @@ async fn send(client: &Client, home: &Path, account: &str, renew: Renew) -> Resu
             sent
         }
     };
-    let response = match sent {
-        Ok(r) => r,
-        Err(e @ (SendError::NotSent(_) | SendError::NoAnswer(_))) => {
-            anyhow::bail!("USAGE_READ_FAILED: the Claude usage endpoint gave {e}; retry")
-        }
-    };
-    // Contract 1.73.10: a refusal of an accepted login (401 is AUTH_STALE above) is not retried.
+    // Contract 1.73.10: a refusal of an accepted login (401 is AUTH_STALE above) is not retried;
+    // meter-only, so the reset-credit status read keeps its plain HTTP failure.
     ensure!(
-        response.status != 403,
+        !matches!(&sent, Ok(r) if r.status == 403),
         "USAGE_READ_FORBIDDEN: the Claude usage endpoint refused this account (HTTP 403)"
     );
-    ensure!(
-        response.status == 200,
-        "USAGE_READ_FAILED: the Claude usage endpoint answered HTTP {}; retry",
-        response.status
-    );
-    let body: Value = serde_json::from_str(&response.body)
-        .context("USAGE_READ_FAILED: the usage answer is not JSON")?;
+    let body = oauth::usage_body(sent, "USAGE_READ_FAILED", "USAGE_READ_FAILED")?;
     ensure!(
         body.is_object(),
         "USAGE_READ_FAILED: the usage answer is not a JSON object"

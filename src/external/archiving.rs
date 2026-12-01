@@ -61,6 +61,24 @@ struct Operation {
     detached_from: Option<String>,
 }
 impl Operation {
+    fn new(t: Target, kind: Kind, session: Session, phase: &str, detail: &str) -> Self {
+        Self {
+            id: t.request_id,
+            kind,
+            session,
+            expected_generation: t.expected_generation,
+            phase: phase.into(),
+            detail: detail.into(),
+            created_at: daemon::now(),
+            updated_at: daemon::now(),
+            source: None,
+            worker_pid: None,
+            worker_start: None,
+            nothing_to_archive: false,
+            respawned_at: None,
+            detached_from: None,
+        }
+    }
     fn public(&self) -> Value {
         json!({"id":self.id,"kind":self.kind.label(),"session_id":self.session.id,"phase":self.phase,"detail":self.detail,"created_at":self.created_at,"updated_at":self.updated_at,"can_cancel":false,"can_recover":false,"can_respond":false,"nothing_to_archive":self.nothing_to_archive})
     }
@@ -160,29 +178,26 @@ fn effective(o: &Operation) -> Value {
     }
     v
 }
-pub fn operations(paths: &Paths) -> Result<Vec<Value>> {
+/// Every journaled operation record.
+fn records(paths: &Paths) -> Result<Vec<Operation>> {
     let mut out = vec![];
     for e in crate::paths::journal_paths(&ops_root(paths)?)? {
         if e.is_file() {
-            let o: Operation = serde_json::from_slice(&fs::read(e)?)?;
-            out.push(effective(&o));
+            out.push(serde_json::from_slice(&fs::read(e)?)?);
         }
     }
     Ok(out)
 }
+pub fn operations(paths: &Paths) -> Result<Vec<Value>> {
+    Ok(records(paths)?.iter().map(effective).collect())
+}
 /// A confirmed job retains discovery provenance even without an enrolled account
 /// or the initiating viewer's CODEX_HOME in the background worker environment.
 pub(super) fn source_homes(paths: &Paths) -> Result<Vec<PathBuf>> {
-    let mut homes = Vec::new();
-    for e in crate::paths::journal_paths(&ops_root(paths)?)? {
-        if e.is_file() {
-            let o: Operation = serde_json::from_slice(&fs::read(e)?)?;
-            if let Some(source) = o.source {
-                homes.push(source.home);
-            }
-        }
-    }
-    Ok(homes)
+    Ok(records(paths)?
+        .into_iter()
+        .filter_map(|o| Some(o.source?.home))
+        .collect())
 }
 fn all(paths: &Paths) -> Result<Vec<Archive>> {
     let mut out = vec![];
@@ -321,23 +336,7 @@ pub async fn start(paths: &Paths, kind: Kind, t: Target) -> Result<Value> {
         } else {
             ("already_active", "Already active; nothing to do.")
         };
-        let mut v = Operation {
-            id: t.request_id,
-            kind,
-            session,
-            source: None,
-            expected_generation: t.expected_generation,
-            phase: "complete".into(),
-            detail: detail.into(),
-            created_at: daemon::now(),
-            updated_at: daemon::now(),
-            worker_pid: None,
-            worker_start: None,
-            nothing_to_archive: false,
-            respawned_at: None,
-            detached_from: None,
-        }
-        .public();
+        let mut v = Operation::new(t, kind, session, "complete", detail).public();
         v[flag] = json!(true);
         return Ok(v);
     }
@@ -380,21 +379,12 @@ pub async fn start(paths: &Paths, kind: Kind, t: Target) -> Result<Value> {
                 && !matches!(o["phase"].as_str(), Some("complete" | "failed"))),
         "OPERATION_BUSY"
     );
+    let detached_from = crate::catalog::detached_from(paths, &t.session, &t.expected_generation);
+    let detail = "Confirmed; waiting for conversation checks.";
     let o = Operation {
-        id: t.request_id,
-        kind,
-        session,
         source,
-        detached_from: crate::catalog::detached_from(paths, &t.session, &t.expected_generation),
-        expected_generation: t.expected_generation,
-        phase: "queued".into(),
-        detail: "Confirmed; waiting for conversation checks.".into(),
-        created_at: daemon::now(),
-        updated_at: daemon::now(),
-        worker_pid: None,
-        worker_start: None,
-        nothing_to_archive: false,
-        respawned_at: None,
+        detached_from,
+        ..Operation::new(t, kind, session, "queued", detail)
     };
     op_save(paths, &o)?;
     launch(paths, &o)?;
@@ -493,18 +483,21 @@ pub fn exists(paths: &Paths, id: &str) -> bool {
     op_path(paths, id).is_ok_and(|p| p.is_file())
 }
 fn digest(p: &Path) -> Result<String> {
-    let mut f = crate::layout::open_nofollow(p)?;
+    let f = crate::layout::open_nofollow(p)?;
     ensure!(f.metadata()?.is_file(), "ARCHIVE_NOT_REGULAR");
-    let mut hash = Sha256::new();
-    let mut buf = [0; 65536];
+    Ok(sha256_of(f)?.1)
+}
+/// (bytes, sha256 hex) of everything `r` yields.
+pub(crate) fn sha256_of(mut r: impl Read) -> std::io::Result<(u64, String)> {
+    let (mut hash, mut buf, mut total) = (Sha256::new(), vec![0; 1 << 16], 0);
     loop {
-        let n = f.read(&mut buf)?;
+        let n = r.read(&mut buf)?;
         if n == 0 {
-            break;
+            return Ok((total, format!("{:x}", hash.finalize())));
         }
+        total += n as u64;
         hash.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hash.finalize()))
 }
 fn gzip(input: &Path, output: &Path, decode: bool) -> Result<()> {
     ensure!(
@@ -512,12 +505,7 @@ fn gzip(input: &Path, output: &Path, decode: bool) -> Result<()> {
         "ARCHIVE_SYMLINK"
     );
     let input = crate::layout::open_nofollow(input)?;
-    let out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(output)?;
+    let out = crate::layout::create_private(output)?;
     let mut cmd = Command::new("gzip");
     cmd.args(if decode {
         vec!["-d", "-c"]
@@ -832,10 +820,7 @@ async fn delete(paths: &Paths, o: &mut Operation) -> Result<()> {
     let current = crate::catalog::resolve(paths, &o.session.id, &o.expected_generation)?;
     deletion::delete_history(paths, &source.key(), &source.thread_id, &plan.revision).await?;
     // The entry goes with the conversation; the record keeps ids only.
-    let mut session = crate::catalog::remove(paths, &current)?;
-    session.name.clear();
-    session.directory = None;
-    session.attachment = None;
+    let session = native::redacted(crate::catalog::remove(paths, &current)?);
     let mut source = source;
     deletion::redact_source(&mut source);
     deletion::forget(paths, &plan.thread_ids, &source.thread_id)?;

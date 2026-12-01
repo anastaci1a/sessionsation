@@ -210,10 +210,7 @@ fn registry(home: &Path, o: &Observation) -> Option<Registry> {
         return None;
     }
     let v: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-    let start = v["procStart"]
-        .as_str()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .or_else(|| v["procStart"].as_u64());
+    let start = crate::provider::claude::recorded_start(&v);
     if v["pid"].as_u64() != Some(pid as u64) || start != o.process_start {
         return None;
     }

@@ -574,3 +574,23 @@ pub fn open_nofollow(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
 }
+/// Create a new file with mode 0600 for writing, refusing an existing path or a symlink.
+pub fn create_private(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    options.custom_flags(libc::O_NOFOLLOW).open(path)
+}
+/// At most `limit` bytes of a file.
+pub fn read_capped(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = vec![];
+    std::fs::File::open(path)?
+        .take(limit)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+/// A JSON file read up to `limit` bytes; None when missing, unreadable or not JSON.
+pub fn json_capped(path: &Path, limit: u64) -> Option<serde_json::Value> {
+    serde_json::from_slice(&read_capped(path, limit).ok()?).ok()
+}

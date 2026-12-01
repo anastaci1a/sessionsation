@@ -144,6 +144,13 @@ fn curl_config_escapes_and_refuses_control_characters() {
     assert!(t.contains("header = \"A: b\\\"c\\\\d\"\n"), "{t}");
     assert!(t.contains("data-raw = \"{\\\"k\\\":1}\"\n"), "{t}");
     assert!(t.contains("proto = \"=https\""));
+    // The whole request text, byte for byte.
+    assert_eq!(
+        t,
+        "silent\nshow-error\nproto = \"=https\"\nconnect-timeout = 10\nmax-time = 25\n\
+         request = \"POST\"\nurl = \"https://h/p\"\nheader = \"A: b\\\"c\\\\d\"\n\
+         data-raw = \"{\\\"k\\\":1}\"\nwrite-out = \"\\n%{http_code}\"\n"
+    );
     assert!(config_text(&c, "GET", "https://h/\n", &[], None).is_err());
 }
 
@@ -453,4 +460,36 @@ async fn the_bearer_goes_on_stdin_with_claude_codes_headers() {
         .await,
         Err(SendError::NoAnswer(_))
     ));
+}
+
+/// The shared usage read has no 403 branch: a 403 is a plain retryable HTTP failure for
+/// the reset-credit status read (USAGE_READ_FORBIDDEN is the meter's own check, 1.73.10).
+#[test]
+fn usage_body_answers_403_like_any_other_http_failure() {
+    let forbidden = || {
+        Ok(Response {
+            status: 403,
+            body: "{}".into(),
+        })
+    };
+    let e = usage_body(
+        forbidden(),
+        "RESET_CREDITS_READ_FAILED",
+        "RESET_CREDITS_UNREADABLE",
+    );
+    assert_eq!(
+        format!("{:#}", e.unwrap_err()),
+        "RESET_CREDITS_READ_FAILED: the Claude usage endpoint answered HTTP 403; retry"
+    );
+    let e = usage_body(forbidden(), "USAGE_READ_FAILED", "USAGE_READ_FAILED");
+    assert!(format!("{:#}", e.unwrap_err()).starts_with("USAGE_READ_FAILED: "));
+    let ok = usage_body(
+        Ok(Response {
+            status: 200,
+            body: "{\"a\":1}".into(),
+        }),
+        "RESET_CREDITS_READ_FAILED",
+        "RESET_CREDITS_UNREADABLE",
+    );
+    assert_eq!(ok.unwrap()["a"], 1);
 }

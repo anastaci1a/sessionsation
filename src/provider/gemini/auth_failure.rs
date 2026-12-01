@@ -49,14 +49,9 @@ fn stamp(home: &Path) -> Option<(i64, u64)> {
     if auth_mode::mode(home) == auth_mode::Mode::ApiKey {
         return auth_mode::key_stamp(home);
     }
-    let m = fs::symlink_metadata(home.join(".gemini/oauth_creds.json")).ok()?;
-    let secs = m
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    Some((secs, m.len()))
+    let (modified, len) = super::credentials_stamp(home)?;
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((since.as_secs() as i64, len))
 }
 
 /// Gemini CLI's exit status for a fatal authentication error

@@ -27,6 +27,23 @@ pub const NATIVE: [ProviderId; 3] = [
     ProviderId::Antigravity,
 ];
 
+/// (modified time, size) of a credential file: stat only, never opened. A login is complete
+/// when the account is logged in and this differs from before.
+pub type Stamp = Option<(std::time::SystemTime, u64)>;
+pub fn credential_stamp(file: &Path) -> Stamp {
+    let m = fs::symlink_metadata(file).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+/// A credential file is present: a non-empty regular file (stat only, never opened).
+pub fn credential_present(file: &Path) -> bool {
+    fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_file() && m.len() > 0)
+}
+/// The working directory for a login: the private parent of the home, so the home itself is
+/// not also opened as a project directory or workspace.
+pub fn login_directory(home: &Path) -> PathBuf {
+    home.parent().unwrap_or(home).to_path_buf()
+}
+
 pub fn is_native(provider: ProviderId) -> bool {
     NATIVE.contains(&provider)
 }

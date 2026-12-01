@@ -12,7 +12,6 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 use std::{
     fs,
-    io::Read,
     os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
 };
@@ -179,15 +178,9 @@ pub struct Endpoint {
 /// The entry must still describe the same verified process and session.
 pub fn endpoint(home: &Path, live: &Live) -> Result<Endpoint> {
     let path = home.join("sessions").join(format!("{}.json", live.pid));
-    let mut bytes = vec![];
-    fs::File::open(&path)
-        .and_then(|f| f.take(64 * 1024).read_to_end(&mut bytes))
-        .context("PEER_ENDPOINT_UNAVAILABLE")?;
+    let bytes = super::read_registry(&path).context("PEER_ENDPOINT_UNAVAILABLE")?;
     let v: Value = serde_json::from_slice(&bytes).context("PEER_ENDPOINT_UNAVAILABLE")?;
-    let recorded = v["procStart"]
-        .as_str()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .or_else(|| v["procStart"].as_u64());
+    let recorded = super::recorded_start(&v);
     ensure!(
         v["pid"].as_u64() == Some(live.pid as u64)
             && v["sessionId"].as_str() == Some(live.session_id.as_str())

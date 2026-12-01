@@ -218,17 +218,15 @@ fn token_path(home: &Path) -> PathBuf {
 /// Presence of the OAuth token file: stat only, never opened.
 pub fn auth_status(home: &Path) -> AuthStatus {
     AuthStatus {
-        logged_in: fs::symlink_metadata(token_path(home))
-            .is_ok_and(|m| m.file_type().is_file() && m.len() > 0),
+        logged_in: super::native::credential_present(&token_path(home)),
     }
 }
-/// Identity of the token file (modified time and size), stat only.
-pub fn credentials_stamp(home: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let m = fs::symlink_metadata(token_path(home)).ok()?;
-    Some((m.modified().ok()?, m.len()))
+/// [`super::native::credential_stamp`] of the token file.
+pub fn credentials_stamp(home: &Path) -> super::native::Stamp {
+    super::native::credential_stamp(&token_path(home))
 }
 /// True once a login that started with `before` has produced a token.
-pub fn login_completed(home: &Path, before: Option<(std::time::SystemTime, u64)>) -> bool {
+pub fn login_completed(home: &Path, before: super::native::Stamp) -> bool {
     auth_status(home).logged_in && credentials_stamp(home) != before
 }
 /// Non-identifying auth summary (never the email).
@@ -245,11 +243,6 @@ pub fn prelaunch_gate(home: &Path) -> Result<()> {
 /// offers "Google OAuth", prints the Google URL and reads the pasted code.
 pub fn login_command(config: &Config, home: &Path) -> std::process::Command {
     command(config, home)
-}
-/// The working directory for the login: the private parent of the home, so
-/// the home itself is not opened (and trusted) as a workspace.
-pub fn login_directory(home: &Path) -> PathBuf {
-    home.parent().unwrap_or(home).to_path_buf()
 }
 
 // ---------------------------------------------------------------- discovery

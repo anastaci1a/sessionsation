@@ -53,6 +53,22 @@ pub(super) struct Manifest {
     nothing_to_archive: bool,
 }
 const MANIFEST: &str = "native.json";
+impl Manifest {
+    fn new(session: Session, p: ProviderId, home: PathBuf, state: &str, o: &Operation) -> Self {
+        Self {
+            version: 1,
+            conversation_ids: conversations(&session),
+            session,
+            provider: p.as_str().into(),
+            home,
+            state: state.into(),
+            archived_at: daemon::now(),
+            bundle: o.id.clone(),
+            entries: vec![],
+            nothing_to_archive: false,
+        }
+    }
+}
 
 fn manifest_path(paths: &Paths, id: &str) -> Result<PathBuf> {
     Ok(slot(paths, id)?.join(MANIFEST))
@@ -235,34 +251,28 @@ pub fn apply_session(
             value["hosted"]["state"].as_str(),
             Some("stopped" | "failed")
         );
-    let (archive_reason, delete_reason): (Option<String>, Option<String>) = if value["resume_block_reason"]
-        == "account_deleted"
+    // Archive and delete are refused for the same reason.
+    let reason: Option<String> = if value["resume_block_reason"] == "account_deleted"
         || home.is_none()
     {
-        let r = "ACCOUNT_DELETED: the account home is gone; its history is not managed here";
-        (Some(r.into()), Some(r.into()))
+        Some("ACCOUNT_DELETED: the account home is gone; its history is not managed here".into())
     } else if hosted {
         let r =
             "SESSION_HOSTED: a Sessionsation-hosted worker runs this conversation; stop it first";
-        (Some(r.into()), Some(r.into()))
+        Some(r.into())
     } else if availability == "running" {
-        let r = "SESSION_RUNNING: the provider process runs this conversation; end it first";
-        (Some(r.into()), Some(r.into()))
+        Some("SESSION_RUNNING: the provider process runs this conversation; end it first".into())
     } else if availability == "unknown" {
-        let r = "SESSION_STATE_UNKNOWN: the live process probe failed";
-        (Some(r.into()), Some(r.into()))
+        Some("SESSION_STATE_UNKNOWN: the live process probe failed".into())
     } else {
-        match activity(paths, provider, None, &ids[..ids.len().saturating_sub(1)]) {
-            Ok(Some(r)) => (Some(r.clone()), Some(r)),
-            Err(e) => (Some(e.to_string()), Some(e.to_string())),
-            Ok(None) => (None, None),
-        }
+        activity(paths, provider, None, &ids[..ids.len().saturating_sub(1)])
+            .unwrap_or_else(|e| Some(e.to_string()))
     };
-    value["capabilities"]["archive"] = json!(archive_reason.is_none());
-    value["capabilities"]["delete"] = json!(delete_reason.is_none());
+    value["capabilities"]["archive"] = json!(reason.is_none());
+    value["capabilities"]["delete"] = json!(reason.is_none());
     value["capabilities"]["restore"] = json!(false);
-    value["capability_reasons"]["archive"] = json!(archive_reason);
-    value["capability_reasons"]["delete"] = json!(delete_reason);
+    value["capability_reasons"]["archive"] = json!(reason);
+    value["capability_reasons"]["delete"] = json!(reason);
     value["capability_reasons"]["restore"] = json!("SESSION_NOT_ARCHIVED");
 }
 
@@ -341,12 +351,7 @@ pub(crate) fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
         return Ok(());
     }
     let mut input = crate::layout::open_nofollow(src)?;
-    let mut out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dst)?;
+    let mut out = crate::layout::create_private(dst)?;
     std::io::copy(&mut input, &mut out)?;
     out.sync_all()?;
     Ok(())
@@ -457,6 +462,12 @@ pub(crate) fn collect(provider: ProviderId, home: &Path, ids: &[String]) -> Resu
     }
     Ok(out.into_iter().collect())
 }
+/// (dir, bytes, digest) of a collected path that no writer holds open.
+pub(crate) fn snapshot(p: &Path) -> Result<(bool, u64, String)> {
+    not_open(p)?;
+    let (bytes, digest) = tree_digest(p)?;
+    Ok((fs::symlink_metadata(p)?.is_dir(), bytes, digest))
+}
 pub(crate) fn not_open(p: &Path) -> Result<()> {
     let open = if fs::symlink_metadata(p)?.is_dir() {
         false
@@ -512,25 +523,15 @@ fn archive(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
     let side_files_only = ops::facts(provider).archive == ArchiveLayout::ClaudeProjects;
     let nothing = !transcript && (files.is_empty() || side_files_only);
     ensure!(transcript || nothing, "HISTORY_NOT_FOUND");
-    let mut m = Manifest {
-        version: 1,
-        session: s.clone(),
-        provider: provider.as_str().into(),
-        home: home.clone(),
-        state: "archiving".into(),
-        archived_at: daemon::now(),
-        bundle: o.id.clone(),
-        conversation_ids: ids.clone(),
-        entries: vec![],
-        nothing_to_archive: nothing,
-    };
+    let mut m = Manifest::new(s.clone(), provider, home.clone(), "archiving", o);
+    m.nothing_to_archive = nothing;
     for (i, p) in files.iter().enumerate() {
-        not_open(p)?;
-        let (bytes, digest) = tree_digest(p)?;
+        let (dir, bytes, digest) = snapshot(p)?;
+        let (original, stored) = (p.clone(), i.to_string());
         m.entries.push(Entry {
-            original: p.clone(),
-            stored: i.to_string(),
-            dir: fs::symlink_metadata(p)?.is_dir(),
+            original,
+            stored,
+            dir,
             bytes,
             digest,
         });
@@ -664,11 +665,7 @@ fn restore_target(
         // raw-path: both sides are logical forms (two lines above)
         .strip_prefix(&old_home)
         .map_err(|_| anyhow::anyhow!("INVALID_HISTORY_PATH"))?;
-    let key = |d: &str| -> String {
-        d.chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect()
-    };
+    let key = crate::root_migrate::keys::key;
     let mut parts: Vec<std::ffi::OsString> =
         rel.components().map(|c| c.as_os_str().to_owned()).collect();
     let unchanged = parts.clone();
@@ -729,8 +726,7 @@ fn delete(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()> 
             sources.push((p.clone(), p));
         }
         if ops::facts(provider).archive == ArchiveLayout::ClaudeProjects {
-            let set: BTreeSet<String> = ids.iter().cloned().collect();
-            for p in claude::dead_registry_entries(home, &set)? {
+            for p in claude::dead_registry_entries(home, &ids)? {
                 sources.push((p.clone(), p));
             }
         }
@@ -785,22 +781,10 @@ fn delete(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()> 
         }
     }
     let removed = redacted(crate::catalog::remove(paths, &s)?);
-    save(
-        paths,
-        &Manifest {
-            version: 1,
-            session: removed,
-            provider: provider.as_str().into(),
-            // A deleted manifest keeps ids only: no name, directory or home path.
-            home: PathBuf::new(),
-            state: "deleted".into(),
-            archived_at: daemon::now(),
-            bundle: o.id.clone(),
-            conversation_ids: ids,
-            entries: vec![],
-            nothing_to_archive: false,
-        },
-    )?;
+    // A deleted manifest keeps ids only: no name, directory or home path.
+    let mut deleted = Manifest::new(removed, provider, PathBuf::new(), "deleted", o);
+    deleted.conversation_ids = ids;
+    save(paths, &deleted)?;
     let native_dir = slot(paths, &o.session.id)?.join("native");
     if native_dir.exists() {
         remove_tree(&native_dir)?;
@@ -847,7 +831,7 @@ fn agy_row_file(id: &str) -> String {
 /// What a deleted manifest keeps: the ids that stop a replayed or stale
 /// request (`id`, provider, account, conversation ids, revision) and nothing
 /// that names the user's work (name, directory, pane attachment).
-fn redacted(mut s: Session) -> Session {
+pub(super) fn redacted(mut s: Session) -> Session {
     s.name = String::new();
     s.directory = None;
     s.attachment = None;
@@ -870,14 +854,11 @@ fn remove_empty_project_dir(home: &Path, original: &Path, directory: Option<&str
     let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
         return;
     };
-    if let Some(cwd) = directory {
-        let encoded: String = cwd
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        if encoded != name && cwd.replace('/', "-") != name {
-            return;
-        }
+    if let Some(cwd) = directory
+        && crate::root_migrate::keys::key(cwd) != name
+        && cwd.replace('/', "-") != name
+    {
+        return;
     }
     if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir()) {
         let _ = fs::remove_dir(dir);

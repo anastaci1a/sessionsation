@@ -307,16 +307,9 @@ pub fn auth_status(home: &Path) -> AuthStatus {
         };
     }
     let gemini = home.join(".gemini");
-    let credentials = fs::symlink_metadata(gemini.join("oauth_creds.json"))
-        .is_ok_and(|m| m.file_type().is_file() && m.len() > 0);
-    let active = (|| {
-        let mut bytes = vec![];
-        let file = fs::File::open(gemini.join("google_accounts.json")).ok()?;
-        file.take(64 * 1024).read_to_end(&mut bytes).ok()?;
-        let v: Value = serde_json::from_slice(&bytes).ok()?;
-        v["active"].as_str().filter(|s| !s.is_empty()).map(|_| ())
-    })()
-    .is_some();
+    let credentials = super::native::credential_present(&gemini.join("oauth_creds.json"));
+    let active = crate::layout::json_capped(&gemini.join("google_accounts.json"), 64 * 1024)
+        .is_some_and(|v| v["active"].as_str().is_some_and(|s| !s.is_empty()));
     AuthStatus {
         logged_in: credentials && active,
         mode,
@@ -365,14 +358,12 @@ pub fn logout(home: &Path) -> Result<()> {
     atomic_write(&accounts, &serde_json::to_vec_pretty(&value)?)
         .context("LOGOUT_FAILED: could not update the account record")
 }
-/// Identity of the credential file (modified time and size), stat only. A login
-/// is complete when the account is logged in and this differs from before.
-pub fn credentials_stamp(home: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let m = fs::symlink_metadata(home.join(".gemini/oauth_creds.json")).ok()?;
-    Some((m.modified().ok()?, m.len()))
+/// [`super::native::credential_stamp`] of `oauth_creds.json`.
+pub fn credentials_stamp(home: &Path) -> super::native::Stamp {
+    super::native::credential_stamp(&home.join(".gemini/oauth_creds.json"))
 }
 /// True once a login that started with `before` has produced credentials.
-pub fn login_completed(home: &Path, before: Option<(std::time::SystemTime, u64)>) -> bool {
+pub fn login_completed(home: &Path, before: super::native::Stamp) -> bool {
     auth_status(home).logged_in && credentials_stamp(home) != before
 }
 /// Non-identifying auth summary for enrollment output (never email).
@@ -392,11 +383,6 @@ pub fn login_command(config: &Config, home: &Path) -> std::process::Command {
     let mut command = command(config, home);
     command.env("NO_BROWSER", "true");
     command
-}
-/// The working directory for the login: the private parent of the home, so the
-/// home's own `.gemini` is not also read as a project directory.
-pub fn login_directory(home: &Path) -> PathBuf {
-    home.parent().unwrap_or(home).to_path_buf()
 }
 
 // ---------------------------------------------------------------- discovery
@@ -468,14 +454,8 @@ fn chat(slug: &str, path: &Path) -> Option<Chat> {
 }
 /// `projects.json` maps an absolute working directory to its slug.
 fn projects(home: &Path) -> Vec<(String, String)> {
-    let mut bytes = vec![];
-    let Ok(file) = fs::File::open(home.join(".gemini/projects.json")) else {
-        return vec![];
-    };
-    if file.take(1024 * 1024).read_to_end(&mut bytes).is_err() {
-        return vec![];
-    }
-    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(v) = crate::layout::json_capped(&home.join(".gemini/projects.json"), 1024 * 1024)
+    else {
         return vec![];
     };
     v["projects"]

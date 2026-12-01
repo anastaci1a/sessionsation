@@ -21,17 +21,7 @@ struct PreservedCheck {
     native: Option<HistoryCheck>,
 }
 fn rollout_digest(path: &Path) -> Result<String> {
-    let mut hash = Sha256::new();
-    let mut file = File::open(path)?;
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
-    }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(super::archiving::sha256_of(File::open(path)?)?.1)
 }
 fn proof_path(vault: &Path) -> Result<PathBuf> {
     Ok(vault

@@ -96,18 +96,11 @@ pub fn key_path(home: &Path) -> PathBuf {
 
 /// The account's mode from its settings (`google` when unset or unreadable).
 pub fn mode(home: &Path) -> Mode {
-    let selected = (|| {
-        let mut bytes = vec![];
-        fs::File::open(home.join(".gemini/settings.json"))
-            .ok()?
-            .take(1024 * 1024)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        v["security"]["auth"]["selectedType"]
-            .as_str()
-            .map(str::to_owned)
-    })();
+    let settings = crate::layout::json_capped(&home.join(".gemini/settings.json"), 1024 * 1024);
+    let selected = settings.and_then(|v| {
+        let selected = v["security"]["auth"]["selectedType"].as_str();
+        selected.map(str::to_owned)
+    });
     if selected.as_deref() == Some(API_KEY_TYPE) {
         Mode::ApiKey
     } else {

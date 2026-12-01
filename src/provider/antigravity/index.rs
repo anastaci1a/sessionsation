@@ -15,14 +15,14 @@ pub fn index_path(home: &Path) -> std::path::PathBuf {
     super::state_dir(home).join("conversation_summaries.db")
 }
 
-fn read_only(path: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .with_context(|| format!("AGY_INDEX_UNREADABLE: {}", path.display()))?;
+fn open(path: &Path, mode: OpenFlags) -> Result<Connection> {
+    let db = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_URI)
+        .with_context(|| format!("AGY_INDEX_UNREADABLE: {}", path.display()))?;
     db.busy_timeout(Duration::from_secs(5))?;
     Ok(db)
+}
+fn read_only(path: &Path) -> Result<Connection> {
+    open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 fn read_write(path: &Path) -> Result<Connection> {
     ensure!(
@@ -30,27 +30,27 @@ fn read_write(path: &Path) -> Result<Connection> {
         "AGY_INDEX_UNREADABLE: {} is not a regular file",
         path.display()
     );
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .with_context(|| format!("AGY_INDEX_UNREADABLE: {}", path.display()))?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    Ok(db)
+    open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
 }
 /// SQL-quote a path for ATTACH / VACUUM INTO (single quotes doubled).
 fn quoted(path: &Path) -> Result<String> {
     let text = path.to_str().context("path is not UTF-8")?;
     Ok(text.replace('\'', "''"))
 }
-fn uri(path: &Path, mode: &str) -> Result<String> {
+/// ATTACH `path` read-only to `db` as `schema`.
+fn attach(db: &Connection, path: &Path, schema: &str) -> Result<()> {
     // SQLite file URI: only '%', '?' and '#' need escaping in a plain path.
     let text = path.to_str().context("path is not UTF-8")?;
     let escaped = text
         .replace('%', "%25")
         .replace('?', "%3f")
         .replace('#', "%23");
-    Ok(format!("file:{escaped}?mode={mode}"))
+    let uri = format!("file:{escaped}?mode=ro");
+    db.execute_batch(&format!(
+        "ATTACH DATABASE '{}' AS {schema}",
+        quoted(Path::new(&uri))?
+    ))?;
+    Ok(())
 }
 
 /// A consistent copy of the whole index at `dest` (which must not exist).
@@ -85,10 +85,7 @@ pub fn save_row(home: &Path, id: &str, dest: &Path) -> Result<bool> {
     ensure!(!dest.exists(), "AGY_INDEX_ROW_EXISTS");
     uuid::Uuid::parse_str(id)?;
     let out = Connection::open(dest)?;
-    out.execute_batch(&format!(
-        "ATTACH DATABASE '{}' AS src",
-        quoted(Path::new(&uri(&index_path(home), "ro")?))?
-    ))?;
+    attach(&out, &index_path(home), "src")?;
     let sql: String = out
         .query_row(
             "SELECT sql FROM src.sqlite_master WHERE type='table' AND name=?1",
@@ -139,10 +136,7 @@ pub fn delete_row(home: &Path, id: &str) -> Result<usize> {
 pub fn restore_row(home: &Path, id: &str, saved: &Path) -> Result<()> {
     uuid::Uuid::parse_str(id)?;
     let mut db = read_write(&index_path(home))?;
-    db.execute_batch(&format!(
-        "ATTACH DATABASE '{}' AS saved",
-        quoted(Path::new(&uri(saved, "ro")?))?
-    ))?;
+    attach(&db, saved, "saved")?;
     let columns = |schema: &str| -> Result<Vec<String>> {
         let mut st = db.prepare(&format!("PRAGMA {schema}.table_info({TABLE})"))?;
         let rows = st.query_map([], |r| r.get::<_, String>(1))?;

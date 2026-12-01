@@ -553,12 +553,11 @@ fn plan(r: &Record) -> Result<Vec<Entry>> {
     let found = files::collect(ProviderId::Claude, &r.source_home, &r.conversation_ids)?;
     let mut entries = vec![];
     for p in found {
-        files::not_open(&p)?;
-        let (bytes, digest) = files::tree_digest(&p)?;
+        let (dir, bytes, digest) = files::snapshot(&p)?;
         entries.push(Entry {
             // raw-path: `p` comes from walking `r.source_home` itself
             relative: p.strip_prefix(&r.source_home)?.to_path_buf(),
-            dir: fs::symlink_metadata(&p)?.is_dir(),
+            dir,
             bytes,
             digest,
         });
@@ -708,10 +707,7 @@ fn remove(paths: &Paths, r: &mut Record) -> Result<()> {
             "removing",
             "Shared Claude state: nothing is deleted from the shared store; only dead registry entries of the source account are cleared.",
         )?;
-        let ids: std::collections::BTreeSet<String> = r.conversation_ids.iter().cloned().collect();
-        for stale in claude::dead_registry_entries(&r.source_home, &ids)? {
-            let _ = fs::remove_file(stale);
-        }
+        clear_dead_registry(r)?;
         return phase(
             paths,
             r,
@@ -737,16 +733,21 @@ fn remove(paths: &Paths, r: &mut Record) -> Result<()> {
         );
         files::remove_tree(&src)?;
     }
-    let ids: std::collections::BTreeSet<String> = r.conversation_ids.iter().cloned().collect();
-    for stale in claude::dead_registry_entries(&r.source_home, &ids)? {
-        let _ = fs::remove_file(stale);
-    }
+    clear_dead_registry(r)?;
     phase(
         paths,
         r,
         "removed",
         "The source copies were removed; account memory and settings stay with the source account.",
     )
+}
+
+/// Remove the source account's dead registry entries naming the conversation.
+fn clear_dead_registry(r: &Record) -> Result<()> {
+    for stale in claude::dead_registry_entries(&r.source_home, &r.conversation_ids)? {
+        let _ = fs::remove_file(stale);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------- resume

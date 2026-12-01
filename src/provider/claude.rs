@@ -820,44 +820,49 @@ fn environ_matches(pid: u32, home: &Path) -> bool {
     let canonical = |p: &Path| crate::alias::canonical(p).ok();
     effective.is_some_and(|e| canonical(&e).is_some() && canonical(&e) == canonical(home))
 }
-/// Verified live sessions of one home. A registry entry counts only when its
-/// PID exists with the recorded start time (PID-reuse guard) and, when
-/// readable, the process uses this config home. `*.key` files are never read.
-pub fn live_sessions(home: &Path) -> Result<Vec<Live>> {
-    let dir = home.join("sessions");
-    let entries = match fs::read_dir(&dir) {
+/// `sessions/<pid>.json` regular files of a home, as (pid, path); no directory is none.
+fn registry_files(home: &Path) -> Result<Vec<(u32, PathBuf)>> {
+    let entries = match fs::read_dir(home.join("sessions")) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e.into()),
     };
+    let pid = |e: &fs::DirEntry| -> Option<u32> {
+        e.file_name().to_str()?.strip_suffix(".json")?.parse().ok()
+    };
+    Ok(entries
+        .flatten()
+        .filter_map(|e| {
+            Some((pid(&e)?, e.path())).filter(|_| e.file_type().is_ok_and(|t| t.is_file()))
+        })
+        .collect())
+}
+/// One registry file, read up to 64 KiB.
+pub(crate) fn read_registry(path: &Path) -> std::io::Result<Vec<u8>> {
+    crate::layout::read_capped(path, 64 * 1024)
+}
+/// A registry entry's `procStart` (a decimal string, or a number).
+pub(crate) fn recorded_start(v: &Value) -> Option<u64> {
+    v["procStart"]
+        .as_str()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .or_else(|| v["procStart"].as_u64())
+}
+/// Verified live sessions of one home. A registry entry counts only when its
+/// PID exists with the recorded start time (PID-reuse guard) and, when
+/// readable, the process uses this config home. `*.key` files are never read.
+pub fn live_sessions(home: &Path) -> Result<Vec<Live>> {
     let mut result = vec![];
-    for entry in entries {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|n| n.strip_suffix(".json"))
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
-            continue;
-        };
+    for (pid, path) in registry_files(home)? {
         // A registry file left by a killed process (or removed while listing)
         // never makes the whole probe fail; an unreadable entry of a still-live
         // process does, because that process may hold the session.
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let mut bytes = vec![];
-        let read =
-            fs::File::open(entry.path()).and_then(|f| f.take(64 * 1024).read_to_end(&mut bytes));
-        match read {
-            Ok(_) => {}
+        let bytes = match read_registry(&path) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) if proc_start(pid).is_none_or(|(s, _)| matches!(s, 'Z' | 'X')) => continue,
             Err(e) => return Err(e.into()),
-        }
+        };
         let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
@@ -872,10 +877,7 @@ fn verify_entry(pid: u32, v: &Value, home: &Path) -> Option<Live> {
     if v["pid"].as_u64() != Some(pid as u64) {
         return None;
     }
-    let recorded = v["procStart"]
-        .as_str()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .or_else(|| v["procStart"].as_u64())?;
+    let recorded = recorded_start(v)?;
     let session_id = v["sessionId"].as_str()?.to_owned();
     let (state, start) = proc_start(pid)?;
     if start != recorded || matches!(state, 'Z' | 'X') || !environ_matches(pid, home) {
@@ -901,50 +903,25 @@ fn verify_entry(pid: u32, v: &Value, home: &Path) -> Option<Live> {
 /// Registry files `sessions/<pid>.json` naming one of `ids` whose process is
 /// gone (no such PID, a different start time, or a zombie). Only `pid`,
 /// `procStart` and `sessionId` are read; `*.key` files are never opened.
-pub fn dead_registry_entries(
-    home: &Path,
-    ids: &std::collections::BTreeSet<String>,
-) -> Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(home.join("sessions")) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(e.into()),
-    };
+pub fn dead_registry_entries(home: &Path, ids: &[String]) -> Result<Vec<PathBuf>> {
     let mut out = vec![];
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|n| n.strip_suffix(".json"))
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
+    for (pid, path) in registry_files(home)? {
+        let read = read_registry(&path).ok();
+        let Some(v) = read.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
             continue;
         };
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let mut bytes = vec![];
-        if fs::File::open(entry.path())
-            .and_then(|f| f.take(64 * 1024).read_to_end(&mut bytes))
-            .is_err()
+        if !v["sessionId"]
+            .as_str()
+            .is_some_and(|s| ids.iter().any(|i| i == s))
         {
             continue;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
-        if !v["sessionId"].as_str().is_some_and(|s| ids.contains(s)) {
-            continue;
-        }
-        let recorded = v["procStart"]
-            .as_str()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .or_else(|| v["procStart"].as_u64());
+        let recorded = recorded_start(&v);
         let alive = proc_start(pid).is_some_and(|(state, start)| {
             !matches!(state, 'Z' | 'X') && recorded.is_none_or(|r| r == start)
         });
         if !alive {
-            out.push(entry.path());
+            out.push(path);
         }
     }
     out.sort();
@@ -1175,13 +1152,9 @@ pub fn is_parked_frontend(pid: u32, process_start: u64, job_id: &str) -> bool {
     else {
         return false;
     };
-    let mut bytes = vec![];
-    if fs::File::open(home.join("sessions").join(format!("{pid}.json")))
-        .and_then(|f| f.take(64 * 1024).read_to_end(&mut bytes))
-        .is_err()
-    {
+    let Ok(bytes) = read_registry(&home.join("sessions").join(format!("{pid}.json"))) else {
         return false;
-    }
+    };
     serde_json::from_slice::<Value>(&bytes)
         .ok()
         .and_then(|v| verify_entry(pid, &v, &home))

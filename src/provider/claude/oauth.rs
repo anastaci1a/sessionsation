@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -129,20 +129,17 @@ fn login_of(value: &Value) -> Option<Login> {
             .filter(|t| !t.is_empty())
             .map(Secret::new),
         expires_at_ms: o["expiresAt"].as_i64(),
-        scopes: o["scopes"]
-            .as_array()
-            .map(|s| {
-                s.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        scopes: strings(&o["scopes"]),
         client_id: o["clientId"]
             .as_str()
             .filter(|c| !c.is_empty())
             .map(str::to_owned),
     })
+}
+/// The strings of a JSON array (anything else: none).
+pub fn strings(v: &Value) -> Vec<String> {
+    let all = v.as_array().into_iter().flatten();
+    all.filter_map(Value::as_str).map(str::to_owned).collect()
 }
 /// `oauthAccount.organizationUuid` of the account's `.claude.json` (not a secret).
 pub fn organization_uuid(home: &Path) -> Option<String> {
@@ -226,27 +223,16 @@ fn config_text(
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> std::result::Result<String, SendError> {
-    let mut c = String::new();
-    c.push_str("silent\nshow-error\n");
-    c.push_str("proto = \"=https\"\n");
-    c.push_str(&format!(
-        "connect-timeout = {}\n",
-        10.min(client.max_time.as_secs().max(1))
-    ));
-    c.push_str(&format!(
-        "max-time = {}\n",
-        client.max_time.as_secs().max(1)
-    ));
-    c.push_str(&format!("request = {}\n", quoted(method)?));
-    c.push_str(&format!("url = {}\n", quoted(url)?));
+    use std::fmt::Write as _;
+    let mut c = String::from("silent\nshow-error\nproto = \"=https\"\n");
+    let secs = client.max_time.as_secs().max(1);
+    let _ = writeln!(c, "connect-timeout = {}\nmax-time = {secs}", 10.min(secs));
+    let _ = writeln!(c, "request = {}\nurl = {}", quoted(method)?, quoted(url)?);
     for (name, value) in headers {
-        c.push_str(&format!(
-            "header = {}\n",
-            quoted(&format!("{name}: {value}"))?
-        ));
+        let _ = writeln!(c, "header = {}", quoted(&format!("{name}: {value}"))?);
     }
     if let Some(body) = body {
-        c.push_str(&format!("data-raw = {}\n", quoted(body)?));
+        let _ = writeln!(c, "data-raw = {}", quoted(body)?);
     }
     c.push_str("write-out = \"\\n%{http_code}\"\n");
     Ok(c)
@@ -335,6 +321,24 @@ pub async fn api(
         body.as_deref(),
     )
     .await
+}
+
+/// A usage endpoint answer as JSON: no answer or not HTTP 200 is `failed` (retry), a body
+/// that is not JSON `unreadable`.
+pub fn usage_body(
+    sent: std::result::Result<Response, SendError>,
+    failed: &str,
+    unreadable: &str,
+) -> Result<Value> {
+    let response =
+        sent.map_err(|e| anyhow::anyhow!("{failed}: the Claude usage endpoint gave {e}; retry"))?;
+    anyhow::ensure!(
+        response.status == 200,
+        "{failed}: the Claude usage endpoint answered HTTP {}; retry",
+        response.status
+    );
+    serde_json::from_str(&response.body)
+        .with_context(|| format!("{unreadable}: the usage answer is not JSON"))
 }
 
 // ------------------------------------------------- proper-lockfile directory locks
@@ -442,6 +446,12 @@ async fn acquire_refresh_lock(client: &Client, home: &Path) -> Result<Option<Ref
 
 // ------------------------------------------------------------------- renewal
 
+/// The error code an error text starts with (`CODE: ...`), else `fallback`.
+pub fn error_code<'a>(text: &'a str, fallback: &'a str) -> &'a str {
+    let code = text.split(':').next().unwrap_or_default();
+    let coded = !code.is_empty() && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+    if coded { code } else { fallback }
+}
 pub fn stale(account: &str, why: &str) -> anyhow::Error {
     anyhow::anyhow!(
         "AUTH_STALE: the Claude access token of {account} could not be renewed right now ({why}). A running Claude session on the account refreshes it itself, and the next attempt renews it under Claude Code's refresh lock; retry shortly"
@@ -495,9 +505,7 @@ pub async fn access_token(
     account: &str,
     failed: Option<&Secret>,
 ) -> Result<Secret> {
-    let login = read_login(home)
-        .map_err(|e| stale(account, &format!("{e}")))?
-        .ok_or_else(|| required(account, "no Claude login is stored in the account home"))?;
+    let login = stored_login(home, account)?;
     match failed {
         None if !expired(login.expires_at_ms, now_ms()) => return Ok(login.access),
         Some(f) if login.access != *f => return Ok(login.access),
@@ -510,6 +518,12 @@ pub async fn access_token(
     refresh(client, home, account, &entry, failed.is_some()).await
 }
 
+/// The stored login: unreadable is `AUTH_STALE`, none is `AUTH_REQUIRED`.
+fn stored_login(home: &Path, account: &str) -> Result<Login> {
+    read_login(home)
+        .map_err(|e| stale(account, &format!("{e}")))?
+        .ok_or_else(|| required(account, "no Claude login is stored in the account home"))
+}
 fn refresh_scopes(login: &Login) -> Vec<String> {
     if login.client_id.is_some() {
         return login.scopes.clone();
@@ -553,9 +567,7 @@ async fn refresh(
         ));
     };
     // Re-read under the lock (Claude Code's race rule).
-    let login = read_login(home)
-        .map_err(|e| stale(account, &format!("{e}")))?
-        .ok_or_else(|| required(account, "no Claude login is stored in the account home"))?;
+    let login = stored_login(home, account)?;
     if login.access != *entry {
         return Ok(login.access);
     }
@@ -721,12 +733,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         uuid::Uuid::new_v4().simple()
     ));
     let written = (|| -> Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
+        let mut f = crate::layout::create_private(&tmp)?;
         f.write_all(bytes)?;
         f.set_permissions(fs::Permissions::from_mode(0o600))?;
         if let Ok(m) = fs::metadata(path) {
