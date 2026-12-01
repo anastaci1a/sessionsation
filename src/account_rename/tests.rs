@@ -378,3 +378,47 @@ fn a_failed_move_leaves_everything_unchanged() {
     assert!(f.state.account(ProviderId::Codex, "p").is_some());
     assert!(accounts::ensure_available(&f.paths, ProviderId::Codex, "p").is_ok());
 }
+
+// ---------------------------------------------------------- pinned journal (account-renames)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+fn pinned_account_rename(id: &str, created_at: i64) -> Record {
+    Record {
+        schema_version: 1,
+        id: id.into(),
+        kind: "account_rename".into(),
+        provider: ProviderId::Claude,
+        account_id: "claude:old".into(),
+        new_account_id: "claude:new".into(),
+        old_name: "old".into(),
+        new_name: "new".into(),
+        old_home: "/homes/old".into(),
+        new_home: "/homes/new".into(),
+        display_name_before: Some("Old".into()),
+        phase: "moving".into(),
+        detail: "".into(),
+        created_at,
+        updated_at: PIN_AT,
+    }
+}
+
+#[test]
+fn account_rename_journal_is_pinned() {
+    pin_journal_kind(
+        "account-renames",
+        "operations/account-renames",
+        pinned_account_rename,
+        // Every field has been written since the kind exists; the oldest layout is today's
+        // without the optional `display_name_before`.
+        |id| {
+            let mut v = serde_json::to_value(pinned_account_rename(id, 1)).unwrap();
+            v.as_object_mut().unwrap().remove("display_name_before");
+            v
+        },
+        |r| format!("display_name_before {:?}", r.display_name_before),
+    );
+}

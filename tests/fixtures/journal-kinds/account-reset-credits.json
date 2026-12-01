@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "0f0f0f0f-0000-4000-8000-0000000000a1",
+  "kind": "account_reset_credit",
+  "provider": "claude",
+  "account_id": "claude:work",
+  "credit_id": "credit-1",
+  "idempotency_key": "0f0f0f0f-0000-4000-8000-0000000000a1",
+  "phase": "complete",
+  "outcome": "reset",
+  "attempts": 1,
+  "detail": "",
+  "codex_version": "claude-api",
+  "provider_result": "reset_rate_limits",
+  "created_at": 1700000000,
+  "updated_at": 1700000100
+}

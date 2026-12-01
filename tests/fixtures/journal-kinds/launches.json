@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "request": {
+    "version": 1,
+    "request_id": "0f0f0f0f-0000-4000-8000-0000000000a1",
+    "account_id": "codex:fixture",
+    "name": "Example",
+    "host": {
+      "session": "fixture",
+      "socket": "/tmp/fixture/herdr.sock"
+    },
+    "space": {
+      "kind": "existing",
+      "id": "w1"
+    },
+    "directory": {
+      "path": "/tmp/projects/Example",
+      "create": [
+        "/tmp/projects/Example"
+      ],
+      "confirmed_existing": false
+    },
+    "permissions": "default",
+    "model": "gpt-5",
+    "reasoning_effort": "high"
+  },
+  "phase": "dispatching",
+  "detail": null,
+  "workspace_id": null,
+  "tab_id": null,
+  "pane_id": "herdr/fixture/w1:p9",
+  "conversation_id": null,
+  "session_id": null,
+  "generation": null,
+  "created_directories": [],
+  "created_at": 1700000000,
+  "updated_at": 1700000100,
+  "space_label": "Fixture",
+  "pane_reused": true,
+  "worker": {
+    "pid": 4242,
+    "start": 99
+  }
+}

@@ -231,3 +231,162 @@ fn request_directory_is_explicit_and_unknown_provider_is_rejected() {
     value["account_id"] = json!("gemini:fixture");
     assert!(shape(&serde_json::from_value(value).unwrap()).is_err());
 }
+
+// ------------------------------------------------------------- pinned journal (resumptions)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+/// The oldest receipt layout still read (the contract fixture: no `created_at`,
+/// `created_directories`, `saved_directory`, `inline`, `pane_reused`, `already_running`,
+/// `resumed_from`, `abandoned_*`; request without `directory`, `confirm_unfinished`,
+/// `permissions`), with the two ids it needs.
+fn oldest_resume_receipt(id: &str) -> serde_json::Value {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../../docs/contract/fixtures.json")).unwrap();
+    let mut v = fixtures["resume_receipt"].clone();
+    v["request"]["request_id"] = json!(id);
+    v["conversation_id"] = json!("11111111-1111-4111-8111-111111111111");
+    v["generation"] = json!("legacy-generation");
+    v
+}
+fn pinned_resume_receipt(id: &str, phase: &str, updated_at: i64) -> Receipt {
+    let mut v = oldest_resume_receipt(id);
+    v["request"]["permissions"] = json!("yolo");
+    v["request"]["confirm_unfinished"] = json!(true);
+    v["phase"] = json!(phase);
+    v["pane_id"] = json!("herdr/fixture/w1:p9");
+    v["created_at"] = json!(1_700_000_000);
+    v["updated_at"] = json!(updated_at);
+    v["created_directories"] = json!(["/projects/example/new"]);
+    v["pane_reused"] = json!(true);
+    v["resumed_from"] = json!(NO_HISTORY);
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test]
+async fn resume_receipt_journal_is_pinned() {
+    let (_tmp, paths) = pin_root();
+    let root = paths.root.clone();
+    let dir = root.join("operations/resumptions");
+    let mut pins = Pins::default();
+    private_dir(&dir).unwrap();
+    let mut r = pinned_resume_receipt(PIN_ID, "dispatching", PIN_AT);
+    save(&paths, &mut r).unwrap();
+    let written = fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap();
+    pins.fact("style", pin_style(&written));
+    pinned("resumptions.json", &unstamp(&written));
+    fs::write(
+        dir.join(format!("{PIN_ID}.json")),
+        pinned_bytes("resumptions.json"),
+    )
+    .unwrap();
+    let mut old = read(&paths, PIN_ID).unwrap();
+    assert_eq!(old.updated_at, PIN_AT);
+    save(&paths, &mut old).unwrap();
+    assert_eq!(
+        unstamp(&fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap()),
+        pinned_bytes("resumptions.json")
+    );
+    pins.fact(
+        "file",
+        file(&paths, PIN_ID)
+            .unwrap()
+            .strip_prefix(&root)
+            .unwrap()
+            .display(),
+    );
+    pins.fact(
+        "worker lock",
+        file(&paths, PIN_ID)
+            .unwrap()
+            .with_extension("worker.lock")
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    drop(lock(&paths).unwrap());
+    pins.fact("names after save and admission lock", pin_names(&dir));
+    pins.fact("invalid id", pin_err(&root, file(&paths, "../x")));
+    pins.fact("missing", pin_err(&root, read(&paths, PIN_ID2)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), PIN_CORRUPT).unwrap();
+    pins.fact("corrupt", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), b"{}").unwrap();
+    pins.fact("wrong shape", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::remove_file(dir.join(format!("{PIN_ID3}.json"))).unwrap();
+    fs::write(
+        dir.join(format!("{PIN_ID2}.json")),
+        serde_json::to_vec_pretty(&oldest_resume_receipt(PIN_ID2)).unwrap(),
+    )
+    .unwrap();
+    let o = read(&paths, PIN_ID2).unwrap();
+    pins.fact(
+        "oldest layout",
+        format!(
+            "reads; created_at {:?} directory {} saved_directory {:?} permissions {:?} confirm_unfinished {}",
+            o.created_at,
+            o.directory.display(),
+            o.saved_directory,
+            o.request.permissions,
+            o.request.confirm_unfinished
+        ),
+    );
+    fs::remove_file(dir.join(format!("{PIN_ID2}.json"))).unwrap();
+    // Listing: `records` is strict and newest `updated_at` first.
+    let mut a = pinned_resume_receipt(PIN_ID, "running", 1);
+    save(&paths, &mut a).unwrap();
+    let mut b = pinned_resume_receipt(PIN_ID2, "failed", 1);
+    save(&paths, &mut b).unwrap();
+    // `save` stamps now: give the two distinct, reversed stamps by hand.
+    for (id, at) in [(PIN_ID, 10), (PIN_ID2, 20)] {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join(format!("{id}.json"))).unwrap()).unwrap();
+        v["updated_at"] = json!(at);
+        fs::write(
+            dir.join(format!("{id}.json")),
+            serde_json::to_vec_pretty(&v).unwrap(),
+        )
+        .unwrap();
+    }
+    let ids = |l: Vec<Receipt>| {
+        l.iter()
+            .map(|r| r.request.request_id[34..].to_owned())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    pins.fact("records (readable only)", ids(records(&paths).unwrap()));
+    pin_listing_noise(&dir);
+    pins.fact(
+        "records (with an unreadable record)",
+        pin_err(&root, records(&paths)),
+    );
+    pins.fact(
+        "two workers (resume-worker uses try_lock)",
+        pin_two_workers(&file(&paths, PIN_ID).unwrap().with_extension("worker.lock")),
+    );
+    pins.finish("resumptions.txt");
+}
+
+/// Mixed-version handshake, resume side: a receipt a previous release wrote (the pinned bytes)
+/// is read by today's `resume-run` path, which refuses it for the right reason and leaves the
+/// bytes untouched; today's writer reproduces the pinned bytes (the comparison above).
+#[tokio::test]
+async fn a_previous_release_resume_receipt_is_read_by_todays_runner() {
+    let (_tmp, paths) = pin_root();
+    let path = paths
+        .root
+        .join(format!("operations/resumptions/{PIN_ID}.json"));
+    private_dir(path.parent().unwrap()).unwrap();
+    let old = pinned_bytes("resumptions.json");
+    fs::write(&path, &old).unwrap();
+    let e = run(&paths, PIN_ID).await.unwrap_err();
+    assert_eq!(format!("{e:#}"), "HOST_WRONG_PANE");
+    assert_eq!(fs::read(&path).unwrap(), old);
+    let mut v: serde_json::Value = serde_json::from_slice(&old).unwrap();
+    v["phase"] = json!("running");
+    fs::write(&path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    let e = run(&paths, PIN_ID).await.unwrap_err();
+    assert_eq!(format!("{e:#}"), "RESUME_ALREADY_DISPATCHED");
+}

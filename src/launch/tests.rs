@@ -344,3 +344,183 @@ fn a_legacy_receipt_request_with_hosted_still_reads_and_a_new_one_is_accepted() 
     v["reasoning_effort"] = serde_json::Value::Null;
     shape(&serde_json::from_value(v).unwrap()).unwrap();
 }
+
+// ---------------------------------------------------------------- pinned journal (launches)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+/// The oldest receipt layout still read: no `created_at`, `worker`, `permissions`, `model`,
+/// `reasoning_effort`, `hosted`, `space_label`, `inline` or `pane_reused`.
+fn oldest_launch_receipt() -> serde_json::Value {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../../docs/contract/fixtures.json")).unwrap();
+    fixtures["launch_receipt"].clone()
+}
+/// Today's receipt for the pins: every optional field the writer emits set.
+fn pinned_launch_receipt(id: &str, phase: &str, created_at: i64) -> Receipt {
+    let mut v = oldest_launch_receipt();
+    v["request"]["request_id"] = json!(id);
+    v["request"]["permissions"] = json!("default");
+    v["request"]["model"] = json!("gpt-5");
+    v["request"]["reasoning_effort"] = json!("high");
+    v["phase"] = json!(phase);
+    v["pane_id"] = json!("herdr/fixture/w1:p9");
+    v["created_at"] = json!(created_at);
+    v["updated_at"] = json!(PIN_AT);
+    v["space_label"] = json!("Fixture");
+    v["pane_reused"] = json!(true);
+    v["worker"] = json!({"pid": 4242, "start": 99});
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test]
+async fn launch_receipt_journal_is_pinned() {
+    let (_tmp, paths) = pin_root();
+    let root = paths.root.clone();
+    let dir = root.join("operations/launches");
+    let mut pins = Pins::default();
+    // Bytes: today's writer, then the pinned bytes read back and written again unchanged.
+    let mut r = pinned_launch_receipt(PIN_ID, "dispatching", 1_700_000_000);
+    save(&paths, &mut r).unwrap();
+    let written = fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap();
+    pins.fact("style", pin_style(&written));
+    pinned("launches.json", &unstamp(&written));
+    fs::write(
+        dir.join(format!("{PIN_ID}.json")),
+        pinned_bytes("launches.json"),
+    )
+    .unwrap();
+    let mut old = status(&paths, PIN_ID).unwrap();
+    assert_eq!(old.updated_at, PIN_AT);
+    save(&paths, &mut old).unwrap();
+    assert_eq!(
+        unstamp(&fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap()),
+        pinned_bytes("launches.json")
+    );
+    pins.fact(
+        "file",
+        location(&paths, PIN_ID)
+            .unwrap()
+            .strip_prefix(&root)
+            .unwrap()
+            .display(),
+    );
+    pins.fact(
+        "worker lock",
+        location(&paths, PIN_ID)
+            .unwrap()
+            .with_extension("worker.lock")
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    drop(lock(&paths).unwrap());
+    pins.fact("names after save and admission lock", pin_names(&dir));
+    pins.fact("invalid id", pin_err(&root, location(&paths, "../x")));
+    pins.fact("missing", pin_err(&root, status(&paths, PIN_ID2)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), PIN_CORRUPT).unwrap();
+    pins.fact("corrupt", pin_err(&root, status(&paths, PIN_ID3)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), b"{}").unwrap();
+    pins.fact("wrong shape", pin_err(&root, status(&paths, PIN_ID3)));
+    fs::remove_file(dir.join(format!("{PIN_ID3}.json"))).unwrap();
+    // The oldest layout still read.
+    let mut oldest = oldest_launch_receipt();
+    oldest["request"]["request_id"] = json!(PIN_ID2);
+    fs::write(
+        dir.join(format!("{PIN_ID2}.json")),
+        serde_json::to_vec_pretty(&oldest).unwrap(),
+    )
+    .unwrap();
+    let o = status(&paths, PIN_ID2).unwrap();
+    pins.fact(
+        "oldest layout",
+        format!(
+            "reads; created_at {:?} worker {:?} permissions {:?} pane_reused {}",
+            o.created_at,
+            o.worker.map(|w| w.pid),
+            o.request.permissions,
+            o.pane_reused
+        ),
+    );
+    fs::remove_file(dir.join(format!("{PIN_ID2}.json"))).unwrap();
+    // Listing: `api launch list` (strict, newest `updated_at` first) and the projection
+    // `receipts` (unreadable skipped, directory order).
+    let mut a = pinned_launch_receipt(PIN_ID, "running", 2);
+    save(&paths, &mut a).unwrap();
+    let mut b = pinned_launch_receipt(PIN_ID2, "failed", 1);
+    save(&paths, &mut b).unwrap();
+    // `save` stamps now: give the two distinct, reversed stamps by hand.
+    for (id, at) in [(PIN_ID, 10), (PIN_ID2, 20)] {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join(format!("{id}.json"))).unwrap()).unwrap();
+        v["updated_at"] = json!(at);
+        fs::write(
+            dir.join(format!("{id}.json")),
+            serde_json::to_vec_pretty(&v).unwrap(),
+        )
+        .unwrap();
+    }
+    let ids = |v: serde_json::Value| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["request"]["request_id"].as_str().unwrap()[34..].to_owned())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    pins.fact(
+        "list (readable only)",
+        ids(api(&paths, Command::List).await.unwrap()),
+    );
+    pin_listing_noise(&dir);
+    pins.fact(
+        "list (with an unreadable record)",
+        pin_err(&root, api(&paths, Command::List).await),
+    );
+    let mut projected: Vec<String> = receipts(&paths)
+        .iter()
+        .map(|r| r.request.request_id[34..].to_owned())
+        .collect();
+    projected.sort();
+    pins.fact("receipts projection (sorted here)", projected.join(","));
+    pins.fact(
+        "two workers (launch-worker blocks on lock_exclusive)",
+        pin_two_workers(
+            &location(&paths, PIN_ID)
+                .unwrap()
+                .with_extension("worker.lock"),
+        ),
+    );
+    pins.finish("launches.txt");
+}
+
+/// Mixed-version handshake, launch side: a receipt a previous release wrote (the pinned bytes)
+/// is read by today's `launch-run` path, which refuses it for the right reason and leaves the
+/// bytes untouched; today's writer reproduces the pinned bytes (the comparison above).
+#[tokio::test]
+async fn a_previous_release_launch_receipt_is_read_by_todays_runner() {
+    let (_tmp, paths) = pin_root();
+    let file = paths
+        .root
+        .join(format!("operations/launches/{PIN_ID}.json"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let old = pinned_bytes("launches.json");
+    fs::write(&file, &old).unwrap();
+    // Phase `dispatching`, but this is not the recorded pane: refused before any provider.
+    let e = run(&paths, PIN_ID).await.unwrap_err();
+    assert_eq!(format!("{e:#}"), "HOST_WRONG_PANE");
+    assert_eq!(fs::read(&file).unwrap(), old);
+    // A receipt that is no longer dispatching: the runner's own refusal.
+    let mut v: serde_json::Value = serde_json::from_slice(&old).unwrap();
+    v["phase"] = json!("running");
+    fs::write(&file, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    let e = run(&paths, PIN_ID).await.unwrap_err();
+    assert_eq!(format!("{e:#}"), "LAUNCH_ALREADY_DISPATCHED");
+    assert_eq!(
+        failure_line(&e),
+        "sessionsation launch failed: LAUNCH_ALREADY_DISPATCHED"
+    );
+}

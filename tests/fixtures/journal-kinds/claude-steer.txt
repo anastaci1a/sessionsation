@@ -1,0 +1,14 @@
+style: compact
+file: messaging/claude-steer/0f0f0f0f-0000-4000-8000-0000000000a1.json
+worker lock: 0f0f0f0f-0000-4000-8000-0000000000a1.worker.lock
+names after save, records lock and a pane lock: 0f0f0f0f-0000-4000-8000-0000000000a1.json records.lock terminal-herdr_default_w1_p2.lock
+invalid id: INVALID_REQUEST: invalid character: found `.` at 0
+missing: No such file or directory (os error 2)
+corrupt: EOF while parsing a value at line 1 column 20
+wrong shape: missing field `schema_version` at line 1 column 2
+schema_version 2: UNSUPPORTED_RECORD_VERSION
+oldest layout: reads; terminal false fallback_allowed false provider None origin None sender false plan false
+all (with an unreadable record; sorted here): a1,a2
+all of a root without the directory: 0
+all when the directory is a file: 0
+two workers (every claude-steer worker uses try_lock and exits Ok when held): second try_lock WouldBlock; stopped while held false; stopped after release true

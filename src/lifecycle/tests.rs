@@ -208,3 +208,142 @@ fn the_batch_index_answers_like_a_scan_per_conversation() {
     assert!(index.get(&ids[2]).is_err());
     assert!(index.get("unknown-thread").is_err());
 }
+
+// ------------------------------------------- handoff predicates of `judge`, pinned verbatim
+
+/// A handoff job naming `thread` in `phase`, written as `operations/handoff-jobs/move.json`.
+fn handoff(p: &Paths, thread: &str, phase: &str) -> std::path::PathBuf {
+    let dir = p.root.join("operations/handoff-jobs");
+    private_dir(&dir).unwrap();
+    let entry = dir.join("move.json");
+    fs::write(
+        &entry,
+        serde_json::to_vec(&json!({"id":"move","source":{"thread_id":thread},"phase":phase}))
+            .unwrap(),
+    )
+    .unwrap();
+    entry
+}
+/// `pending_detail` and the batch `PendingIndex` answer alike; both as text.
+fn both(p: &Paths, thread: &str, own: Option<&str>) -> (String, String) {
+    let show = |r: Result<Option<Pending>>| match r {
+        Ok(Some(p)) => format!("pending {} {} {}", p.id, p.kind, p.phase),
+        Ok(None) => "none".into(),
+        Err(e) => format!("error {e:#}").replace(&p.root.display().to_string(), "<root>"),
+    };
+    let detail = show(pending_detail(p, thread, own));
+    let index = if own.is_none() {
+        show(PendingIndex::scan(p).get(thread))
+    } else {
+        detail.clone()
+    };
+    (detail, index)
+}
+
+#[test]
+fn a_settled_foreign_handoff_with_a_live_worker_is_pending() {
+    for phase in ["complete", "failed", "cancelled", "recovered"] {
+        let d = tempfile::tempdir().unwrap();
+        let p = Paths::new(Some(d.path().join("state"))).unwrap();
+        let thread = uuid::Uuid::new_v4().to_string();
+        let entry = handoff(&p, &thread, phase);
+        // No worker lock at all, and a free one: settled, nothing blocks.
+        assert_eq!(both(&p, &thread, None), ("none".into(), "none".into()));
+        let lock = lock_file(&entry.with_extension("worker-lock")).unwrap();
+        assert_eq!(both(&p, &thread, None), ("none".into(), "none".into()));
+        // Held: the worker is still running, so the job is pending (kind `move`).
+        lock.lock_exclusive().unwrap();
+        let want = format!("pending move move {phase}");
+        assert_eq!(both(&p, &thread, None), (want.clone(), want), "{phase}");
+        assert_eq!(
+            pending_detail(&p, &thread, None)
+                .unwrap()
+                .unwrap()
+                .message(),
+            format!(
+                "SESSION_OPERATION_IN_PROGRESS: operation move (move, phase {phase}); retry when it finishes"
+            )
+        );
+        drop(lock);
+        assert_eq!(both(&p, &thread, None), ("none".into(), "none".into()));
+    }
+}
+
+#[test]
+fn a_held_handoff_lock_blocks_admission_but_not_its_own_job() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let thread = uuid::Uuid::new_v4().to_string();
+    let entry = handoff(&p, &thread, "complete");
+    let lock = lock_file(&entry.with_extension("worker-lock")).unwrap();
+    lock.lock_exclusive().unwrap();
+    assert_eq!(
+        format!("{:#}", admit(&p, &thread, None).unwrap_err()),
+        "SESSION_OPERATION_IN_PROGRESS: operation move (move, phase complete); retry when it finishes"
+    );
+    // Own id: the job's own continuation is never blocked by itself.
+    assert_eq!(
+        both(&p, &thread, Some("move")),
+        ("none".into(), "none".into())
+    );
+    assert!(admit(&p, &thread, Some("move")).is_ok());
+}
+
+#[test]
+fn a_handoff_probe_error_is_propagated() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let thread = uuid::Uuid::new_v4().to_string();
+    let entry = handoff(&p, &thread, "failed");
+    // A worker lock that cannot be opened for writing: the probe fails, and so does admission.
+    fs::create_dir(entry.with_extension("worker-lock")).unwrap();
+    let (detail, index) = both(&p, &thread, None);
+    assert_eq!(detail, "error Is a directory (os error 21)");
+    assert_eq!(index, detail);
+    assert_eq!(
+        format!("{:#}", admit(&p, &thread, None).unwrap_err()),
+        "Is a directory (os error 21)"
+    );
+    // The own id is decided before the probe.
+    assert_eq!(
+        both(&p, &thread, Some("move")),
+        ("none".into(), "none".into())
+    );
+}
+
+#[test]
+fn the_handoff_worker_lock_suffix_is_dash_worker_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let thread = uuid::Uuid::new_v4().to_string();
+    let entry = handoff(&p, &thread, "complete");
+    // `move.worker.lock` (the suffix other journals use) is not the handoff worker's lock.
+    let other = lock_file(&entry.with_extension("worker.lock")).unwrap();
+    other.lock_exclusive().unwrap();
+    assert_eq!(both(&p, &thread, None), ("none".into(), "none".into()));
+    let lock = lock_file(&p.root.join("operations/handoff-jobs/move.worker-lock")).unwrap();
+    lock.lock_exclusive().unwrap();
+    assert_eq!(
+        both(&p, &thread, None),
+        (
+            "pending move move complete".into(),
+            "pending move move complete".into()
+        )
+    );
+}
+
+#[test]
+fn an_unsettled_foreign_handoff_is_left_to_ensure_no_handoff() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let thread = uuid::Uuid::new_v4().to_string();
+    handoff(&p, &thread, "launching_target");
+    // `judge` does not block on an unsettled handoff (the enqueue path dedups it) ...
+    assert_eq!(both(&p, &thread, None), ("none".into(), "none".into()));
+    // ... `ensure_no_handoff` does, except for the job itself.
+    assert_eq!(
+        format!("{:#}", ensure_no_handoff(&p, &thread, None).unwrap_err()),
+        "SESSION_OPERATION_IN_PROGRESS"
+    );
+    assert!(ensure_no_handoff(&p, &thread, Some("move")).is_ok());
+}

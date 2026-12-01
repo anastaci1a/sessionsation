@@ -1,0 +1,682 @@
+### missing record
+$ sessionsation --data-dir <root> account-delete-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> conversation-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> claude-switch-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> root-rekey-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> launch-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> launch-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+sessionsation launch failed: LAUNCH_NOT_FOUND
+
+### missing record
+$ sessionsation --data-dir <root> resume-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> space-move-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> resume-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"RESUME_NOT_FOUND","message":"RESUME_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> message-recovery-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> message-recovery-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> claude-delivery-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> claude-host-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 0
+--- stdout
+--- stderr
+
+### missing record
+$ sessionsation --data-dir <root> claude-peer-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> claude-idle-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> claude-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> gemini-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> antigravity-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> model-change-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> handoff-worker --job 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/account-deletions present
+$ sessionsation --data-dir <root> account-delete-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"ACCOUNT_DELETION_NOT_FOUND","message":"ACCOUNT_DELETION_NOT_FOUND: No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/conversation-operations present
+$ sessionsation --data-dir <root> conversation-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/claude-switches present
+$ sessionsation --data-dir <root> claude-switch-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_NOT_FOUND","message":"OPERATION_NOT_FOUND: No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/root-migrations present
+$ sessionsation --data-dir <root> root-rekey-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_NOT_FOUND","message":"OPERATION_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/launches present
+$ sessionsation --data-dir <root> launch-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"LAUNCH_NOT_FOUND","message":"LAUNCH_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/launches present
+$ sessionsation --data-dir <root> launch-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+sessionsation launch failed: LAUNCH_NOT_FOUND
+
+### missing record, operations/resumptions present
+$ sessionsation --data-dir <root> resume-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"RESUME_NOT_FOUND","message":"RESUME_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/space-moves present
+$ sessionsation --data-dir <root> space-move-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/resumptions present
+$ sessionsation --data-dir <root> resume-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"RESUME_NOT_FOUND","message":"RESUME_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/message-recoveries present
+$ sessionsation --data-dir <root> message-recovery-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/message-recoveries present
+$ sessionsation --data-dir <root> message-recovery-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, messaging/claude-deliveries present
+$ sessionsation --data-dir <root> claude-delivery-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, sessions/hosted present
+$ sessionsation --data-dir <root> claude-host-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 0
+--- stdout
+--- stderr
+
+### missing record, messaging/claude-steer present
+$ sessionsation --data-dir <root> claude-peer-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/claude-idle-notify present
+$ sessionsation --data-dir <root> claude-idle-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_NOT_FOUND","message":"OPERATION_NOT_FOUND: No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, messaging/claude-steer present
+$ sessionsation --data-dir <root> claude-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, messaging/claude-steer present
+$ sessionsation --data-dir <root> gemini-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, messaging/claude-steer present
+$ sessionsation --data-dir <root> antigravity-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/model-changes present
+$ sessionsation --data-dir <root> model-change-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_NOT_FOUND","message":"OPERATION_NOT_FOUND: No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record, operations/handoff-jobs present
+$ sessionsation --data-dir <root> handoff-worker --job 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> api launch status --request-id 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"LAUNCH_NOT_FOUND","message":"LAUNCH_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> api resume-launch status --request-id 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"RESUME_NOT_FOUND","message":"RESUME_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> api session launch-status --request-id 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_NOT_FOUND","message":"OPERATION_NOT_FOUND: No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> api recover 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_NOT_FOUND","message":"OPERATION_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> api abandon-operation --operation 0f0f0f0f-0000-4000-8000-0000000000a1 --confirm 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"RESUME_NOT_FOUND","message":"RESUME_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### missing record
+$ sessionsation --data-dir <root> api recovery-reconcile 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"No such file or directory (os error 2)","native":null,"retryable":false},"ok":false}
+
+### unreadable launches record
+$ sessionsation --data-dir <root> launch-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable launches record
+$ sessionsation --data-dir <root> launch-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+sessionsation launch failed: EOF while parsing a value at line 1 column 20
+
+### unreadable launches record
+$ sessionsation --data-dir <root> api launch status --request-id 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable launches record
+$ sessionsation --data-dir <root> api launch list
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable launches record
+$ sessionsation --data-dir <root> api abandon-operation --operation 0f0f0f0f-0000-4000-8000-0000000000a1 --confirm 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"RESUME_NOT_FOUND","message":"RESUME_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### unreadable launches record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable resumptions record
+$ sessionsation --data-dir <root> resume-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable resumptions record
+$ sessionsation --data-dir <root> resume-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable resumptions record
+$ sessionsation --data-dir <root> api resume-launch status --request-id 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable resumptions record
+$ sessionsation --data-dir <root> api resume-launch list
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable resumptions record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable claude-switches record
+$ sessionsation --data-dir <root> claude-switch-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"UNREADABLE_OPERATION_RECORD","message":"UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-switches record
+$ sessionsation --data-dir <root> api recover 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"UNREADABLE_OPERATION_RECORD","message":"UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-switches record
+$ sessionsation --data-dir <root> api abandon-operation --operation 0f0f0f0f-0000-4000-8000-0000000000a1 --confirm 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"UNREADABLE_OPERATION_RECORD","message":"UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-switches record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable session-launches record
+$ sessionsation --data-dir <root> api session launch-status --request-id 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"UNREADABLE_OPERATION_RECORD","message":"UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable session-launches record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable root-migrations (run) record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable claude-steer record
+$ sessionsation --data-dir <root> claude-peer-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-steer record
+$ sessionsation --data-dir <root> claude-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-steer record
+$ sessionsation --data-dir <root> gemini-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-steer record
+$ sessionsation --data-dir <root> antigravity-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-steer record
+$ sessionsation --data-dir <root> api receipt 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-steer record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable claude-deliveries record
+$ sessionsation --data-dir <root> claude-delivery-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-deliveries record
+$ sessionsation --data-dir <root> api receipt 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable claude-deliveries record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable message-recoveries record
+$ sessionsation --data-dir <root> message-recovery-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable message-recoveries record
+$ sessionsation --data-dir <root> message-recovery-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable message-recoveries record
+$ sessionsation --data-dir <root> api recovery-reconcile 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable message-recoveries record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable auto-recoveries record
+$ sessionsation --data-dir <root> api recover 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"UNREADABLE_OPERATION_RECORD","message":"UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable auto-recoveries record
+$ sessionsation --data-dir <root> api abandon-operation --operation 0f0f0f0f-0000-4000-8000-0000000000a1 --confirm 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"UNREADABLE_OPERATION_RECORD","message":"UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable auto-recoveries record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable account-renames record
+$ sessionsation --data-dir <root> api abandon-operation --operation 0f0f0f0f-0000-4000-8000-0000000000a1 --confirm 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"UNREADABLE_OPERATION_RECORD","message":"UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20","native":null,"retryable":false},"ok":false}
+
+### unreadable account-renames record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable account-reset-credits record
+$ sessionsation --data-dir <root> api operations
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":[]}
+--- stderr
+
+### unreadable root re-key session record
+$ sessionsation --data-dir <root> root-rekey-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_NOT_FOUND","message":"OPERATION_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### previous release launches receipt, runner
+$ sessionsation --data-dir <root> launch-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+sessionsation launch failed: HOST_WRONG_PANE
+
+### previous release launches receipt, status
+$ sessionsation --data-dir <root> api launch status --request-id 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":{"conversation_id":null,"created_at":1700000000,"created_directories":[],"detail":"Worker exited during terminal handoff. Inspect the original request and destination; do not retry automatically.","generation":null,"pane_id":"herdr/fixture/w1:p9","pane_reused":true,"phase":"uncertain","request":{"account_id":"codex:fixture","directory":{"confirmed_existing":false,"create":["/tmp/projects/Example"],"path":"/tmp/projects/Example"},"host":{"session":"fixture","socket":"/tmp/fixture/herdr.sock"},"model":"gpt-5","name":"Example","permissions":"default","reasoning_effort":"high","request_id":"0f0f0f0f-0000-4000-8000-0000000000a1","space":{"id":"w1","kind":"existing"},"version":1},"session_id":null,"space_label":"Fixture","tab_id":null,"updated_at":<now>,"version":1,"worker":{"pid":4242,"start":99},"workspace_id":null}}
+--- stderr
+
+### previous release resumptions receipt, runner
+$ sessionsation --data-dir <root> resume-run 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"HOST_WRONG_PANE","message":"HOST_WRONG_PANE","native":null,"retryable":false},"ok":false}
+
+### previous release resumptions receipt, status
+$ sessionsation --data-dir <root> api resume-launch status --request-id 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 0
+--- stdout
+{"api_version":1,"ok":true,"result":{"conversation_id":"11111111-1111-4111-8111-111111111111","created_at":1700000000,"created_directories":["/projects/example/new"],"detail":"Worker exited during terminal handoff. Inspect the original request and destination; do not retry automatically.","directory":"/projects/example","generation":"legacy-generation","operation_id":null,"pane_id":"herdr/fixture/w1:p9","pane_reused":true,"phase":"uncertain","previous_name":"Example","request":{"account_id":"codex:fixture","confirm_unfinished":true,"expected_generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","host":{"session":"fixture","socket":"/tmp/fixture/herdr.sock"},"name":"Example","permissions":"yolo","request_id":"0f0f0f0f-0000-4000-8000-0000000000a1","session_id":"22222222-2222-4222-8222-222222222222","space":{"id":"w1","kind":"existing"},"version":1},"resumed_from":"no_history","tab_id":null,"updated_at":<now>,"version":1,"workspace_id":null}}
+--- stderr
+
+### worker lock held by another worker
+$ sessionsation --data-dir <root> resume-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"Resource temporarily unavailable (os error 11)","native":null,"retryable":false},"ok":false}
+
+### worker lock held by another worker
+$ sessionsation --data-dir <root> message-recovery-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"Resource temporarily unavailable (os error 11)","native":null,"retryable":false},"ok":false}
+
+### worker lock held by another worker
+$ sessionsation --data-dir <root> claude-delivery-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"HEADLESS_WORKER_RUNNING","message":"HEADLESS_WORKER_RUNNING: Resource temporarily unavailable (os error 11)","native":null,"retryable":false},"ok":false}
+
+### worker lock held by another worker
+$ sessionsation --data-dir <root> claude-peer-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 0
+--- stdout
+--- stderr
+
+### worker lock held by another worker
+$ sessionsation --data-dir <root> claude-terminal-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 0
+--- stdout
+--- stderr
+
+### worker lock held by another worker
+$ sessionsation --data-dir <root> account-delete-worker 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"Resource temporarily unavailable (os error 11)","native":null,"retryable":false},"ok":false}
+
+### worker lock held by another worker
+$ sessionsation --data-dir <root> handoff-worker --job 0f0f0f0f-0000-4000-8000-0000000000a1
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"OPERATION_FAILED","message":"this move already has a worker: Resource temporarily unavailable (os error 11)","native":null,"retryable":false},"ok":false}
+
+### pane-typed resume of a missing session
+$ sessionsation --data-dir <root> resume 0f0f0f0f-0000-4000-8000-0000000000a1 --expected-generation g-0123456789abcdef
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"SESSION_NOT_FOUND","message":"SESSION_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### pane-typed resume with permissions and unfinished consent (root re-key)
+$ sessionsation --data-dir <root> --permissions yolo resume 0f0f0f0f-0000-4000-8000-0000000000a1 --expected-generation g-0123456789abcdef --confirm-unfinished
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"SESSION_NOT_FOUND","message":"SESSION_NOT_FOUND","native":null,"retryable":false},"ok":false}
+
+### pane-typed claude-attach of a missing session
+$ sessionsation --data-dir <root> claude-attach 0f0f0f0f-0000-4000-8000-0000000000a1 --expected-generation g-0123456789abcdef
+exit 1
+--- stdout
+--- stderr
+{"api_version":1,"error":{"code":"SESSION_NOT_FOUND","message":"SESSION_NOT_FOUND","native":null,"retryable":false},"ok":false}
+

@@ -1,0 +1,14 @@
+style: pretty
+save stamps updated_at: false
+file: operations/session-launches/0f0f0f0f-0000-4000-8000-0000000000a1.json
+brief sidecar: 0f0f0f0f-0000-4000-8000-0000000000a1.brief
+update stamps updated_at: true
+names after save and journal lock: 0f0f0f0f-0000-4000-8000-0000000000a1.json journal.lock
+invalid id: INVALID_REQUEST_ID: invalid character: found `.` at 0
+missing: OPERATION_NOT_FOUND: No such file or directory (os error 2)
+corrupt: UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20
+wrong shape: UNREADABLE_OPERATION_RECORD: missing field `schema_version` at line 1 column 2
+status of a wrong-shape record: UNREADABLE_OPERATION_RECORD: missing field `schema_version` at line 1 column 2
+oldest layout: reads; requested_delivery None message_ids [] next_attempt_at 0
+list (with an unreadable record): a2,a1
+two writers (journal.lock, blocking lock_exclusive): second try_lock WouldBlock; stopped while held false; stopped after release true

@@ -2006,3 +2006,151 @@ fn s6_tier_r_crash_before_and_after_each_step_reruns_and_rolls_back() {
         }
     }
 }
+
+// -------------------------------------------------------- pinned journal (root-migrations Run)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+fn pinned_run(id: &str, created_at: i64) -> Run {
+    Run {
+        schema_version: 1,
+        id: id.into(),
+        kind: "root".into(),
+        from: "/mnt/user/appdata/x".into(),
+        to: "/mnt/disk1/appdata/x".into(),
+        backup: "/mnt/disk1/backup/x".into(),
+        step: "verified".into(),
+        state: "complete".into(),
+        detail: "done".into(),
+        root_id: "r".into(),
+        canonical_root: "/mnt/disk1/appdata/x".into(),
+        previous_root: "/mnt/user/appdata/x".into(),
+        layout_before: json!({"version": 2}),
+        layout_before_sha256: "ab".into(),
+        verify: vec!["ok".into()],
+        created_at,
+        updated_at: PIN_AT,
+        activated_at: Some(1_700_000_050),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn root_migration_run_journal_is_pinned() {
+    let (_tmp, paths) = pin_root();
+    let root = paths.root.clone();
+    let dir = root.join("operations/root-migrations");
+    let mut pins = Pins::default();
+    let mut r = pinned_run(PIN_ID, 1_700_000_000);
+    save_run(&paths, &mut r).unwrap();
+    let written = fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap();
+    pins.fact("style", pin_style(&written));
+    pinned("root-migrations.json", &unstamp(&written));
+    fs::write(
+        dir.join(format!("{PIN_ID}.json")),
+        pinned_bytes("root-migrations.json"),
+    )
+    .unwrap();
+    let mut old = runs(&paths).pop().unwrap();
+    assert_eq!(old.updated_at, PIN_AT);
+    save_run(&paths, &mut old).unwrap();
+    assert_eq!(
+        unstamp(&fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap()),
+        pinned_bytes("root-migrations.json")
+    );
+    pins.fact(
+        "file",
+        run_file(&paths, PIN_ID)
+            .unwrap()
+            .strip_prefix(&root)
+            .unwrap()
+            .display(),
+    );
+    pins.fact(
+        "changes sidecar",
+        changes_file(&paths, PIN_ID)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    pins.fact(
+        "session record (not a Run)",
+        session_file(&paths, PIN_ID2)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    pins.fact(
+        "session worker lock",
+        session_file(&paths, PIN_ID2)
+            .unwrap()
+            .with_extension("worker.lock")
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    pins.fact(
+        "memory bases",
+        bases_file(&paths).file_name().unwrap().to_string_lossy(),
+    );
+    pins.fact("names after save", pin_names(&dir));
+    pins.fact("invalid id", pin_err(&root, run_file(&paths, "../x")));
+    pins.fact(
+        "invalid session id",
+        pin_err(&root, session_file(&paths, "../x")),
+    );
+    // The oldest layout still read: without `activated_at` (an `Option`, read as None).
+    let mut oldest = serde_json::to_value(pinned_run(PIN_ID2, 1)).unwrap();
+    oldest.as_object_mut().unwrap().remove("activated_at");
+    fs::write(
+        dir.join(format!("{PIN_ID2}.json")),
+        serde_json::to_vec_pretty(&oldest).unwrap(),
+    )
+    .unwrap();
+    pins.fact(
+        "oldest layout",
+        format!(
+            "reads; activated_at {:?}",
+            runs(&paths)
+                .into_iter()
+                .find(|r| r.id == PIN_ID2)
+                .map(|r| r.activated_at)
+        ),
+    );
+    // Listing: plain `read_dir`, UUID-named `.json` only, unreadable skipped, `(created_at,
+    // id)` ascending; a missing directory lists nothing.
+    fs::write(
+        dir.join(format!("session-{PIN_ID3}.json")),
+        serde_json::to_vec_pretty(&pinned_run(PIN_ID3, 0)).unwrap(),
+    )
+    .unwrap();
+    pin_listing_noise(&dir);
+    pins.fact(
+        "runs (with an unreadable record and a session record)",
+        runs(&paths)
+            .iter()
+            .map(|r| r.id[34..].to_owned())
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    pins.fact(
+        "latest run",
+        latest_run(&paths).unwrap().id[34..].to_owned(),
+    );
+    let (_other, empty) = pin_root();
+    pins.fact("runs of a root without the directory", runs(&empty).len());
+    pins.fact(
+        "two workers on a session record (root-rekey-worker blocks on lock_exclusive)",
+        pin_two_workers(
+            &session_file(&paths, PIN_ID2)
+                .unwrap()
+                .with_extension("worker.lock"),
+        ),
+    );
+    pins.finish("root-migrations.txt");
+}

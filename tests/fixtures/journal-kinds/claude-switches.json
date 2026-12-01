@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "0f0f0f0f-0000-4000-8000-0000000000a1",
+  "kind": "claude_switch",
+  "session": {
+    "id": "0f0f0f0f-0000-4000-8000-0000000000b1",
+    "name": "work",
+    "provider": "claude",
+    "account": "a",
+    "conversation_id": "0f0f0f0f-0000-4000-8000-0000000000c1",
+    "revision": 3,
+    "attachment": null,
+    "directory": "/projects/x"
+  },
+  "session_id": "0f0f0f0f-0000-4000-8000-0000000000b1",
+  "conversation_id": "0f0f0f0f-0000-4000-8000-0000000000c1",
+  "conversation_ids": [
+    "0f0f0f0f-0000-4000-8000-0000000000c1"
+  ],
+  "expected_generation": "g",
+  "shared": true,
+  "accept_risks": false,
+  "source_account": "a",
+  "target_account": "b",
+  "source_home": "/homes/a",
+  "target_home": "/homes/b",
+  "directory": "/projects/x",
+  "pane": "herdr/default/w1:p2",
+  "process": {
+    "pid": 4242,
+    "process_start": 99,
+    "status": "S"
+  },
+  "permissions": "default",
+  "entries": [
+    {
+      "relative": "projects/x/c1.jsonl",
+      "dir": false,
+      "bytes": 12,
+      "digest": "d"
+    }
+  ],
+  "phase": "copying",
+  "detail": "",
+  "uncertain_from": null,
+  "resume": "pending",
+  "generation_after": null,
+  "created_at": 1700000000,
+  "updated_at": 1700000100
+}

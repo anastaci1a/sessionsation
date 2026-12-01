@@ -676,3 +676,61 @@ fn an_already_running_session_is_a_non_failure_that_does_not_count_against_the_h
     assert_eq!(x.last_result.unwrap()["state"], "failed");
     assert_eq!(x.recoveries.len(), 2);
 }
+
+// --------------------------------------------------------- pinned journal (auto-recoveries)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+fn pinned_auto_recover(id: &str, created_at: i64) -> Record {
+    Record {
+        schema_version: 1,
+        id: id.into(),
+        kind: "auto_recover".into(),
+        trigger: "boot".into(),
+        session_id: "0f0f0f0f-0000-4000-8000-0000000000b1".into(),
+        conversation_id: "0f0f0f0f-0000-4000-8000-0000000000c1".into(),
+        provider: "codex".into(),
+        account: "a".into(),
+        name: "work".into(),
+        herdr_session: "default".into(),
+        recorded_pane: Some("herdr/default/w1:p1".into()),
+        workspace_label: Some("Fixture".into()),
+        directory: Some("/projects/x".into()),
+        pane: Some("herdr/default/w1:p2".into()),
+        pane_reused: Some(true),
+        mode: "start_prompt".into(),
+        prompt: "go on".into(),
+        message_id: "0f0f0f0f-0000-4000-8000-0000000000d1".into(),
+        prompt_state: "pending".into(),
+        prompt_attempts: 0,
+        prompt_detail: String::new(),
+        resume: "confirmed".into(),
+        phase: "resumed".into(),
+        detail: String::new(),
+        uncertain_from: None,
+        generation_after: Some("g".into()),
+        created_at,
+        updated_at: PIN_AT,
+    }
+}
+
+#[test]
+fn auto_recover_journal_is_pinned() {
+    pin_journal_kind(
+        "auto-recoveries",
+        "operations/auto-recoveries",
+        pinned_auto_recover,
+        |id| {
+            // Before 1.43.0 (no `mode`: prompted) and 1.44.0 (no `trigger`).
+            let mut v = serde_json::to_value(pinned_auto_recover(id, 1)).unwrap();
+            for key in ["mode", "trigger"] {
+                v.as_object_mut().unwrap().remove(key);
+            }
+            v
+        },
+        |r| format!("mode {:?} trigger {:?}", r.mode, r.trigger),
+    );
+}

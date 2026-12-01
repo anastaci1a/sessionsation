@@ -170,3 +170,138 @@ fn an_unsent_native_request_becomes_terminal_input_exactly_once() {
         assert!(r.fallback.is_none());
     }
 }
+
+// ------------------------------------------------------------- pinned journal (claude-steer)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+fn pinned_steer_record(id: &str) -> Record {
+    let mut r = peer_record(id, true, true);
+    r.created_at = 1_700_000_000;
+    r.updated_at = PIN_AT;
+    r.dispatched_at = Some(1_700_000_010);
+    r.provider = Some("gemini".into());
+    r.origin_resolved = Some("agent".into());
+    r.origin_source = Some("explicit".into());
+    r.redispatched_at = vec![1_700_000_020];
+    r.held_at = Some(1_700_000_005);
+    r
+}
+
+#[test]
+fn claude_steer_journal_is_pinned() {
+    let (_tmp, paths) = pin_root();
+    let root = paths.root.clone();
+    let dir = root.join("messaging/claude-steer");
+    let mut pins = Pins::default();
+    private_dir(&dir).unwrap();
+    let mut r = pinned_steer_record(PIN_ID);
+    save(&paths, &mut r).unwrap();
+    let written = fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap();
+    pins.fact("style", pin_style(&written));
+    pinned("claude-steer.json", &unstamp(&written));
+    fs::write(
+        dir.join(format!("{PIN_ID}.json")),
+        pinned_bytes("claude-steer.json"),
+    )
+    .unwrap();
+    let mut old = read(&paths, PIN_ID).unwrap();
+    assert_eq!(old.updated_at, PIN_AT);
+    save(&paths, &mut old).unwrap();
+    assert_eq!(
+        unstamp(&fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap()),
+        pinned_bytes("claude-steer.json")
+    );
+    pins.fact(
+        "file",
+        file(&paths, PIN_ID)
+            .unwrap()
+            .strip_prefix(&root)
+            .unwrap()
+            .display(),
+    );
+    pins.fact(
+        "worker lock",
+        worker_lock(&paths, PIN_ID)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    drop(records_lock(&paths).unwrap());
+    drop(pane_lock(&paths, "herdr/default/w1:p2").unwrap());
+    pins.fact(
+        "names after save, records lock and a pane lock",
+        pin_names(&dir),
+    );
+    pins.fact("invalid id", pin_err(&root, file(&paths, "../x")));
+    pins.fact("missing", pin_err(&root, read(&paths, PIN_ID2)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), PIN_CORRUPT).unwrap();
+    pins.fact("corrupt", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), b"{}").unwrap();
+    pins.fact("wrong shape", pin_err(&root, read(&paths, PIN_ID3)));
+    let mut v = serde_json::to_value(pinned_steer_record(PIN_ID3)).unwrap();
+    v["schema_version"] = json!(2);
+    fs::write(
+        dir.join(format!("{PIN_ID3}.json")),
+        serde_json::to_vec(&v).unwrap(),
+    )
+    .unwrap();
+    pins.fact("schema_version 2", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::remove_file(dir.join(format!("{PIN_ID3}.json"))).unwrap();
+    // The oldest layout still read: none of the optional later fields.
+    let mut oldest = serde_json::to_value(peer_record(PIN_ID2, false, false)).unwrap();
+    for key in ["terminal", "fallback_allowed"] {
+        oldest.as_object_mut().unwrap().remove(key);
+    }
+    for key in ["silent_accept", "result_seen", "turn_interrupted"] {
+        oldest["facts"].as_object_mut().unwrap().remove(key);
+    }
+    fs::write(
+        dir.join(format!("{PIN_ID2}.json")),
+        serde_json::to_vec(&oldest).unwrap(),
+    )
+    .unwrap();
+    let o = read(&paths, PIN_ID2).unwrap();
+    pins.fact(
+        "oldest layout",
+        format!(
+            "reads; terminal {} fallback_allowed {} provider {:?} origin {:?} sender {} plan {}",
+            o.terminal.is_some(),
+            o.fallback_allowed,
+            o.provider,
+            o.origin_resolved,
+            o.sender.is_some(),
+            o.plan.is_some()
+        ),
+    );
+    // Listing: `all` is a plain `read_dir` (no sort; directory order), unreadable records
+    // skipped, nothing on a directory error.
+    pin_listing_noise(&dir);
+    let mut listed: Vec<String> = all(&paths)
+        .iter()
+        .map(|r| r.request.message_id[34..].to_owned())
+        .collect();
+    listed.sort();
+    pins.fact(
+        "all (with an unreadable record; sorted here)",
+        listed.join(","),
+    );
+    let (_other, empty) = pin_root();
+    pins.fact("all of a root without the directory", all(&empty).len());
+    fs::create_dir_all(empty.root.join("messaging")).unwrap();
+    fs::write(
+        empty.root.join("messaging/claude-steer"),
+        b"not a directory",
+    )
+    .unwrap();
+    pins.fact("all when the directory is a file", all(&empty).len());
+    pins.fact(
+        "two workers (every claude-steer worker uses try_lock and exits Ok when held)",
+        pin_two_workers(&worker_lock(&paths, PIN_ID).unwrap()),
+    );
+    pins.finish("claude-steer.txt");
+}

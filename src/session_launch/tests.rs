@@ -272,3 +272,128 @@ async fn an_admitted_record_waits_for_the_launch_ack_window() {
         ("failed", Some("launch_failed"))
     );
 }
+
+// --------------------------------------------------------- pinned journal (session-launches)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+/// The oldest record layout still read: a brief without `requested_delivery`, `message_ids`
+/// and `next_attempt_at`.
+fn oldest_session_launch(id: &str, phase: &str, created_at: i64) -> serde_json::Value {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../../docs/contract/fixtures.json")).unwrap();
+    let mut request = fixtures["launch_request"].clone();
+    request["request_id"] = json!(id);
+    json!({"schema_version":1,"id":id,"request":request,"provider":"codex",
+        "brief":{"delivery":"first_turn","state":"pending","sha256":"ab","bytes":5,"attempts":0,
+            "message_id":null,"receipt_state":null,"reason":null},
+        "model_requested":"gpt-5","effort_requested":null,"observed":null,
+        "model_confirmed":false,"effort_confirmed":false,"phase":phase,"reason":null,"detail":null,
+        "session_id":null,"conversation_id":null,"created_at":created_at,"updated_at":PIN_AT,
+        "deadline_at":1_700_000_600})
+}
+
+#[test]
+fn session_launch_journal_is_pinned() {
+    let (_tmp, paths) = pin_root();
+    let root = paths.root.clone();
+    let dir = root.join("operations/session-launches");
+    let mut pins = Pins::default();
+    let mut v = oldest_session_launch(PIN_ID, "delivering_brief", 1_700_000_000);
+    v["brief"]["requested_delivery"] = json!("initial_prompt");
+    v["brief"]["message_ids"] = json!(["0f0f0f0f-0000-4000-8000-0000000000d1"]);
+    v["brief"]["next_attempt_at"] = json!(1_700_000_050);
+    v["observed"] = json!({"model":"gpt-5","effort":"high","observed_at":1_700_000_040,"source":"codex_thread"});
+    let r: Record = serde_json::from_value(v).unwrap();
+    save(&paths, &r).unwrap();
+    let written = fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap();
+    pins.fact("style", pin_style(&written));
+    pins.fact(
+        "save stamps updated_at",
+        serde_json::from_slice::<serde_json::Value>(&written).unwrap()["updated_at"] != PIN_AT,
+    );
+    pinned("session-launches.json", &written);
+    fs::write(
+        dir.join(format!("{PIN_ID}.json")),
+        pinned_bytes("session-launches.json"),
+    )
+    .unwrap();
+    let old = read(&paths, PIN_ID).unwrap();
+    save(&paths, &old).unwrap();
+    assert_eq!(
+        fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap(),
+        pinned_bytes("session-launches.json")
+    );
+    pins.fact(
+        "file",
+        file(&paths, PIN_ID)
+            .unwrap()
+            .strip_prefix(&root)
+            .unwrap()
+            .display(),
+    );
+    pins.fact(
+        "brief sidecar",
+        brief_file(&paths, PIN_ID)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    drop(journal_lock(&paths).unwrap());
+    // `update` stamps and saves under `journal.lock`.
+    let updated = update(&paths, PIN_ID, |r| {
+        r.detail = Some("x".into());
+        true
+    })
+    .unwrap();
+    pins.fact("update stamps updated_at", updated.updated_at != PIN_AT);
+    pins.fact("names after save and journal lock", pin_names(&dir));
+    pins.fact("invalid id", pin_err(&root, file(&paths, "../x")));
+    pins.fact("missing", pin_err(&root, read(&paths, PIN_ID2)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), PIN_CORRUPT).unwrap();
+    pins.fact("corrupt", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), b"{}").unwrap();
+    pins.fact("wrong shape", pin_err(&root, read(&paths, PIN_ID3)));
+    pins.fact(
+        "status of a wrong-shape record",
+        pin_err(&root, status(&paths, PIN_ID3)),
+    );
+    fs::remove_file(dir.join(format!("{PIN_ID3}.json"))).unwrap();
+    fs::write(
+        dir.join(format!("{PIN_ID2}.json")),
+        serde_json::to_vec_pretty(&oldest_session_launch(PIN_ID2, "complete", 1)).unwrap(),
+    )
+    .unwrap();
+    let o = read(&paths, PIN_ID2).unwrap();
+    pins.fact(
+        "oldest layout",
+        format!(
+            "reads; requested_delivery {:?} message_ids {:?} next_attempt_at {}",
+            o.brief.requested_delivery, o.brief.message_ids, o.brief.next_attempt_at
+        ),
+    );
+    // Listing: unreadable records skipped, `(created_at, id)` ascending.
+    let mut a: Record =
+        serde_json::from_value(oldest_session_launch(PIN_ID, "complete", 2)).unwrap();
+    a.updated_at = PIN_AT;
+    save(&paths, &a).unwrap();
+    pin_listing_noise(&dir);
+    pins.fact(
+        "list (with an unreadable record)",
+        list(&paths)
+            .unwrap()
+            .iter()
+            .map(|r| r.id[34..].to_owned())
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    pins.fact(
+        "two writers (journal.lock, blocking lock_exclusive)",
+        pin_two_workers(&dir.join("journal.lock")),
+    );
+    pins.finish("session-launches.txt");
+}

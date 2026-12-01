@@ -1,0 +1,14 @@
+style: pretty
+file: operations/root-migrations/0f0f0f0f-0000-4000-8000-0000000000a1.json
+changes sidecar: 0f0f0f0f-0000-4000-8000-0000000000a1.changes.jsonl
+session record (not a Run): session-0f0f0f0f-0000-4000-8000-0000000000a2.json
+session worker lock: session-0f0f0f0f-0000-4000-8000-0000000000a2.worker.lock
+memory bases: memory-bases.json
+names after save: 0f0f0f0f-0000-4000-8000-0000000000a1.json
+invalid id: INVALID_OPERATION_ID: invalid character: found `.` at 0
+invalid session id: INVALID_SESSION_ID: invalid character: found `.` at 0
+oldest layout: reads; activated_at Some(None)
+runs (with an unreadable record and a session record): a2,a1
+latest run: a1
+runs of a root without the directory: 0
+two workers on a session record (root-rekey-worker blocks on lock_exclusive): second try_lock WouldBlock; stopped while held false; stopped after release true

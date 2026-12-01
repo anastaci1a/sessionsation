@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "0f0f0f0f-0000-4000-8000-0000000000a1",
+  "request": {
+    "version": 1,
+    "request_id": "0f0f0f0f-0000-4000-8000-0000000000a1",
+    "account_id": "codex:fixture",
+    "name": "Example",
+    "host": {
+      "session": "fixture",
+      "socket": "/tmp/fixture/herdr.sock"
+    },
+    "space": {
+      "kind": "existing",
+      "id": "w1"
+    },
+    "directory": {
+      "path": "/tmp/projects/Example",
+      "create": [
+        "/tmp/projects/Example"
+      ],
+      "confirmed_existing": false
+    }
+  },
+  "provider": "codex",
+  "brief": {
+    "delivery": "first_turn",
+    "requested_delivery": "initial_prompt",
+    "state": "pending",
+    "sha256": "ab",
+    "bytes": 5,
+    "attempts": 0,
+    "message_id": null,
+    "message_ids": [
+      "0f0f0f0f-0000-4000-8000-0000000000d1"
+    ],
+    "receipt_state": null,
+    "reason": null,
+    "next_attempt_at": 1700000050
+  },
+  "model_requested": "gpt-5",
+  "effort_requested": null,
+  "observed": {
+    "model": "gpt-5",
+    "effort": "high",
+    "observed_at": 1700000040,
+    "source": "codex_thread"
+  },
+  "model_confirmed": false,
+  "effort_confirmed": false,
+  "phase": "delivering_brief",
+  "reason": null,
+  "detail": null,
+  "session_id": null,
+  "conversation_id": null,
+  "created_at": 1700000000,
+  "updated_at": 1700000100,
+  "deadline_at": 1700000600
+}

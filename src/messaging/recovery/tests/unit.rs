@@ -228,3 +228,152 @@ async fn interrupted_worker_reconciliation_never_reclaims_a_launch_or_expired_me
             .contains("MESSAGE_ID_CONFLICT")
     );
 }
+
+// ------------------------------------------------------ pinned journal (message-recoveries)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+fn pinned_recovery(id: &str, created_at: i64) -> Record {
+    Record {
+        schema_version: 1,
+        request: PublicRequest {
+            origin: Some("operator".into()),
+            delivery: None,
+            await_reply: false,
+            if_busy: None,
+            steering: None,
+            api_version: 1,
+            message_id: id.into(),
+            session_id: "0f0f0f0f-0000-4000-8000-0000000000b1".into(),
+            expected_generation: "g".into(),
+            mode: PublicMode::Resume,
+            text: "fixture".into(),
+            expires_at: 1_700_000_900,
+            recovery: Some(Intent {
+                expected_state: "stopped".into(),
+                expected_previous_turn_id: None,
+                expected_stop_id: None,
+                expected_runtime_generation: Some("rg".into()),
+                launch: None,
+            }),
+        },
+        session: crate::catalog::Session {
+            id: "0f0f0f0f-0000-4000-8000-0000000000b1".into(),
+            name: "recovery".into(),
+            provider: "codex".into(),
+            account: "selected".into(),
+            conversation_id: "0f0f0f0f-0000-4000-8000-0000000000c1".into(),
+            revision: 1,
+            attachment: None,
+            directory: None,
+            previous_conversation_ids: vec![],
+            space: None,
+        },
+        phase: "dispatching".into(),
+        detail: None,
+        target: Some("herdr/default/w1:p2".into()),
+        launched_generation: None,
+        created_at,
+        updated_at: PIN_AT,
+        launch_confirmed: true,
+    }
+}
+
+#[test]
+fn message_recovery_journal_is_pinned() {
+    let (_tmp, paths) = pin_root();
+    let root = paths.root.clone();
+    let dir = root.join("operations/message-recoveries");
+    let mut pins = Pins::default();
+    save(&paths, &pinned_recovery(PIN_ID, 1_700_000_000)).unwrap();
+    let written = fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap();
+    pins.fact("style", pin_style(&written));
+    pinned("message-recoveries.json", &unstamp(&written));
+    fs::write(
+        dir.join(format!("{PIN_ID}.json")),
+        pinned_bytes("message-recoveries.json"),
+    )
+    .unwrap();
+    let old = read(&paths, PIN_ID).unwrap();
+    assert_eq!(old.updated_at, PIN_AT);
+    save(&paths, &old).unwrap();
+    assert_eq!(
+        unstamp(&fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap()),
+        pinned_bytes("message-recoveries.json")
+    );
+    // `save` stamps a clone: the caller's record keeps its own `updated_at`.
+    pins.fact(
+        "save leaves the caller's updated_at",
+        old.updated_at == PIN_AT,
+    );
+    pins.fact(
+        "file",
+        file(&paths, PIN_ID)
+            .unwrap()
+            .strip_prefix(&root)
+            .unwrap()
+            .display(),
+    );
+    pins.fact(
+        "worker lock",
+        file(&paths, PIN_ID)
+            .unwrap()
+            .with_extension("worker.lock")
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    pins.fact("names after save", pin_names(&dir));
+    pins.fact("invalid id", pin_err(&root, file(&paths, "../x")));
+    pins.fact(
+        "invalid id (uppercase UUID)",
+        pin_err(&root, file(&paths, &PIN_ID.to_uppercase())),
+    );
+    pins.fact("exists (missing)", exists(&paths, PIN_ID2));
+    pins.fact("missing", pin_err(&root, read(&paths, PIN_ID2)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), PIN_CORRUPT).unwrap();
+    pins.fact("corrupt", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), b"{}").unwrap();
+    pins.fact("wrong shape", pin_err(&root, read(&paths, PIN_ID3)));
+    let mut v: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    v["schema_version"] = json!(2);
+    v["request"]["message_id"] = json!(PIN_ID3);
+    fs::write(
+        dir.join(format!("{PIN_ID3}.json")),
+        serde_json::to_vec(&v).unwrap(),
+    )
+    .unwrap();
+    pins.fact("schema_version 2", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::remove_file(dir.join(format!("{PIN_ID3}.json"))).unwrap();
+    // The oldest layout still read: no `updated_at` or `launch_confirmed`.
+    let mut oldest: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    oldest["request"]["message_id"] = json!(PIN_ID2);
+    for key in ["updated_at", "launch_confirmed"] {
+        oldest.as_object_mut().unwrap().remove(key);
+    }
+    fs::write(
+        dir.join(format!("{PIN_ID2}.json")),
+        serde_json::to_vec(&oldest).unwrap(),
+    )
+    .unwrap();
+    let o = read(&paths, PIN_ID2).unwrap();
+    pins.fact(
+        "oldest layout",
+        format!(
+            "reads; updated_at {} launch_confirmed {}",
+            o.updated_at, o.launch_confirmed
+        ),
+    );
+    pins.fact(
+        "listing",
+        "none of its own (lifecycle admission and retention walk the directory)",
+    );
+    pins.fact(
+        "two workers (message-recovery-worker try_lock, raw io error)",
+        pin_two_workers(&file(&paths, PIN_ID).unwrap().with_extension("worker.lock")),
+    );
+    pins.finish("message-recoveries.txt");
+}

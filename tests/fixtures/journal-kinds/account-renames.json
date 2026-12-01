@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "0f0f0f0f-0000-4000-8000-0000000000a1",
+  "kind": "account_rename",
+  "provider": "claude",
+  "account_id": "claude:old",
+  "new_account_id": "claude:new",
+  "old_name": "old",
+  "new_name": "new",
+  "old_home": "/homes/old",
+  "new_home": "/homes/new",
+  "display_name_before": "Old",
+  "phase": "moving",
+  "detail": "",
+  "created_at": 1700000000,
+  "updated_at": 1700000100
+}

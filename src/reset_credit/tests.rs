@@ -78,3 +78,47 @@ fn failures_are_classified_without_the_provider_message() {
     assert_eq!(phase, "uncertain");
     assert!(msg.starts_with("RESET_CREDIT_OUTCOME_UNKNOWN") && msg.contains("--request-id r"));
 }
+
+// ----------------------------------------------------- pinned journal (account-reset-credits)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+fn pinned_reset_credit(id: &str, created_at: i64) -> Record {
+    Record {
+        schema_version: 1,
+        id: id.into(),
+        kind: KIND.into(),
+        provider: ProviderId::Claude,
+        account_id: "claude:work".into(),
+        credit_id: Some("credit-1".into()),
+        idempotency_key: id.into(),
+        phase: "complete".into(),
+        outcome: Some("reset".into()),
+        attempts: 1,
+        detail: "".into(),
+        codex_version: "claude-api".into(),
+        provider_result: Some("reset_rate_limits".into()),
+        created_at,
+        updated_at: PIN_AT,
+    }
+}
+
+#[test]
+fn reset_credit_journal_is_pinned() {
+    pin_journal_kind(
+        "account-reset-credits",
+        "operations/account-reset-credits",
+        pinned_reset_credit,
+        // Codex-only records (before Claude reset credits): no `provider_result`.
+        |id| {
+            let mut v = serde_json::to_value(pinned_reset_credit(id, 1)).unwrap();
+            v["provider"] = serde_json::json!("codex");
+            v.as_object_mut().unwrap().remove("provider_result");
+            v
+        },
+        |r| format!("provider_result {:?}", r.provider_result),
+    );
+}

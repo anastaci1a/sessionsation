@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "0f0f0f0f-0000-4000-8000-0000000000a1",
+  "kind": "root",
+  "from": "/mnt/user/appdata/x",
+  "to": "/mnt/disk1/appdata/x",
+  "backup": "/mnt/disk1/backup/x",
+  "allow_full_copy": false,
+  "entries": [],
+  "unmapped": [],
+  "step": "verified",
+  "state": "complete",
+  "detail": "done",
+  "root_id": "r",
+  "canonical_root": "/mnt/disk1/appdata/x",
+  "previous_root": "/mnt/user/appdata/x",
+  "layout_before": {
+    "version": 2
+  },
+  "layout_before_sha256": "ab",
+  "gate_before": [],
+  "links": [],
+  "claude_json": [],
+  "memory_conflict_keys": [],
+  "verify": [
+    "ok"
+  ],
+  "created_at": 1700000000,
+  "updated_at": 1700000100,
+  "activated_at": 1700000050
+}

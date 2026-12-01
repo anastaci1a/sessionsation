@@ -1,0 +1,11 @@
+style: pretty
+file: operations/claude-switches/0f0f0f0f-0000-4000-8000-0000000000a1.json
+worker lock: 0f0f0f0f-0000-4000-8000-0000000000a1.worker.lock
+names after save: 0f0f0f0f-0000-4000-8000-0000000000a1.json
+invalid id: INVALID_OPERATION_ID: invalid character: found `.` at 0
+missing: OPERATION_NOT_FOUND: No such file or directory (os error 2)
+corrupt: UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20
+wrong shape: UNREADABLE_OPERATION_RECORD: missing field `schema_version` at line 1 column 2
+oldest layout: reads; shared false
+list (with an unreadable record): a2,a1
+two workers (claude-switch-worker blocks on lock_exclusive): second try_lock WouldBlock; stopped while held false; stopped after release true

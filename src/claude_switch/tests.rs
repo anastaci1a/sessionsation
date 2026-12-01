@@ -468,3 +468,110 @@ async fn linked_switch_journals_every_phase_and_recovers_from_a_crash_in_the_noo
         assert_eq!(tree(&store), before, "{phase}");
     }
 }
+
+// ---------------------------------------------------------- pinned journal (claude-switches)
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/journal_pins.rs"
+));
+
+/// The oldest record layout still read: without `shared` (added with the shared store).
+fn oldest_switch_record(id: &str, phase: &str, created_at: i64) -> serde_json::Value {
+    json!({"schema_version":1,"id":id,"kind":"claude_switch",
+        "session":{"id":"0f0f0f0f-0000-4000-8000-0000000000b1","name":"work","provider":"claude",
+            "account":"a","conversation_id":"0f0f0f0f-0000-4000-8000-0000000000c1","revision":3,
+            "attachment":null,"directory":"/projects/x"},
+        "session_id":"0f0f0f0f-0000-4000-8000-0000000000b1",
+        "conversation_id":"0f0f0f0f-0000-4000-8000-0000000000c1",
+        "conversation_ids":["0f0f0f0f-0000-4000-8000-0000000000c1"],
+        "expected_generation":"g","accept_risks":false,"source_account":"a","target_account":"b",
+        "source_home":"/homes/a","target_home":"/homes/b","directory":"/projects/x",
+        "pane":"herdr/default/w1:p2","process":{"pid":4242,"process_start":99,"status":"S"},
+        "permissions":"default",
+        "entries":[{"relative":"projects/x/c1.jsonl","dir":false,"bytes":12,"digest":"d"}],
+        "phase":phase,"detail":"","uncertain_from":null,"resume":"pending",
+        "generation_after":null,"created_at":created_at,"updated_at":PIN_AT})
+}
+
+#[test]
+fn claude_switch_journal_is_pinned() {
+    let (_tmp, paths) = pin_root();
+    let root = paths.root.clone();
+    let dir = root.join("operations/claude-switches");
+    let mut pins = Pins::default();
+    let mut v = oldest_switch_record(PIN_ID, "copying", 1_700_000_000);
+    v["shared"] = json!(true);
+    let mut r: Record = serde_json::from_value(v).unwrap();
+    save(&paths, &mut r).unwrap();
+    let written = fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap();
+    pins.fact("style", pin_style(&written));
+    pinned("claude-switches.json", &unstamp(&written));
+    fs::write(
+        dir.join(format!("{PIN_ID}.json")),
+        pinned_bytes("claude-switches.json"),
+    )
+    .unwrap();
+    let mut old = read(&paths, PIN_ID).unwrap();
+    assert_eq!(old.updated_at, PIN_AT);
+    save(&paths, &mut old).unwrap();
+    assert_eq!(
+        unstamp(&fs::read(dir.join(format!("{PIN_ID}.json"))).unwrap()),
+        pinned_bytes("claude-switches.json")
+    );
+    pins.fact(
+        "file",
+        file(&paths, PIN_ID)
+            .unwrap()
+            .strip_prefix(&root)
+            .unwrap()
+            .display(),
+    );
+    pins.fact(
+        "worker lock",
+        worker_lock_path(&paths, PIN_ID)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+    );
+    pins.fact("names after save", pin_names(&dir));
+    pins.fact("invalid id", pin_err(&root, file(&paths, "../x")));
+    pins.fact("missing", pin_err(&root, read(&paths, PIN_ID2)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), PIN_CORRUPT).unwrap();
+    pins.fact("corrupt", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::write(dir.join(format!("{PIN_ID3}.json")), b"{}").unwrap();
+    pins.fact("wrong shape", pin_err(&root, read(&paths, PIN_ID3)));
+    fs::remove_file(dir.join(format!("{PIN_ID3}.json"))).unwrap();
+    fs::write(
+        dir.join(format!("{PIN_ID2}.json")),
+        serde_json::to_vec_pretty(&oldest_switch_record(PIN_ID2, "complete", 1)).unwrap(),
+    )
+    .unwrap();
+    pins.fact(
+        "oldest layout",
+        format!("reads; shared {}", read(&paths, PIN_ID2).unwrap().shared),
+    );
+    fs::remove_file(dir.join(format!("{PIN_ID2}.json"))).unwrap();
+    // Listing: unreadable records skipped, `(created_at, id)` ascending.
+    for (id, created) in [(PIN_ID, 2), (PIN_ID2, 1)] {
+        let mut r: Record =
+            serde_json::from_value(oldest_switch_record(id, "complete", created)).unwrap();
+        save(&paths, &mut r).unwrap();
+    }
+    pin_listing_noise(&dir);
+    pins.fact(
+        "list (with an unreadable record)",
+        list(&paths)
+            .unwrap()
+            .iter()
+            .map(|r| r.id[34..].to_owned())
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    pins.fact(
+        "two workers (claude-switch-worker blocks on lock_exclusive)",
+        pin_two_workers(&worker_lock_path(&paths, PIN_ID).unwrap()),
+    );
+    pins.finish("claude-switches.txt");
+}

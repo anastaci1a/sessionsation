@@ -1,0 +1,18 @@
+directory: operations/account-reset-credits
+style: pretty
+save stamps updated_at: true
+file: operations/account-reset-credits/0f0f0f0f-0000-4000-8000-0000000000a1.json
+worker lock: 0f0f0f0f-0000-4000-8000-0000000000a1.worker.lock
+directory lock: None
+names after save: 0f0f0f0f-0000-4000-8000-0000000000a1.json
+invalid id: INVALID_REQUEST_ID: --request-id must be a lowercase hyphenated UUID
+invalid id (uppercase UUID): INVALID_REQUEST_ID: --request-id must be a lowercase hyphenated UUID
+missing: OPERATION_NOT_FOUND: No such file or directory (os error 2)
+corrupt: UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20
+wrong shape: UNREADABLE_OPERATION_RECORD: missing field `schema_version` at line 1 column 2
+oldest layout: reads; provider_result None
+plain list: true
+list (readable only): a2,a1
+list (with an unreadable record): a2,a1
+list of a root without the directory: Some(0)
+two workers: second try_lock WouldBlock; stopped while held false; stopped after release true

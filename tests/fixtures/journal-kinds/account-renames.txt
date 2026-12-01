@@ -1,0 +1,18 @@
+directory: operations/account-renames
+style: pretty
+save stamps updated_at: true
+file: operations/account-renames/0f0f0f0f-0000-4000-8000-0000000000a1.json
+worker lock: 0f0f0f0f-0000-4000-8000-0000000000a1.worker.lock
+directory lock: None
+names after save: 0f0f0f0f-0000-4000-8000-0000000000a1.json
+invalid id: INVALID_OPERATION_ID: invalid character: found `.` at 0
+invalid id (uppercase UUID): ok
+missing: OPERATION_NOT_FOUND: No such file or directory (os error 2)
+corrupt: UNREADABLE_OPERATION_RECORD: EOF while parsing a value at line 1 column 20
+wrong shape: UNREADABLE_OPERATION_RECORD: missing field `schema_version` at line 1 column 2
+oldest layout: reads; display_name_before None
+plain list: true
+list (readable only): a2,a1
+list (with an unreadable record): a2,a1
+list of a root without the directory: Some(0)
+two workers: second try_lock WouldBlock; stopped while held false; stopped after release true
