@@ -299,3 +299,39 @@ fn base_space_move_journals_resave_byte_for_byte() {
         fs::remove_file(file(&paths, &id).unwrap()).unwrap();
     }
 }
+/// 1.73.12: a move-space refusal names the job holding the conversation, else the busy reason.
+#[test]
+fn space_move_refusals_name_the_holder() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let thread = uuid::Uuid::new_v4().to_string();
+    let jobs = paths.root.join(crate::layout::HANDOFF_JOBS);
+    crate::paths::private_dir(&jobs).unwrap();
+    let mut job: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/handoff-jobs/terminate-waiting.json"
+    ))
+    .unwrap();
+    let (id, now) = ("6f04abed-baab-48b1-9c53-80fff2dbb685", crate::daemon::now());
+    (job["id"], job["phase"]) = (json!(id), json!("awaiting_background_approval"));
+    (job["created_at"], job["expires_at"]) = (json!(now), json!(now + 1800));
+    (job["confirmation_seq"], job["source"]["thread_id"]) = (json!(1), json!(thread));
+    std::fs::write(jobs.join(format!("{id}.json")), job.to_string()).unwrap();
+    let text = || {
+        format!(
+            "{:#}",
+            exclusive(&paths, &thread, "r").map(drop).unwrap_err()
+        )
+    };
+    let named = format!(
+        "SESSION_OPERATION_IN_PROGRESS: operation {id} (stop, phase awaiting_background_approval); it waits for an answer: api respond {id} yes|no --sequence 1"
+    );
+    assert!(text().starts_with(&named), "{}", text());
+    std::fs::remove_file(jobs.join(format!("{id}.json"))).unwrap();
+    let queue = crate::paths::lock_file(&jobs.join("queue.lock")).unwrap();
+    fs2::FileExt::lock_exclusive(&queue).unwrap();
+    assert_eq!(
+        text(),
+        "SESSION_OPERATION_IN_PROGRESS: the conversation is busy (operation_busy); retry shortly"
+    );
+}

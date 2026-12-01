@@ -349,9 +349,14 @@ pub(crate) fn admit(paths: &Paths, thread: &str, own: Option<&str>) -> Result<fs
     private_dir(&root)?;
     let lock = lock_file(&root.join(format!("{thread}.lock")))?;
     if let Err(e) = crate::paths::try_lock_brief(&lock) {
-        // 1.73.12: name a journaled blocker; a concurrent admission has none yet.
-        ensure_no_handoff(paths, thread, own)?;
-        ensure_available(paths, thread, own)?;
+        // 1.73.12: name a journaled blocker (only that refusal); a concurrent admission has none yet.
+        let named = ensure_no_handoff(paths, thread, own)
+            .and_then(|()| ensure_available(paths, thread, own));
+        if let Err(r) = named.map_err(|r| format!("{r:#}"))
+            && r.starts_with("SESSION_OPERATION_IN_PROGRESS: operation ")
+        {
+            anyhow::bail!("{r}");
+        }
         anyhow::bail!(
             "SESSION_OPERATION_IN_PROGRESS: another admission of this conversation holds its lock ({e}); its operation is not journaled yet, so it cannot be named; retry shortly"
         );

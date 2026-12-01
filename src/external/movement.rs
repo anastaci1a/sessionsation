@@ -26,10 +26,7 @@ fn cancelled(paths: &Paths, job: &Job) -> bool {
 }
 
 pub(super) async fn tick(paths: &Paths, job: &Job) -> Result<()> {
-    ensure!(
-        !cancelled(paths, job),
-        "move cancelled; source history retained"
-    );
+    ensure!(!cancelled(paths, job), "{CANCELLED}");
     if job.phase.starts_with("waiting_") && job.expires_at().is_some_and(|at| daemon::now() > at) {
         // Nothing was stopped, so the stop gate recorded for this request goes too.
         clear_stop_gate(paths, job);
@@ -112,27 +109,33 @@ pub(super) async fn confirm(
     detail: impl Into<String>,
 ) -> Result<()> {
     let response = jobs_dir(paths)?.join(format!("{}.response", job.id));
-    // 1.73.12: a worker an answer restarted asks its predecessor's question again under the
-    // same sequence, so the recorded answer applies; any other question is a new one.
-    if job.resumed.take().is_none_or(|asked| asked != kind) {
+    let detail = detail.into();
+    // 1.73.12: a worker an answer restarted asks its predecessor's exact question again under
+    // the same sequence, so the recorded answer applies; any other question is a new one.
+    if job.resumed.take() != Some((kind.to_owned(), detail.clone())) {
         if response.exists() {
             fs::remove_file(&response)?;
         }
         job.confirmation_seq += 1;
     }
     job.phase = kind.into();
-    job.detail = detail.into();
+    job.detail = detail;
     save_job(paths, job)?;
     loop {
         tick(paths, job).await?;
-        if let Ok(raw) = fs::read(&response) {
-            if let Some(answer) = answered(job, kind, &serde_json::from_slice(&raw)?) {
-                answer?;
-                fs::remove_file(&response)?;
-                return Ok(());
-            }
+        if let Some(answer) = recorded(&response, job, kind)? {
+            answer?;
+            fs::remove_file(&response)?;
+            return Ok(());
         }
     }
+}
+/// The answer recorded at `response` to the job's current `kind` question, if any.
+fn recorded(response: &Path, job: &Job, kind: &str) -> Result<Option<Result<()>>> {
+    let Ok(raw) = fs::read(response) else {
+        return Ok(None);
+    };
+    Ok(answered(job, kind, &serde_json::from_slice(&raw)?))
 }
 /// A recorded answer to the current confirmation: approved only while it has not expired
 /// (1.73.10: a yes read after `expires_at` is a decline).
@@ -1100,14 +1103,21 @@ pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
     if let Some(mode) = job.permissions {
         crate::config::override_launch_permissions(mode);
     }
-    // 1.73.12: or a stop whose worker is gone, started again by `api respond yes`.
+    // 1.73.12: or a stop whose worker is gone, started again by its answer or a cancel; a no
+    // or a cancel ends it before anything runs.
     let answer = jobs_dir(paths)?.join(format!("{id}.response"));
-    job.resumed = (job.awaits_answer() && answer.exists()).then(|| job.phase.clone());
+    let restarted = job.awaits_answer() && (answer.exists() || cancelled(paths, &job));
+    job.resumed = restarted.then(|| (job.phase.clone(), job.detail.clone()));
     ensure!(
-        job.phase == "queued" || job.resumed.is_some(),
+        job.phase == "queued" || restarted,
         "this job has already started; inspect it or use recover instead of replaying its effects"
     );
-    let result = perform(paths, &mut job).await;
+    let no = restarted && recorded(&answer, &job, &job.phase)?.is_some_and(|a| a.is_err());
+    let result = match () {
+        _ if restarted && cancelled(paths, &job) => Err(anyhow::anyhow!("{CANCELLED}")),
+        _ if no => Err(anyhow::anyhow!("{DECLINED}")),
+        _ => perform(paths, &mut job).await,
+    };
     if let Err(error) = &result {
         let was_cancelled =
             cancelled(paths, &job) || error.to_string().contains("confirmation declined");

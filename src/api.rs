@@ -2731,7 +2731,7 @@ fn pending_operations(jobs: &[external::Job], thread: &str) -> Value {
             .map(|j| {
                 let p = j.blocker();
                 json!({"id":j.id,"kind":p.kind,"phase":j.phase,"created_at":j.created_at,"expires_at":j.expires_at(),
-                "question":p.answer.map(|_| &j.detail),"confirmation_seq":p.answer.map(|(seq, _)| seq),"resolve":p.respond()})
+                "unresolved":false,"question":p.answer.map(|_| &j.detail),"confirmation_seq":p.answer.map(|(seq, _)| seq),"resolve":p.respond()})
             })
             .collect::<Vec<_>>()
     )
@@ -2908,8 +2908,8 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
                 .is_some_and(|o| o.iter().any(|j| j["id"] == p.id.as_str()))
         {
             operations.as_array_mut().unwrap().push(json!({"id":p.id,"kind":p.kind,"phase":p.phase,
-                "created_at":null,"expires_at":null,"unresolved":p.unresolved(),
-                "resolve":if p.unresolved() {json!("api recover OPERATION, or api abandon-operation OPERATION --confirm OPERATION (operator)")} else {Value::Null}}));
+                "created_at":null,"expires_at":null,"unresolved":p.unresolved(),"question":null,"confirmation_seq":null,
+                "resolve":p.unresolved().then(|| format!("api recover {0}, or api abandon-operation --operation {0} --confirm {0} (operator)", p.id))}));
         }
         session["pending_operations"] = operations;
         if let Some(operation) = pending {

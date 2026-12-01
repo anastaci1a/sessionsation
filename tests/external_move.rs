@@ -1413,7 +1413,14 @@ async fn saved_switch_conflicts_answer_like_running_ones() {
     let mut saved = Vec::new();
     for (kind, edit) in kinds {
         hold(edit);
-        saved.push((kind, switch(&f)["error"]["code"].clone()));
+        let refused = switch(&f);
+        // 1.73.12: the refusal names the holding job (no worker reads its question: no respond).
+        let named = format!(
+            "operation {other} (switch, phase awaiting_risk_confirmation); retry when it finishes"
+        );
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&named), "{kind}: {refused}");
+        saved.push((kind, refused["error"]["code"].clone()));
     }
     // The held job settles after the held check (here: after discovery): join only, never queue.
     hold(|_| {});

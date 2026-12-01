@@ -535,11 +535,11 @@ read-only, bounded tail reads (128 KiB, one retry at 1 MiB), never message text:
   unanswered input older than 10 minutes, or a step that is not `DONE`: `unknown`).
 
 `sessions[].pending_operations` lists unfinished operations of that conversation as
-`[{id, kind, phase, created_at, expires_at, unresolved, resolve}]` (`kind` `stop`,
+`[{id, kind, phase, created_at, expires_at, unresolved, question, confirmation_seq, resolve}]` (`kind` `stop`,
 `pause`, `switch`, `restart`, `resume`, `auto_recover`, `space_move`, `conversation`,
-`move` or `message_recovery`; `expires_at` only for a stop). Since 1.73.12 a queued job
-waiting for an answer (`awaiting_*`) adds `question`, `confirmation_seq` and `resolve`
-(`api respond ID yes|no --sequence N`); they are null otherwise. A session blocked by an
+`move` or `message_recovery`; `expires_at` only for a stop). Since 1.73.12 a job
+waiting for an answer that can still be given (`awaiting_*`: a stop before `expires_at`, else with a live worker) has `question`, `confirmation_seq` and `resolve`
+(`api respond ID yes|no --sequence N`), an unresolved one `resolve` (`api recover ID, or api abandon-operation ...`); otherwise null. A session blocked by an
 `uncertain` or stuck operation reports `RECOVERY_UNRESOLVED` (with
 `resume_block_reason:"recovery_unresolved"`), otherwise
 `SESSION_OPERATION_IN_PROGRESS`; refusals name the operation id, kind and phase
@@ -1066,7 +1066,8 @@ then deletes Codex native items no receipt names (an item with a receipt is canc
 or the error of a stop that failed afterwards, adds `discarded_messages`, `not_discarded` and `discarded_native_items`.
 A message still queued behind an interrupted Codex turn reports `reason:"queued_after_interrupted_turn"`. While a stop
 job's worker runs, `api cancel` is retryable `OPERATION_BUSY`; a stop whose worker died before archiving anything is
-settled after 10 s, one that died later is `MIGRATION_STATE_UNKNOWN` until `recover`.
+settled after 10 s, one that died later is `MIGRATION_STATE_UNKNOWN` until `recover`. Since 1.73.12 a stop
+awaiting an answer before its `expires_at` is `OPERATION_BUSY` with no worker too (was `MIGRATION_STATE_UNKNOWN`).
 Since 1.71.2 the cancels of a `--discard-queued` stop pass a pending stop job of the same session that
 has not begun stopping (`queued`, `waiting_for_idle` or `waiting_for_pause`: no `stopping_source`, nothing
 archived; it may already have paused the goal or ended background terminals); the stop then joins that job.
@@ -1086,8 +1087,10 @@ Every result has the same keys (`capabilities.stop_result`): `id`, `kind`,
   running) within one worker tick, or without a worker on the next read or supervisor sweep
   (one that needs recovery is left to recover); a later `api respond` is refused and
   nothing is auto-approved. Since 1.73.12 such a stop stays pending (not `failed`) without a
-  worker until then: `api respond ... yes` starts a worker that takes the answer, `no` settles
-  it declined at once. A cancelled or failed
+  worker until then: `api respond ... yes` starts a worker that takes the answer only if it asks the
+  same question again; `no` and `api cancel-operation` settle it at once (`cancelled`), or through a
+  worker that recovers it when it has side effects or a dead pane. `api recover` refuses it.
+  A cancelled or failed
   stop job releases its own gate while the exact source process still runs (reads heal
   an already-stale gate), so a session that kept running is not left
   `explicit_resume_required`; a completed stop keeps its gate, another job's gate is

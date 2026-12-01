@@ -344,9 +344,12 @@ fn exclusive(paths: &Paths, thread: &str, own: &str) -> Result<((File, File), Fi
     let admission = crate::lifecycle::admit(paths, thread, Some(own))?;
     crate::lifecycle::ensure_no_handoff(paths, thread, None)?;
     let runtime = messaging_lock(paths, thread).map_err(|e| {
-        anyhow::anyhow!(
-            "SESSION_OPERATION_IN_PROGRESS: the conversation is busy ({e}); retry shortly"
-        )
+        let then = if e == "operation_busy" {
+            "retry shortly"
+        } else {
+            "see api operations"
+        };
+        anyhow::anyhow!("SESSION_OPERATION_IN_PROGRESS: the conversation is busy ({e}); {then}")
     })?;
     Ok((runtime, admission))
 }

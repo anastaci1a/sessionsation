@@ -57,7 +57,7 @@ async fn codex_stop_awaiting_background_approval_is_named_listed_and_joined() {
     );
     // State, live and cached, lists the job with its question and how to answer it.
     let listed = json!([{"id":id,"kind":"stop","phase":"awaiting_background_approval",
-        "created_at":asked["created_at"],"expires_at":at,"question":question,
+        "created_at":asked["created_at"],"expires_at":at,"unresolved":false,"question":question,
         "confirmation_seq":1,"resolve":respond}]);
     assert_eq!(session(&f)["pending_operations"], listed);
     let cached = f.invoke(&["api", "state", "--cached"])["result"]["sessions"]
@@ -200,6 +200,9 @@ async fn a_stop_question_without_a_worker_stays_listed_joined_and_answerable() {
     // The live sequence: the answer starts a worker that takes it and ends the session.
     let (ok, v) = run(&f, &["respond", &id, "yes", "--sequence", "1"]);
     assert!(ok, "{v}");
+    // Another worker for the job (as a second answer may start) exits on the lock, harmlessly.
+    let second = command(&f.paths.root, &f.socket, &["handoff-worker", "--job", &id]);
+    assert!(!second.status.success());
     f.wait(&id, "complete").await;
     assert!(!f.a.lock().unwrap().background);
     assert_eq!(session(&f)["pending_operations"], json!([]));
@@ -236,4 +239,45 @@ async fn an_expired_stop_question_without_a_worker_settles_declined() {
         "confirmation declined; source history retained"
     );
     assert_eq!(session(&f)["pending_operations"], json!([]));
+}
+
+/// `api cancel-operation` settles a stop question no worker reads at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_question_without_a_worker_is_cancelled_at_once() {
+    let f = Fixture::new().await;
+    let (id, _) = orphaned_question(&f).await;
+    let (ok, v) = run(&f, &["cancel-operation", &id]);
+    assert!(ok, "{v}");
+    let job = f.wait(&id, "cancelled").await;
+    assert_eq!(job["detail"], "move cancelled; source history retained");
+    assert!(f.a.lock().unwrap().background, "the source keeps running");
+}
+
+/// A no to a stop question whose source pane died: the worker it starts records the decline
+/// (it is not left awaiting until expiry).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_with_a_dead_source_pane_is_recorded_by_a_worker() {
+    let f = Fixture::new().await;
+    let (id, path) = orphaned_question(&f).await;
+    let job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let pane = job["source"]["pane"].as_str().unwrap();
+    tmux(
+        &f.socket,
+        &["set-option", "-p", "-t", pane, "remain-on-exit", "on"],
+    );
+    unsafe { libc::kill(job["source"]["pid"].as_i64().unwrap() as i32, libc::SIGKILL) };
+    let until = Instant::now() + Duration::from_secs(10);
+    while tmux(
+        &f.socket,
+        &["display-message", "-p", "-t", pane, "#{pane_dead}"],
+    ) != "1"
+    {
+        assert!(Instant::now() < until, "the source pane did not die");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (ok, v) = run(&f, &["respond", &id, "no", "--sequence", "1"]);
+    assert!(ok, "{v}");
+    let job = f.wait(&id, "cancelled").await;
+    let detail = job["detail"].as_str().unwrap();
+    assert!(detail.starts_with("confirmation declined"), "{job}");
 }

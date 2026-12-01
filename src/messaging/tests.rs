@@ -1777,4 +1777,19 @@ fn a_stop_job_is_busy_while_its_worker_runs_and_settled_once_it_died() {
         mutation_lock(&paths, &input.session_id).unwrap_err().0,
         "migration_state_unknown"
     );
+    // 1.73.12: a stop asking a question before its expiry is busy without a worker too
+    // (OPERATION_BUSY for delivery and `api cancel`, was MIGRATION_STATE_UNKNOWN).
+    let now = crate::daemon::now();
+    fs::write(
+        root.join("stop.json"),
+        serde_json::to_vec(&json!({"id":"stop","kind":"terminate","source":source,
+            "target":"self","phase":"awaiting_background_approval","detail":"?","created_at":now - 60,
+            "expires_at":now + 1800,"confirmation_seq":1}))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        mutation_lock(&paths, &input.session_id).unwrap_err().0,
+        "operation_busy"
+    );
 }

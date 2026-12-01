@@ -231,3 +231,39 @@ async fn an_expired_confirmation_settles_as_declined_and_never_signals_the_sourc
     source.kill().unwrap();
     source.wait().unwrap();
 }
+
+/// 1.73.12: a worker an answer restarted takes it only for the same question (phase and
+/// text); a changed question drops the old answer and is asked afresh as the next sequence.
+#[tokio::test]
+async fn a_restarted_worker_reuses_an_answer_only_for_the_same_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: dir.path().join("state"),
+        runtime: dir.path().join("runtime"),
+    };
+    let (now, thread) = (daemon::now(), uuid::Uuid::new_v4().to_string());
+    let kind = "awaiting_background_approval";
+    let mut j = job("terminate", kind, now, &thread);
+    (j.expires_at, j.confirmation_seq) = (now + 1800, 1);
+    save_job(&paths, &j).unwrap();
+    let response = jobs_dir(&paths).unwrap().join("stop-1.response");
+    let yes = json!({"phase":kind,"sequence":1,"approve":true}).to_string();
+    fs::write(&response, &yes).unwrap();
+    j.resumed = Some((kind.into(), "2 terminals?".into()));
+    confirm(&paths, &mut j, kind, "2 terminals?").await.unwrap();
+    assert_eq!(j.confirmation_seq, 1);
+    fs::write(&response, &yes).unwrap();
+    j.resumed = Some((kind.into(), "2 terminals?".into()));
+    let changed = confirm(&paths, &mut j, kind, "5 terminals?");
+    let waited = tokio::time::timeout(Duration::from_millis(300), changed).await;
+    assert!(
+        waited.is_err(),
+        "the changed question waits for its own answer"
+    );
+    let journal = load_job(&paths, "stop-1").unwrap();
+    assert_eq!(
+        (journal.confirmation_seq, journal.detail.as_str()),
+        (2, "5 terminals?")
+    );
+    assert!(!response.exists());
+}

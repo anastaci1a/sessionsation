@@ -547,9 +547,9 @@ pub struct Job {
     pub pane_closed: Option<bool>,
     #[serde(default)]
     pub pane_close_reason: Option<String>,
-    /// 1.73.12: the question an answer restarted this worker for (not journaled).
+    /// 1.73.12: the question (phase, text) an answer restarted this worker for; not journaled.
     #[serde(skip)]
-    pub resumed: Option<String>,
+    pub resumed: Option<(String, String)>,
 }
 fn default_job_kind() -> String {
     "account".into()
@@ -1773,11 +1773,28 @@ pub(crate) const DECLINED: &str = "confirmation declined; source history retaine
 /// left running. A live worker declines it itself on its next tick (`movement::tick`); a job its
 /// worker would recover (side effects or a dead source pane) is left to the failed/recover path.
 fn settle_expired(paths: &Paths, job: &mut Job) {
-    settle_declined(paths, job, Job::confirmation_expired);
+    settle_declined(paths, job, DECLINED, Job::confirmation_expired);
 }
-/// [`settle_expired`] once `due` holds for the journaled job under its free worker lock; 1.73.12:
-/// also an `api respond no` that no worker is left to read.
-fn settle_declined(paths: &Paths, job: &mut Job, due: impl Fn(&Job) -> bool) {
+/// What a cancel leaves as the job's detail.
+pub(crate) const CANCELLED: &str = "move cancelled; source history retained";
+/// 1.73.12: a stop asking with no worker left is settled here by a no or a cancel (`settle`);
+/// a yes, or one its worker would recover, starts a worker that takes it (`movement::worker`).
+fn unattended(paths: &Paths, job: &Job, settle: Option<&str>) -> Result<()> {
+    if !job.awaits_answer() || handoff_worker_alive(&job.id) {
+        return Ok(());
+    }
+    if let Some(detail) = settle {
+        let asked = |j: &Job| j.phase == job.phase && j.confirmation_seq == job.confirmation_seq;
+        settle_declined(paths, &mut job.clone(), detail, asked);
+    }
+    if load_job(paths, &job.id)?.awaits_answer() {
+        spawn_worker(paths, &job.id)?;
+    }
+    Ok(())
+}
+/// [`settle_expired`] (as `detail`) once `due` holds for the journaled job under its free worker
+/// lock; 1.73.12: also a no or a cancel that no worker is left to read ([`unattended`]).
+fn settle_declined(paths: &Paths, job: &mut Job, detail: &str, due: impl Fn(&Job) -> bool) {
     if handoff_worker_alive(&job.id) || job.worker_recovers(paths) {
         return;
     }
@@ -1787,7 +1804,7 @@ fn settle_declined(paths: &Paths, job: &mut Job, due: impl Fn(&Job) -> bool) {
     if lock.try_lock_exclusive().is_err() || !load_job(paths, &job.id).is_ok_and(|j| due(&j)) {
         return;
     }
-    (job.phase, job.detail) = ("cancelled".into(), DECLINED.into());
+    (job.phase, job.detail) = ("cancelled".into(), detail.into());
     if save_job(paths, job).is_ok() && source_still_running(job) {
         let thread = &job.source.thread_id;
         let _ = catalog::clear_stop_intent_if_matches(paths, thread, Some(&job.id));
@@ -2346,18 +2363,7 @@ pub fn respond_move_sequence(
             &json!({"phase":job.phase,"sequence":job.confirmation_seq,"approve":approve}),
         )?,
     )?;
-    // 1.73.12: a stop asking with no worker left is driven by its answer: a yes starts a worker
-    // that takes it (`movement::worker`), a no settles it declined here.
-    if job.awaits_answer() && !handoff_worker_alive(id) {
-        let (phase, seq) = (job.phase.clone(), job.confirmation_seq);
-        if approve {
-            spawn_worker(paths, id)?;
-        } else {
-            let asked = |j: &Job| j.phase == phase && j.confirmation_seq == seq;
-            settle_declined(paths, &mut job.clone(), asked);
-        }
-    }
-    Ok(())
+    unattended(paths, &job, (!approve).then_some(DECLINED))
 }
 impl Job {
     /// When a stop waiting for idle gives up; `None` for other kinds and undated journals.
@@ -2390,7 +2396,11 @@ impl Job {
             "directory" => "directory",
             _ => "move",
         };
-        let asks = self.phase.starts_with("awaiting_");
+        // Only a question someone can still answer: a stop before expiry, else a live worker.
+        let asks = match self.expires_at() {
+            Some(_) => self.awaits_answer(),
+            None => self.phase.starts_with("awaiting_") && handoff_worker_alive(&self.id),
+        };
         let answer = asks.then(|| (self.confirmation_seq, self.expires_at()));
         let (id, phase) = (self.id.clone(), self.phase.clone());
         crate::lifecycle::Pending {
@@ -2460,7 +2470,8 @@ pub fn cancel_move(paths: &Paths, id: &str) -> Result<()> {
         can_cancel_move(&job),
         "the move has already crossed the restart boundary; wait for completion or use recover if it fails"
     );
-    atomic_write(&jobs_dir(paths)?.join(format!("{id}.cancel")), b"cancel")
+    atomic_write(&jobs_dir(paths)?.join(format!("{id}.cancel")), b"cancel")?;
+    unattended(paths, &job, Some(CANCELLED)) // 1.73.12: a stop asking with no worker left
 }
 pub(crate) fn can_cancel_move(job: &Job) -> bool {
     !matches!(
