@@ -2355,11 +2355,30 @@
       "reply text",
       "tool input or output"
     ],
+    "process_boundaries": {
+      "identity": [
+        "pid",
+        "process_start",
+        "account_id"
+      ],
+      "providers": [
+        "codex",
+        "antigravity"
+      ],
+      "reasons": [
+        "exited",
+        "replaced"
+      ],
+      "session_ended_at": "exited: the observation, after detail.last_seen_at; replaced: at most the new start",
+      "session_started_at": "/proc start when after the previous observation began, else when this one began"
+    },
     "providers": {
       "antigravity": {
         "kinds": [
           "turn_started",
-          "turn_completed"
+          "turn_completed",
+          "session_started",
+          "session_ended"
         ],
         "short_turns": "may be missed between two observations",
         "supported": true,
@@ -2385,7 +2404,9 @@
         "kinds": [
           "turn_started",
           "turn_completed",
-          "compacted"
+          "compacted",
+          "session_started",
+          "session_ended"
         ],
         "short_turns": "reported once (rollout turn-end timestamp)",
         "supported": true,

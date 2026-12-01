@@ -23,8 +23,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 73;
-pub const CONTRACT_PATCH: u32 = 10;
-pub const CONTRACT_VERSION: &str = "1.73.10";
+pub const CONTRACT_PATCH: u32 = 11;
+pub const CONTRACT_VERSION: &str = "1.73.11";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2736,6 +2736,7 @@ fn pending_operations(jobs: &[external::Job], thread: &str) -> Value {
     )
 }
 pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Value> {
+    let observed_at = daemon::now(); // 1.73.11: process boundaries compare with this
     let started = std::time::Instant::now();
     // Inventory and the supervisor's account status are independent reads.
     let inventory_task = async {
@@ -2790,6 +2791,8 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
     let mut deleted_accounts = std::collections::HashMap::new();
     // Contract 1.64.0 (SM5): running sessions' turn facts, for the supervisor-observed events.
     let mut turns: Vec<provider::events::Turns> = vec![];
+    // Contract 1.73.11: running processes, for the supervisor-observed session boundaries.
+    let mut processes: Vec<(bool, provider::events::Process)> = vec![];
     let mut sessions=catalog_sessions.into_iter().filter(|s|archives.get(&s.id).is_none_or(|a|a["state"]!="deleted")).map(|s| {
         if let Some(provider) = native::of(&s.provider) {
             let id = s.id.clone();
@@ -2813,6 +2816,9 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
             }
             value["placement"] = placements["memberships"][id.as_str()].clone();
             if let Some((o, home)) = observed.get(&id) {
+                if let (Some(pid), Some(start), "running", Some("supervisor")) = (o.pid, o.process_start, o.availability, provider::events::source(provider)) {
+                    processes.extend(provider::events::Process::of(&value, provider, pid, start).map(|p| (value["attachment"].is_object(), p)));
+                }
                 if let Some(facts) = crate::native_activity::apply(provider, home, &mut value, Some(o), now) {
                     turns.push(provider::events::Turns { session_id: id.clone(), provider, conversation_id: value["conversation_id"].as_str().unwrap_or_default().to_owned(), runtime: value["pid"].as_i64(), facts });
                 }
@@ -2841,6 +2847,7 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         value["activity"]=source.map(|s|json!(s.activity)).unwrap_or(Value::Null);
         value["live_activity"]=source.filter(|s|!s.inactive).map_or(Value::Null,|s|crate::live_activity::public(Some(&s.turn_facts.clone().unwrap_or_default()),now));
         codex_caller_binding(&mut value, source.filter(|_| running && !archived));
+        if let Some(s) = source.filter(|s| !s.inactive) { processes.extend(provider::events::Process::of(&value, provider::ProviderId::Codex, s.pid, s.start_time).map(|p| (attached, p))); }
         if let Some(s) = source.filter(|s| !s.inactive) && let Some(facts) = s.turn_facts.clone() {
             turns.push(provider::events::Turns { session_id: value["id"].as_str().unwrap_or_default().to_owned(), provider: provider::ProviderId::Codex, conversation_id: value["conversation_id"].as_str().unwrap_or_default().to_owned(), runtime: Some(i64::from(s.pid)), facts });
         }
@@ -2865,7 +2872,13 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         value["input_delivery"] = json!({"health":crate::messaging::input_health::public(paths,value["conversation_id"].as_str().unwrap_or_default())});
         value
     }).filter(|s|match filter { ArchiveFilter::All=>true, ArchiveFilter::Archived=>s["archived"]==true, ArchiveFilter::Active=>s["archived"]!=true }).collect::<Vec<_>>();
-    let _ = provider::events::observe_turns(paths, &turns);
+    // Two rows can match one live instance (duplicate catalog rows of one conversation): the
+    // attached, else the first, row owns its boundaries.
+    processes.sort_by_key(|(attached, _)| !attached);
+    let mut claimed = std::collections::HashSet::new();
+    processes.retain(|(_, p)| claimed.insert((p.conversation_id.clone(), p.pid, p.process_start)));
+    let processes: Vec<_> = processes.into_iter().map(|(_, p)| p).collect();
+    let _ = provider::events::observe_turns(paths, &turns, &processes, observed_at);
     let _ = provider::events::ingest(paths);
     let jobs = external::jobs(paths).unwrap_or_default();
     // One pass over the operation journals answers every session (contract 1.57.0).

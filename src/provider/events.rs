@@ -14,6 +14,8 @@
 //!   previous one ([`observe_turns`]) and emits turn starts and ends. A Codex turn end is
 //!   identified by its rollout timestamp, so a turn shorter than the refresh is still
 //!   reported once; agy turns are seen as transitions only. Source `supervisor`.
+//!   Contract 1.73.11: the same observations publish each observed process's
+//!   `session_started` / `session_ended` ([`observe_turns`]).
 //! - Compactions Sessionsation ran itself ([`record`]). Source `operation`.
 //! - Gemini: none (its CLI no longer signs in individual accounts).
 //!
@@ -138,6 +140,42 @@ struct State {
     /// Hook file → Unix seconds of the newest ingested line.
     #[serde(default)]
     last_hook_at: BTreeMap<String, i64>,
+    /// Supervisor-observed processes (Codex, Antigravity): session id → its newest one.
+    #[serde(default)]
+    processes: BTreeMap<String, Seen>,
+    /// Unix seconds of the previous process observation (None before the first: a baseline).
+    #[serde(default)]
+    processes_at: Option<i64>,
+}
+
+/// One running process of a supervisor-observed session (Codex, Antigravity).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Process {
+    pub session_id: String,
+    pub provider: ProviderId,
+    pub conversation_id: String,
+    pub account_id: String,
+    pub pid: u32,
+    /// /proc start in clock ticks since boot; with `pid` the process identity.
+    pub process_start: u64,
+}
+impl Process {
+    /// The process of a public session row (`id`, `conversation_id`, `account_id`).
+    pub fn of(row: &Value, provider: ProviderId, pid: u32, process_start: u64) -> Option<Self> {
+        let row = json!({"session_id":row["id"],"conversation_id":row["conversation_id"],
+            "account_id":row["account_id"],"provider":provider,"pid":pid,"process_start":process_start});
+        serde_json::from_value(row).ok()
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    process: Process,
+    started_at: Option<i64>,
+    last_seen_at: i64,
+    open: bool,
+    /// Identities (`pid:start:account`) already ended here; never announced again.
+    #[serde(default)]
+    ended: Vec<String>,
 }
 
 fn journal(paths: &Paths) -> PathBuf {
@@ -581,16 +619,100 @@ fn compare(state: &mut State, rounds: &[Turns], now: i64) -> Vec<Event> {
     out
 }
 
-/// Journal the turn starts and ends a full state observation shows (Codex, Antigravity).
-pub fn observe_turns(paths: &Paths, rounds: &[Turns]) -> Result<usize> {
+/// Contract 1.73.11: the session boundaries one observation of the running processes implies;
+/// `observed_at` is when its collection began. A process identity (pid, /proc start, account)
+/// seen for the first time is `session_started` (`at` its /proc start when after the previous
+/// observation began, else `observed_at`); the data root's first observation only records (a
+/// baseline). An open process is `session_ended` once /proc proves it gone (the catalog's detach
+/// rule; `at` now, after `last_seen_at`) or its session runs another process or account (`at`
+/// no later than the new start); an ended identity is never announced again.
+fn boundaries(state: &mut State, running: &[Process], observed_at: i64, now: i64) -> Vec<Event> {
+    let key = |p: &Process| format!("{}:{}:{}", p.pid, p.process_start, p.account_id);
+    let emit = |s: &Seen, kind: &str, at: i64, ended: Option<&str>| {
+        let p = &s.process;
+        let mut detail = json!({"account_id":p.account_id,"pid":p.pid,
+            "process_start":p.process_start,"started_at":s.started_at});
+        if let Some(reason) = ended {
+            detail["last_seen_at"] = json!(s.last_seen_at);
+            detail["reason"] = json!(reason);
+        }
+        let (id, conversation) = (Some(p.session_id.clone()), Some(p.conversation_id.as_str()));
+        event(p.provider, id, conversation, kind, at, "supervisor", detail)
+    };
+    let end = |s: &mut Seen, reason: &str, at: i64, out: &mut Vec<Event>| {
+        out.push(emit(s, "session_ended", at, Some(reason)));
+        s.open = false;
+        s.ended.insert(0, key(&s.process));
+        s.ended.truncate(8);
+    };
+    let mut out = vec![];
+    let previous = state.processes_at;
+    state.processes_at = Some(previous.map_or(observed_at, |p| p.max(observed_at)));
+    for p in running {
+        let started_at = super::claude::process_started_at(p.process_start);
+        let after = |t: &i64| previous.is_some_and(|prev| *t > prev);
+        let at = started_at.filter(after).unwrap_or(observed_at);
+        let mut ended = vec![];
+        if let Some(s) = state.processes.get_mut(&p.session_id) {
+            if key(&s.process) == key(p) {
+                s.last_seen_at = if s.open { observed_at } else { s.last_seen_at };
+                continue;
+            } else if s.ended.contains(&key(p)) {
+                continue;
+            } else if s.open {
+                end(s, "replaced", at.min(now), &mut out);
+            }
+            ended = std::mem::take(&mut s.ended);
+        }
+        let seen = Seen {
+            process: p.clone(),
+            started_at,
+            last_seen_at: observed_at,
+            open: true,
+            ended,
+        };
+        if previous.is_some() {
+            out.push(emit(&seen, "session_started", at, None));
+        }
+        state.processes.insert(p.session_id.clone(), seen);
+    }
+    for (id, s) in &mut state.processes {
+        let (pid, start) = (s.process.pid, s.process.process_start);
+        if s.open
+            && !running.iter().any(|p| p.session_id == *id)
+            && crate::external::attachment_definitely_gone(pid, start)
+        {
+            end(s, "exited", now, &mut out);
+        }
+    }
+    state
+        .processes
+        .retain(|_, s| s.open || now - s.last_seen_at < PRUNE_SECONDS);
+    out
+}
+
+/// Journal the turn starts and ends and (1.73.11) the process boundaries a full state
+/// observation whose collection began at `observed_at` shows (Codex, Antigravity).
+pub fn observe_turns(
+    paths: &Paths,
+    rounds: &[Turns],
+    running: &[Process],
+    observed_at: i64,
+) -> Result<usize> {
+    let known = load(paths);
+    let open = known.processes_at.is_none() || known.processes.values().any(|s| s.open);
     if !rounds
         .iter()
         .any(|t| source(t.provider) == Some("supervisor"))
+        && running.is_empty()
+        && !open
     {
         return Ok(0);
     }
     with_state(paths, |state, fresh| {
-        let events = compare(state, rounds, crate::daemon::now());
+        let now = crate::daemon::now();
+        let mut events = compare(state, rounds, now);
+        events.extend(boundaries(state, running, observed_at, now));
         let n = events.len();
         fresh.extend(events);
         n
@@ -689,13 +811,15 @@ pub fn capability() -> Value {
         "providers":{
             "claude":{"supported":true,"kinds":["turn_started","turn_completed","subagent_started","subagent_stopped","background_task_started","compacted","idle","session_started","session_ended"],
                 "via":"Claude Code hooks installed by Sessionsation (api hooks)","ingest_seconds":INGEST_SECONDS},
-            "codex":{"supported":true,"kinds":["turn_started","turn_completed","compacted"],
+            "codex":{"supported":true,"kinds":["turn_started","turn_completed","compacted","session_started","session_ended"],
                 "via":"full state observations of the rollout/app-server turn facts (daemon refresh)","short_turns":"reported once (rollout turn-end timestamp)"},
-            "antigravity":{"supported":true,"kinds":["turn_started","turn_completed"],
+            "antigravity":{"supported":true,"kinds":["turn_started","turn_completed","session_started","session_ended"],
                 "via":"full state observations of the agy step log","short_turns":"may be missed between two observations"},
             "gemini":{"supported":false,"reason":super::conversation::GEMINI_UNSUPPORTED}},
         "never_included":["prompt text","reply text","tool input or output"],
-        "turn_events":"api turn-events stays the Codex turn-notify journal"})
+        "turn_events":"api turn-events stays the Codex turn-notify journal",
+        "process_boundaries":{"since_contract":"1.73.11","providers":["codex","antigravity"],"identity":["pid","process_start","account_id"],
+            "session_started_at":"/proc start when after the previous observation began, else when this one began","session_ended_at":"exited: the observation, after detail.last_seen_at; replaced: at most the new start","reasons":["exited","replaced"]}})
 }
 
 #[cfg(test)]

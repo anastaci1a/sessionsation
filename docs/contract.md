@@ -2115,16 +2115,43 @@ or `session_ended`. No event carries prompt, reply or tool text. Pass `cursor` a
 next `--after`; `--wait` (at most 300) blocks for the first new one; `more:true` means
 `--limit` (default 500, at most 2000) cut the page. The journal
 (`registry/events.jsonl`) is trimmed to 5000 past 10000; `gap:true` says events after
-`--after` were dropped. The first look at a running process records it without an
-event.
+`--after` were dropped. For turn events, the first look at a running process records it
+without an event (session boundaries: below).
 
 | Provider | Source | Kinds |
 |---|---|---|
 | Claude | `hook`: Claude Code hooks (below), ingested every 2 s by the supervisor (`SESSIONSATION_EVENTS_SECONDS`, 0 disables) and on every `api events` / full `api state` | all but `background_task_finished` |
 | Codex | `supervisor`: each full state observation of a running session's turn facts (a turn end is identified by its rollout timestamp; `task_complete` is `completed` or
-`failed`, `turn_aborted` `interrupted`) | `turn_started`, `turn_completed`; `compacted` (`source:"operation"`) when a Sessionsation compaction completes |
-| Antigravity | `supervisor`: the agy step log, as transitions between observations (a very short turn can be missed) | `turn_started`, `turn_completed` |
+`failed`, `turn_aborted` `interrupted`) | `turn_started`, `turn_completed`; `compacted` (`source:"operation"`) when a Sessionsation compaction completes; `session_started`, `session_ended` (process boundaries, below) |
+| Antigravity | `supervisor`: the agy step log, as transitions between observations (a very short turn can be missed) | `turn_started`, `turn_completed`, `session_started`, `session_ended` |
 | Gemini | none (`supported:false`) | |
+
+**Process boundaries** (1.73.11, Codex and Antigravity, `source:"supervisor"`,
+`capabilities.session_events.process_boundaries`). Each full state observation (the
+supervisor refresh every 20 s, or a full `api state`) compares the running process of each
+session (Codex: the catalog attachment's pid and /proc start; Antigravity: the verified agy
+process) with the stored one. Only the data root's first observation records what is
+running without an event; after it, a new identity (pid, `process_start`, account) is
+`session_started`, even for a process adopted while already running. Its `at` is the /proc
+start converted to wall-clock time when that is after the previous observation began, else
+the time this observation began. A recorded process that /proc proves gone (exited, or its
+pid reused: the catalog's detach rule) is `session_ended` with `reason:"exited"` and `at` the
+observation time. When the session runs another process or account (restart, account switch
+or move) the old one ends with `reason:"replaced"` immediately before the new process's
+`session_started`, with `at` no later than that start, so a session's intervals never
+overlap. `detail` is `{account_id, pid, process_start, started_at}` (`process_start` in clock
+ticks since boot; pair a start and its end by `session_id`, `pid` and `process_start`), plus
+`last_seen_at` (the last observation that saw it running) and `reason` on an end.
+
+Observations are snapshots, so the bounds are explicit: a process that starts and exits
+between two observations (under about 20 s, even while the supervisor is up) produces no
+event, and one that starts and ends while the supervisor is down is never seen. An `exited`
+end's `at` is when the end was observed, not when it happened: normally at most one refresh
+late, but after supervisor downtime or a reboot it can be much later than the real end.
+Consumers charging time must bound an `exited` process by `detail.last_seen_at` plus the
+refresh interval, not by `at`. The last identity per session and its ended identities live
+in the event state, so a supervisor restart or a repeated observation never repeats a start
+or an end.
 
 **Hooks** (`capabilities.hooks`). Every Claude launch (and `api hooks install
 [--account ID]`) puts one async command hook per needed event (`SessionStart`,
