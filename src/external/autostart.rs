@@ -32,8 +32,7 @@ pub async fn continue_after_reset(
     policy: &Policy,
     waiting: &Waiting,
 ) -> Result<()> {
-    let _lock = catalog::operation_lock(paths, &source.thread_id)?;
-    catalog::ensure_available(paths, &source.thread_id)?;
+    let _lock = conversation_lock(paths, &source.thread_id)?;
     ensure!(
         !jobs(paths)?
             .iter()

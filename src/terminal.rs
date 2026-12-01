@@ -187,9 +187,6 @@ pub(crate) fn retain(pane: &str, on: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn relaunch(pane: &str, cwd: &str, command: &str) -> Result<()> {
-    relaunch_at(pane, cwd, command, None)
-}
 pub(crate) fn relaunch_at(
     pane: &str,
     cwd: &str,

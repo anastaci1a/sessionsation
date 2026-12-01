@@ -511,7 +511,7 @@ fn gzip(input: &Path, output: &Path, decode: bool) -> Result<()> {
     out.sync_all()?;
     Ok(())
 }
-fn safe_relative(p: &Path) -> bool {
+pub(super) fn safe_relative(p: &Path) -> bool {
     !p.as_os_str().is_empty()
         && p.components()
             .all(|c| matches!(c, std::path::Component::Normal(_)))
@@ -538,16 +538,15 @@ async fn account_lock(
 }
 const WAITING_PHASE: &str = "waiting_for_account";
 const WAITING_DETAIL: &str = "waiting for another account operation to finish (ACCOUNT_BUSY wait)";
+/// The Codex source account lock, held while the catalog generation is re-resolved.
+async fn lock_source(paths: &Paths, o: &mut Operation, account: &str) -> Result<File> {
+    let lock = account_lock(paths, o, crate::provider::ProviderId::Codex, account).await?;
+    crate::catalog::resolve(paths, &o.session.id, &o.expected_generation)?;
+    Ok(lock)
+}
 async fn archive(paths: &Paths, o: &mut Operation) -> Result<()> {
     let source = o.source.clone().context("MISSING_SOURCE")?;
-    let _account = account_lock(
-        paths,
-        o,
-        crate::provider::ProviderId::Codex,
-        &source.account,
-    )
-    .await?;
-    crate::catalog::resolve(paths, &o.session.id, &o.expected_generation)?;
+    let _account = lock_source(paths, o, &source.account).await?;
     phase(
         paths,
         o,
@@ -785,14 +784,7 @@ async fn delete(paths: &Paths, o: &mut Operation) -> Result<()> {
         .clone()
         .or_else(|| prior.as_ref().map(|a| a.source.clone()))
         .context("MISSING_SOURCE")?;
-    let _account = account_lock(
-        paths,
-        o,
-        crate::provider::ProviderId::Codex,
-        &source.account,
-    )
-    .await?;
-    crate::catalog::resolve(paths, &o.session.id, &o.expected_generation)?;
+    let _account = lock_source(paths, o, &source.account).await?;
     phase(
         paths,
         o,

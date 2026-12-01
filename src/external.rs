@@ -106,6 +106,10 @@ impl Instance {
             format!("pane:{}", self.pane)
         }
     }
+    /// The row's key, or the exact thread id after `thread:`.
+    pub fn matches_key(&self, key: &str) -> bool {
+        self.key() == key || key.strip_prefix("thread:") == Some(self.thread_id.as_str())
+    }
 }
 pub fn activity_detail(activity: Activity) -> &'static str {
     match activity {
@@ -188,12 +192,10 @@ fn activity_from_tail(reader: impl Read + Seek) -> Activity {
             activity = Activity::Unknown;
             continue;
         };
-        if value["type"] == "event_msg" {
-            match value["payload"]["type"].as_str() {
-                Some("task_started") => activity = Activity::Busy,
-                Some("task_complete" | "turn_aborted") => activity = Activity::Idle,
-                _ => {}
-            }
+        match rollout_scan::turn_edge(&value) {
+            Some("task_started") => activity = Activity::Busy,
+            Some(_) => activity = Activity::Idle,
+            None => {}
         }
     }
     activity
@@ -209,20 +211,12 @@ pub async fn live_sessions(paths: &Paths) -> Result<Vec<Instance>> {
 pub(crate) async fn discover_catalog(paths: &Paths) -> Result<Vec<Instance>> {
     discover_mode(paths, true, true).await
 }
-async fn discover_filtered(paths: &Paths, include_inactive: bool) -> Result<Vec<Instance>> {
-    discover_mode(paths, include_inactive, false).await
-}
 async fn discover_mode(
     paths: &Paths,
     include_inactive: bool,
     include_archived: bool,
 ) -> Result<Vec<Instance>> {
-    let discovered = if include_archived {
-        inventory_complete(paths, include_inactive, false, true)
-    } else {
-        inventory(paths, include_inactive)
-    };
-    let mut result = match discovered {
+    let mut result = match inventory_complete(paths, include_inactive, false, include_archived) {
         Ok(items) => items,
         Err(error) => {
             let mut live = instances()?;
@@ -446,7 +440,8 @@ async fn enrich_native(paths: &Paths, result: &mut [Instance]) {
 
 /// Versioned menu-facing snapshot. Discovery never starts a Codex turn.
 pub async fn sessions_snapshot(paths: &Paths, include_inactive: bool) -> Result<Value> {
-    Ok(snapshot(discover_filtered(paths, include_inactive).await?))
+    let items = discover_mode(paths, include_inactive, false).await?;
+    Ok(snapshot(items))
 }
 fn snapshot(items: Vec<Instance>) -> Value {
     let sessions = items
@@ -645,6 +640,13 @@ fn rollout_for(pid: u32) -> Result<Option<(String, PathBuf, PathBuf)>> {
     found.sort();
     found.dedup();
     Ok((found.len() == 1).then(|| found.remove(0)))
+}
+/// This process's own Codex home (`CODEX_HOME`, else `~/.codex`), when it canonicalizes.
+fn own_home() -> Option<PathBuf> {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))?;
+    crate::alias::canonical(&home).ok()
 }
 /// The (alias-aware canonical) `CODEX_HOME` a Codex process runs with.
 pub fn process_home(pid: u32) -> Result<PathBuf> {
@@ -890,22 +892,10 @@ pub fn instances() -> Result<Vec<Instance>> {
                 .unwrap_or_else(|_| dir.clone());
         }
         result.push(Instance {
-            tmux_only: false,
-            tmux_dead: false,
-            display_name: String::new(),
-            last_accessed: None,
-            archived: false,
-            inactive: false,
-            account: String::new(),
-            display_account: None,
-            block_reason: None,
             activity,
             turn_facts,
             detail: if reason.is_some() { "Identifying the conversation in this pane. You can queue a move while identification completes.".into() } else { activity_detail(activity).into() },
             warnings,
-            shared_server: false,
-            server: None,
-            move_id: None,
             pane: fields[1].into(),
             tmux_session: fields[0].into(),
             pid,
@@ -916,6 +906,7 @@ pub fn instances() -> Result<Vec<Instance>> {
             home,
             binary: launch.binary,
             resume_options: launch.options,
+            ..Default::default()
         });
     }
     result.sort_by(|a, b| {
@@ -950,13 +941,7 @@ pub(crate) fn home_has_processes(home: &Path, clients_only: bool) -> Result<bool
     Ok(false)
 }
 pub fn all_instances(paths: &Paths) -> Result<Vec<Instance>> {
-    inventory(paths, true)
-}
-fn inventory(paths: &Paths, include_inactive: bool) -> Result<Vec<Instance>> {
-    inventory_kind(paths, include_inactive, false)
-}
-fn inventory_kind(paths: &Paths, include_inactive: bool, archived: bool) -> Result<Vec<Instance>> {
-    inventory_complete(paths, include_inactive, archived, false)
+    inventory_complete(paths, true, false, false)
 }
 fn inventory_complete(
     paths: &Paths,
@@ -987,16 +972,7 @@ fn inventory_complete(
             display_account_for_home(paths, &instance.home, &instance.account, state.as_ref());
     }
     if !include_inactive {
-        let queued = jobs(paths)?;
-        for instance in &mut result {
-            if let Some(job) = queued
-                .iter()
-                .find(|j| job_conflicts_with_source(paths, j, instance))
-            {
-                instance.move_id = Some(job.id.clone());
-                instance.detail = job.detail.clone();
-            }
-        }
+        mark_queued(paths, &mut result, archived)?;
         return Ok(result);
     }
     let open_histories = open_rollouts()?;
@@ -1008,14 +984,7 @@ fn inventory_complete(
     let config = crate::store::load_config(paths)?;
     let mut homes: std::collections::BTreeSet<PathBuf> =
         result.iter().map(|i| i.home.clone()).collect();
-    if let Some(home) = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
-    {
-        if let Ok(home) = crate::alias::canonical(&home) {
-            homes.insert(home);
-        }
-    }
+    homes.extend(own_home());
     for job in jobs(paths)? {
         homes.insert(crate::layout::resolve_path(&job.source.home));
     }
@@ -1080,10 +1049,6 @@ fn inventory_complete(
                 None
             };
             result.push(Instance {
-                tmux_only: false,
-                tmux_dead: false,
-                display_name: String::new(),
-                last_accessed: None,
                 archived: archived
                     || (include_archived
                         && !preserved
@@ -1094,23 +1059,14 @@ fn inventory_complete(
                 account: account.clone(),
                 display_account: display_account.clone(),
                 activity: Activity::Inactive,
-                turn_facts: None,
                 detail: reason_detail(block_reason.as_deref()).into(),
-                warnings: Vec::new(),
-                shared_server: false,
-                server: None,
-                move_id: None,
                 block_reason,
-                pane: String::new(),
-                tmux_session: String::new(),
-                pid: 0,
-                start_time: 0,
                 cwd: cwd.into(),
                 thread_id: thread_id.into(),
                 rollout,
                 home: home.clone(),
                 binary: config.codex_binary.clone(),
-                resume_options: Vec::new(),
+                ..Default::default()
             });
         }
     }
@@ -1178,8 +1134,13 @@ fn inventory_complete(
             .then(a.tmux_session.cmp(&b.tmux_session))
             .then(a.thread_id.cmp(&b.thread_id))
     });
+    mark_queued(paths, &mut result, archived)?;
+    Ok(result)
+}
+/// Annotate rows with the first conflicting job; saved rows without one get their detail.
+fn mark_queued(paths: &Paths, result: &mut [Instance], archived: bool) -> Result<()> {
     let queued = jobs(paths)?;
-    for instance in &mut result {
+    for instance in result {
         if let Some(job) = queued
             .iter()
             .find(|job| job_conflicts_with_source(paths, job, instance))
@@ -1197,7 +1158,7 @@ fn inventory_complete(
             };
         }
     }
-    Ok(result)
+    Ok(())
 }
 fn preserved_homes(paths: &Paths) -> Result<Vec<(String, PathBuf)>> {
     let mut homes = crate::account_deletion::preserved_homes(paths)?;
@@ -1270,6 +1231,40 @@ fn collect_rollouts(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 pub async fn run_account(paths: &Paths, account: &str, options: &[String]) -> Result<()> {
     run_account_thread(paths, account, None, options).await
 }
+/// The `--remote` URI of the Codex control socket in `home`.
+fn control_uri(home: &Path) -> String {
+    let socket = home.join("app-server-control/app-server-control.sock");
+    format!("unix://{}", socket.display())
+}
+/// A control connection to `home` when `forced` or its socket exists; errors propagate.
+async fn connect_available(home: &Path, forced: bool) -> Result<Option<crate::control::Control>> {
+    if !(forced || crate::control::available(home)) {
+        return Ok(None);
+    }
+    crate::control::Control::connect(home).await.map(Some)
+}
+/// A Codex request whose only parameter is `threadId`.
+async fn thread_request(
+    control: &mut crate::control::Control,
+    method: &str,
+    id: &str,
+) -> Result<Value> {
+    control.request(method, json!({"threadId":id})).await
+}
+/// Public queues need a same-name supervised, enabled account with `auth_required` false.
+async fn require_account(paths: &Paths, name: &str) -> Result<()> {
+    let status = daemon::call(paths, "status", json!({})).await?;
+    ensure!(
+        status["accounts"]
+            .as_array()
+            .is_some_and(|accounts| accounts.iter().any(|a| a["name"] == name
+                && crate::provider::ops::supervised(a["provider"].as_str().unwrap_or("codex"))
+                && a["enabled"] == true
+                && a["auth_required"] == false)),
+        "ACCOUNT_UNAVAILABLE"
+    );
+    Ok(())
+}
 pub async fn account_control(paths: &Paths, account: &str) -> Result<crate::control::Control> {
     crate::accounts::ensure_available(paths, crate::provider::ProviderId::Codex, account)?;
     match daemon::call_retry(paths, "account/prepare", json!({"name":account})).await {
@@ -1311,15 +1306,7 @@ pub async fn run_account_new_named(
     request: &str,
     name: &str,
 ) -> Result<()> {
-    run_account_thread_inner(
-        paths,
-        account,
-        None,
-        &[],
-        None,
-        LaunchIntent::Creation(request, name),
-    )
-    .await
+    run_account_new_named_options(paths, account, request, name, &[]).await
 }
 pub async fn run_account_new_named_options(
     paths: &Paths,
@@ -1361,9 +1348,7 @@ pub(crate) async fn run_account_resume_requested(
     )
     .await
 }
-pub(crate) fn save_resume_directory(paths: &Paths, thread: &str, directory: &Path) -> Result<()> {
-    relocation::save_location(paths, thread, directory)
-}
+pub(crate) use relocation::save_location as save_resume_directory;
 enum LaunchIntent<'a> {
     Standard,
     Creation(&'a str, &'a str),
@@ -1388,12 +1373,9 @@ pub(crate) async fn run_account_message_recovery(
     )
     .await
 }
-pub(crate) fn recovery_permissions(path: &Path) -> Option<(String, String)> {
-    recorded_permissions(path)
-}
-pub(crate) fn recovery_rollout(home: &Path, id: &str) -> Result<Option<PathBuf>> {
-    rollout_by_thread(home, id)
-}
+pub(crate) use self::{
+    recorded_permissions as recovery_permissions, rollout_by_thread as recovery_rollout,
+};
 pub(crate) fn reconcile_recovery_stop_intent(
     paths: &Paths,
     id: &str,
@@ -1475,13 +1457,9 @@ async fn run_account_thread_inner(
     let _admission = requested
         .map(|id| crate::lifecycle::admit(paths, id, resumption.or(recovery)))
         .transpose()?;
-    let _conversation_lock = if let Some(id) = requested {
-        let lock = catalog::operation_lock(paths, id)?;
-        catalog::ensure_available(paths, id)?;
-        Some(lock)
-    } else {
-        None
-    };
+    let _conversation_lock = requested
+        .map(|id| conversation_lock(paths, id))
+        .transpose()?;
     if let Some(id) = requested {
         ensure!(
             uuid::Uuid::parse_str(id).is_ok(),
@@ -1685,12 +1663,11 @@ async fn run_account_thread_inner(
             crate::messaging::recovery::attached(paths, request, &recorded)?;
         }
     }
-    let socket = home.join("app-server-control/app-server-control.sock");
     let name = home.file_name().unwrap_or_default().to_string_lossy();
     let tmp = crate::provider::session_tmp_env(paths, crate::provider::ProviderId::Codex, &name)?;
     let error = Command::new(&config.codex_binary)
         .args(["resume", id, "--remote"])
-        .arg(format!("unix://{}", socket.display()))
+        .arg(control_uri(&home))
         .args(remote_tui_options(&launch.options))
         .args(&launch.prompt)
         .current_dir(&cwd)
@@ -2030,7 +2007,7 @@ async fn select(
         pane.is_some() != thread.is_some(),
         "specify exactly one of --pane or --thread"
     );
-    discover_filtered(paths, include_inactive)
+    discover_mode(paths, include_inactive, false)
         .await?
         .into_iter()
         .find(|i| {
@@ -2149,7 +2126,7 @@ pub async fn queue_automatic(
 ) -> Result<Job> {
     uuid::Uuid::parse_str(id)?;
     validate_name(target)?;
-    let source = discover_filtered(paths, false)
+    let source = discover_mode(paths, false, false)
         .await?
         .into_iter()
         .find(|s| {
@@ -2278,13 +2255,8 @@ fn enqueue_with_id(
     }
     // Contract 1.73.9: a saved switch whose holding job settled joins only (never queues).
     ensure!(!policy.join_only, "SESSION_STATE_UNVERIFIED");
-    let _conversation_lock = if !source.thread_id.is_empty() {
-        let lock = catalog::operation_lock(paths, &source.thread_id)?;
-        catalog::ensure_available(paths, &source.thread_id)?;
-        Some(lock)
-    } else {
-        None
-    };
+    let thread = Some(&source.thread_id).filter(|id| !id.is_empty());
+    let _conversation_lock = thread.map(|id| conversation_lock(paths, id)).transpose()?;
     if !source.inactive && !matches!(kind, "terminate" | "pause") {
         hosting::retain(&source.pane, true)?;
     }
@@ -2607,19 +2579,16 @@ pub fn cancel_move(paths: &Paths, id: &str) -> Result<()> {
     unattended(paths, &job, Some(CANCELLED)) // 1.73.12: a stop asking with no worker left
 }
 pub(crate) fn can_cancel_move(job: &Job) -> bool {
-    !matches!(
-        job.phase.as_str(),
-        "stopping_source"
-            | "verifying"
-            | "verified"
-            | "launching_target"
-            | "relocating_files"
-            | "running_on_target"
-            | "complete"
-            | "failed"
-            | "cancelled"
-            | "recovered"
-    )
+    !job_settled(&job.phase)
+        && !matches!(
+            job.phase.as_str(),
+            "stopping_source"
+                | "verifying"
+                | "verified"
+                | "launching_target"
+                | "relocating_files"
+                | "running_on_target"
+        )
 }
 pub fn respond_background(paths: &Paths, id: &str, approve: bool) -> Result<()> {
     let job = load_job(paths, id)?;
@@ -2629,9 +2598,7 @@ pub fn respond_background(paths: &Paths, id: &str, approve: bool) -> Result<()> 
     );
     respond_move(paths, id, approve)
 }
-pub(crate) fn complete_rollout(path: &Path) -> Result<bool> {
-    rollout_scan::complete(path)
-}
+pub(crate) use rollout_scan::complete as complete_rollout;
 pub(crate) fn rollout_still_open(path: &Path) -> Result<bool> {
     let open = open_rollouts()?;
     // `/proc/*/fd` shows the resolved path (through the account-home `projects`
@@ -2689,23 +2656,7 @@ fn descriptor_writable(info: &str) -> Option<bool> {
 }
 fn descendants(home: &Path, root: &str) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-        if !dir.exists() {
-            return Ok(());
-        }
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let ty = entry.file_type()?;
-            ensure!(!ty.is_symlink(), "symlink in rollout tree");
-            if ty.is_dir() {
-                walk(&entry.path(), files)?
-            } else if entry.path().extension().is_some_and(|x| x == "jsonl") {
-                files.push(entry.path())
-            }
-        }
-        Ok(())
-    }
-    walk(&home.join("sessions"), &mut files)?;
+    collect_rollouts(&home.join("sessions"), &mut files)?;
     // A deleted account's private vault retains archived conversations too.
     // Its fingerprints are revalidated before transfer; no provider owner or
     // credentials are recreated in the vault.
@@ -2713,7 +2664,7 @@ fn descendants(home: &Path, root: &str) -> Result<Vec<PathBuf>> {
         .parent()
         .is_some_and(|p| p.join("history-checks.json").is_file())
     {
-        walk(&home.join("archived_sessions"), &mut files)?;
+        collect_rollouts(&home.join("archived_sessions"), &mut files)?;
     }
     let mut ids = std::collections::BTreeSet::from([root.to_owned()]);
     let mut selected = Vec::new();
@@ -2769,18 +2720,7 @@ pub async fn queue_snapshot(
     if kind == "terminate" {
         session_control::disable_autostart(paths, &source).await?;
     } else {
-        let status = daemon::call(paths, "status", json!({})).await?;
-        ensure!(
-            status["accounts"]
-                .as_array()
-                .is_some_and(|accounts| accounts.iter().any(|a| a["name"] == target
-                    && crate::provider::ops::supervised(
-                        a["provider"].as_str().unwrap_or("codex")
-                    )
-                    && a["enabled"] == true
-                    && a["auth_required"] == false)),
-            "ACCOUNT_UNAVAILABLE"
-        );
+        require_account(paths, target).await?;
     }
     if kind == "account" {
         ensure!(source.account != target, "ACCOUNT_ALREADY_SELECTED");
@@ -2868,13 +2808,7 @@ pub(crate) fn new_launch_observed(
         .filter(|a| !a.is_empty())
         .map(|a| String::from_utf8_lossy(a).into_owned())
         .collect::<Vec<_>>();
-    let socket = format!(
-        "unix://{}",
-        paths
-            .account(&session.account)?
-            .join("app-server-control/app-server-control.sock")
-            .display()
-    );
+    let socket = control_uri(&paths.account(&session.account)?);
     Ok(args.windows(4).any(|a| {
         a == [
             "resume",
@@ -2903,7 +2837,7 @@ pub mod spaces;
 pub mod tmux_inventory;
 pub use movement::{recover, worker};
 
-fn recorded_permissions(rollout: &Path) -> Option<(String, String)> {
+pub(crate) fn recorded_permissions(rollout: &Path) -> Option<(String, String)> {
     let file = File::open(rollout).ok()?;
     let mut latest = None;
     for line in BufReader::new(file).lines() {
@@ -2917,15 +2851,19 @@ fn recorded_permissions(rollout: &Path) -> Option<(String, String)> {
         let payload = &event["payload"];
         let approval = payload["approval_policy"].as_str();
         let sandbox = payload["sandbox_policy"]["type"].as_str();
-        latest = match (approval, sandbox) {
-            (
-                Some(a @ ("never" | "on-request" | "untrusted")),
-                Some(s @ ("read-only" | "workspace-write" | "danger-full-access")),
-            ) => Some((a.to_owned(), s.to_owned())),
-            _ => None,
-        };
+        latest = valid_permissions(approval, sandbox);
     }
     latest
+}
+/// A complete pair of known approval and sandbox values.
+fn valid_permissions(approval: Option<&str>, sandbox: Option<&str>) -> Option<(String, String)> {
+    match (approval?, sandbox?) {
+        (
+            a @ ("never" | "on-request" | "untrusted"),
+            s @ ("read-only" | "workspace-write" | "danger-full-access"),
+        ) => Some((a.to_owned(), s.to_owned())),
+        _ => None,
+    }
 }
 
 /// Codex full access: approval `never` and sandbox `danger-full-access`.
@@ -2983,13 +2921,7 @@ fn launch_permissions(options: &[String]) -> Option<(String, String)> {
             _ => {}
         }
     }
-    match (approval.as_deref(), sandbox.as_deref()) {
-        (
-            Some("never" | "on-request" | "untrusted"),
-            Some("read-only" | "workspace-write" | "danger-full-access"),
-        ) => Some((approval.unwrap(), sandbox.unwrap())),
-        _ => None,
-    }
+    valid_permissions(approval.as_deref(), sandbox.as_deref())
 }
 
 fn without_permission_options(options: &[String]) -> Vec<String> {
@@ -3091,6 +3023,10 @@ fn resume_shell(
             sandbox,
         ]);
     }
+    exec_resume(home, binary, &options, thread)
+}
+/// `exec env` resuming `thread` on `home` with `options`, without inherited API credentials.
+fn exec_resume(home: &Path, binary: &str, options: &[String], thread: &str) -> String {
     let options = options
         .iter()
         .map(|s| shell_quote(s))
@@ -3252,10 +3188,7 @@ pub(crate) fn messaging_stop_intent(paths: &Paths, id: &str) -> Result<Option<St
 /// A stop intent whose job was cancelled or failed while the stopped process it named is
 /// still the same live process: nothing was stopped, so the gate is stale (contract 1.40.1).
 fn stale_stop_intent(paths: &Paths, id: &str, stop: &str) -> bool {
-    let Ok(bytes) = job_path(paths, stop).and_then(|p| Ok(fs::read(p)?)) else {
-        return false;
-    };
-    let Ok(job) = serde_json::from_slice::<Job>(&bytes) else {
+    let Ok(job) = load_job(paths, stop) else {
         return false;
     };
     job.source.thread_id == id

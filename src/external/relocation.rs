@@ -201,16 +201,7 @@ pub async fn queue_public(
     ensure!(!source.inactive, "SESSION_NOT_RUNNING");
     let plan = plan_for(paths, &source, to, move_files, false)?;
     let account = source.account.clone();
-    let status = daemon::call(paths, "status", json!({})).await?;
-    ensure!(
-        status["accounts"]
-            .as_array()
-            .is_some_and(|accounts| accounts.iter().any(|a| a["name"] == account
-                && crate::provider::ops::supervised(a["provider"].as_str().unwrap_or("codex"))
-                && a["enabled"] == true
-                && a["auth_required"] == false)),
-        "ACCOUNT_UNAVAILABLE"
-    );
+    require_account(paths, &account).await?;
     enqueue_with_id(
         paths,
         source,
@@ -594,11 +585,7 @@ pub(super) async fn perform(paths: &Paths, job: &mut Job) -> Result<()> {
         job.relocation.as_mut().unwrap().backend_note = Some(note.into());
         save_job(paths, job)?;
     }
-    let mut control = if job.source.shared_server || crate::control::available(&home) {
-        Some(Control::connect(&home).await?)
-    } else {
-        None
-    };
+    let mut control = connect_available(&home, job.source.shared_server).await?;
     if job.source_archived {
         let c = control.as_mut().context("source control missing")?;
         let id = &job.source.thread_id;
@@ -617,25 +604,17 @@ pub(super) fn record_location(paths: &Paths, job: &mut Job) -> Result<()> {
     transition(paths, job, "complete")
 }
 pub(crate) fn save_location(paths: &Paths, thread: &str, directory: &Path) -> Result<()> {
-    let dir = prepared_dir(paths.root.join(crate::layout::THREAD_LOCATIONS))?;
+    prepared_dir(paths.root.join(crate::layout::THREAD_LOCATIONS))?;
     uuid::Uuid::parse_str(thread)?;
-    crate::record::store(
-        &dir.join(format!("{thread}.json")),
-        &json!({"cwd":directory}),
-    )
+    crate::record::store(&location_file(paths, thread), &json!({"cwd":directory}))
+}
+pub(super) fn location_file(paths: &Paths, thread: &str) -> PathBuf {
+    let dir = paths.root.join(crate::layout::THREAD_LOCATIONS);
+    dir.join(format!("{thread}.json"))
 }
 pub(crate) fn saved_location(paths: &Paths, thread: &str) -> Option<String> {
     uuid::Uuid::parse_str(thread).ok()?;
-    let v: Value = serde_json::from_slice(
-        &fs::read(
-            paths
-                .root
-                .join(crate::layout::THREAD_LOCATIONS)
-                .join(format!("{thread}.json")),
-        )
-        .ok()?,
-    )
-    .ok()?;
+    let v: Value = crate::record::load(&location_file(paths, thread))?;
     v["cwd"].as_str().map(str::to_owned)
 }
 pub(super) async fn recover(paths: &Paths, mut job: Job) -> Result<Job> {
@@ -653,9 +632,7 @@ pub(super) async fn recover(paths: &Paths, mut job: Job) -> Result<Job> {
             .verify_unloadable(&job.source.thread_id, true)
             .await?;
         if thread["status"]["type"] != "notLoaded" {
-            control
-                .request("thread/archive", json!({"threadId":job.source.thread_id}))
-                .await?;
+            thread_request(&mut control, "thread/archive", &job.source.thread_id).await?;
             job.source_archived = true;
         }
         job.target_loaded = false;

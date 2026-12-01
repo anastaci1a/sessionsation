@@ -48,16 +48,19 @@ fn preserved_checks(vault: &Path, files: &[PathBuf]) -> Result<Vec<HistoryCheck>
     }
     Ok(native)
 }
+/// Paginated history: a connected server is asked first (its error propagates), then metadata.
+async fn history_paginated(control: Option<&mut Control>, id: &str, meta: &Value) -> Result<bool> {
+    let native = match control {
+        Some(c) => c.thread(id, false).await?["historyMode"] == "paginated",
+        None => false,
+    };
+    Ok(native || meta["history_mode"] == "paginated")
+}
 pub(crate) fn verify_preserved_history(vault: &Path) -> Result<()> {
     let checks: Vec<PreservedCheck> = serde_json::from_slice(&fs::read(proof_path(vault)?)?)?;
     for check in checks {
         ensure!(
-            check
-                .relative
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-                && (check.relative.starts_with("sessions")
-                    || check.relative.starts_with("archived_sessions")),
+            archiving::safe_relative(&check.relative),
             "INVALID_HISTORY_PROOF_PATH"
         );
         let file = vault.join(&check.relative);
@@ -96,22 +99,13 @@ pub(super) async fn preserve_selected_history(
         }
         return Ok(());
     }
-    let mut control = if crate::control::available(home) {
-        Some(Control::connect(home).await?)
-    } else {
-        None
-    };
+    let mut control = connect_available(home, false).await?;
     let mut checks = vec![];
     for file in files {
         let meta = session_meta(file)?;
         let id = meta["id"].as_str().context("missing history identity")?;
         let digest = rollout_digest(file)?;
-        let paginated = if let Some(c) = control.as_mut() {
-            c.thread(id, false).await?["historyMode"] == "paginated"
-                || meta["history_mode"] == "paginated"
-        } else {
-            meta["history_mode"] == "paginated"
-        };
+        let paginated = history_paginated(control.as_mut(), id, &meta).await?;
         let native = if proof_path(home)?.exists() && !crate::control::available(home) {
             let native = preserved_checks(home, std::slice::from_ref(file))?;
             native.into_iter().find(|c| c.thread_id == id)
@@ -214,22 +208,12 @@ pub(super) async fn capture(paths: &Paths, job: &mut Job, files: &[PathBuf]) -> 
         job.history_checks = preserved_checks(&job.source.home, files)?;
         return save_job(paths, job);
     }
-    let mut control = if crate::control::available(&job.source.home) {
-        Some(Control::connect(&job.source.home).await?)
-    } else {
-        None
-    };
+    let mut control = connect_available(&job.source.home, false).await?;
     job.history_checks.clear();
     for file in files {
         let meta = session_meta(file)?;
         let id = meta["id"].as_str().context("missing history identity")?;
-        let paginated = if let Some(control) = control.as_mut() {
-            control.thread(id, false).await?["historyMode"] == "paginated"
-                || meta["history_mode"] == "paginated"
-        } else {
-            meta["history_mode"] == "paginated"
-        };
-        if !paginated {
+        if !history_paginated(control.as_mut(), id, &meta).await? {
             continue;
         }
         movement::phase(
@@ -295,12 +279,8 @@ pub(super) async fn prepare_children(
         verify(target, &check).await?;
         target.verify_unloadable(&check.thread_id, false).await?;
         // Build the native index, then leave children saved and idle until resumed.
-        target
-            .request("thread/archive", json!({"threadId":check.thread_id}))
-            .await?;
-        target
-            .request("thread/unarchive", json!({"threadId":check.thread_id}))
-            .await?;
+        thread_request(target, "thread/archive", &check.thread_id).await?;
+        thread_request(target, "thread/unarchive", &check.thread_id).await?;
     }
     Ok(())
 }

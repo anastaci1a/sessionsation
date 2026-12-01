@@ -31,13 +31,7 @@ fn relocate_archive_restore_keeps_the_relocated_directory() {
         relocation::saved_location(&paths, &thread).as_deref(),
         new.to_str()
     );
-    fs::remove_file(
-        paths
-            .root
-            .join(crate::layout::THREAD_LOCATIONS)
-            .join(format!("{thread}.json")),
-    )
-    .unwrap();
+    fs::remove_file(relocation::location_file(&paths, &thread)).unwrap();
     keep_location(&paths, &a).unwrap();
     assert_eq!(
         relocation::saved_location(&paths, &thread).as_deref(),
@@ -45,13 +39,7 @@ fn relocate_archive_restore_keeps_the_relocated_directory() {
     );
     // A vanished directory is never written.
     fs::remove_dir(&new).unwrap();
-    fs::remove_file(
-        paths
-            .root
-            .join(crate::layout::THREAD_LOCATIONS)
-            .join(format!("{thread}.json")),
-    )
-    .unwrap();
+    fs::remove_file(relocation::location_file(&paths, &thread)).unwrap();
     keep_location(&paths, &a).unwrap();
     assert!(relocation::saved_location(&paths, &thread).is_none());
 }

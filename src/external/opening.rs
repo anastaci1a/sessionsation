@@ -2,7 +2,7 @@
 use super::*;
 
 pub fn archives(paths: &Paths) -> Result<Vec<Instance>> {
-    let mut items = inventory_kind(paths, true, true)?;
+    let mut items = inventory_complete(paths, true, true, false)?;
     catalog::decorate(paths, &mut items)?;
     access::sort(paths, &mut items)?;
     Ok(items)
@@ -37,6 +37,11 @@ pub(super) fn tmux_label(name: &str) -> String {
     } else {
         format!("codex-{safe}")
     }
+}
+/// A detached tmux session running `command` in `cwd`; returns its pane id.
+pub(super) fn new_tmux_session(name: &str, cwd: &str, command: &str) -> Result<String> {
+    let head = ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s"];
+    tmux(&[&head[..], &[name, "-c", cwd, command]].concat())
 }
 pub(super) fn session_name(
     paths: &Paths,
@@ -88,12 +93,11 @@ pub async fn open(paths: &Paths, key: &str, name: Option<&str>) -> Result<Value>
         return opened(paths, &tmux_inventory::open_plain(paths, key)?);
     }
     if !key.starts_with("archive:") {
-        if let Some(source) = live_sessions(paths).await?.into_iter().find(|s| {
-            s.key() == key
-                || key
-                    .strip_prefix("thread:")
-                    .is_some_and(|id| id == s.thread_id)
-        }) {
+        if let Some(source) = live_sessions(paths)
+            .await?
+            .into_iter()
+            .find(|s| s.matches_key(key))
+        {
             return opened(paths, &source);
         }
         ensure!(
@@ -107,12 +111,7 @@ pub async fn open(paths: &Paths, key: &str, name: Option<&str>) -> Result<Value>
         discover(paths).await?
     }
     .into_iter()
-    .find(|s| {
-        s.key() == key
-            || key
-                .strip_prefix("thread:")
-                .is_some_and(|id| id == s.thread_id)
-    })
+    .find(|s| s.matches_key(key))
     .context("session is no longer available; refresh the inventory")?;
     if !source.inactive {
         return opened(paths, &source);
@@ -121,8 +120,7 @@ pub async fn open(paths: &Paths, key: &str, name: Option<&str>) -> Result<Value>
         source.move_id.is_none(),
         "this conversation has a pending job; finish or cancel it first"
     );
-    let _lock = catalog::operation_lock(paths, &source.thread_id)?;
-    catalog::ensure_available(paths, &source.thread_id)?;
+    let _lock = conversation_lock(paths, &source.thread_id)?;
     let previous_stop = catalog::stop_intent(paths, &source.thread_id)?;
     if let Some(live) = live_sessions(paths)
         .await?
@@ -147,10 +145,8 @@ pub async fn open(paths: &Paths, key: &str, name: Option<&str>) -> Result<Value>
     let mut control = if !matches!(source.account.as_str(), "external" | "unknown") {
         daemon::ensure_started(paths).await?;
         Some(account_control(paths, &source.account).await?)
-    } else if crate::control::available(&source.home) {
-        Some(crate::control::Control::connect(&source.home).await?)
     } else {
-        None
+        connect_available(&source.home, false).await?
     };
     let config = crate::store::load_config(paths)?;
     let mode = config.effective_launch_permissions();
@@ -162,14 +158,9 @@ pub async fn open(paths: &Paths, key: &str, name: Option<&str>) -> Result<Value>
             "the conversation is still working in Codex; wait before opening another terminal"
         );
         if source.archived {
-            control
-                .request("thread/unarchive", json!({"threadId":source.thread_id}))
-                .await?;
-            source.rollout = PathBuf::from(
-                control.thread(&source.thread_id, false).await?["path"]
-                    .as_str()
-                    .context("restored history path missing")?,
-            );
+            let missing = "restored history path missing";
+            source.rollout =
+                super::movement::unarchive(control, &source.thread_id, missing).await?;
         }
         let mut params = json!({"threadId":source.thread_id,"cwd":source.cwd,"excludeTurns":true});
         set_permissions(&mut params, permissions);
@@ -185,45 +176,21 @@ pub async fn open(paths: &Paths, key: &str, name: Option<&str>) -> Result<Value>
             "another process owns this conversation; wait before opening it"
         );
     }
-    let command = if control.is_some() {
-        super::movement::remote_resume_shell(
-            &source.home,
-            &config.codex_binary,
-            &source.resume_options,
-            &source.thread_id,
-        )
-    } else {
-        resume_shell(
-            &source.home,
-            &config.codex_binary,
-            &source.resume_options,
-            &source.thread_id,
-            &source.rollout,
-            mode,
-        )
-    };
-    let command = with_tmp_env(
+    let command = super::movement::resume_command(
         paths,
+        &source,
         &source.home,
-        with_session_env(paths, &source.thread_id, command),
+        &config.codex_binary,
+        &source.rollout,
+        mode,
+        control.is_some(),
     )?;
     // Keep startup diagnostics, while a normal /exit still removes the pane.
     let command = format!(
         "tmux set-option -p remain-on-exit failed; {command} -C {}",
         shell_quote(&source.cwd)
     );
-    source.pane = tmux(&[
-        "new-session",
-        "-d",
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-s",
-        &chosen_name,
-        "-c",
-        &source.cwd,
-        &command,
-    ])?;
+    source.pane = new_tmux_session(&chosen_name, &source.cwd, &command)?;
     source.tmux_session = chosen_name;
     for _ in 0..50 {
         let (dead, pid) = pane_state(paths, &source.pane)?;

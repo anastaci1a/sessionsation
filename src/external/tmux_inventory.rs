@@ -11,7 +11,7 @@ pub async fn menu(paths: &Paths) -> Result<Vec<Instance>> {
     Ok(items)
 }
 pub async fn snapshot_with_tmux(paths: &Paths, all: bool) -> Result<Value> {
-    let mut items = discover_filtered(paths, all).await?;
+    let mut items = discover_mode(paths, all, false).await?;
     supplement(paths, &mut items, None)?;
     Ok(snapshot(items))
 }
@@ -27,14 +27,10 @@ fn supplement(paths: &Paths, items: &mut Vec<Instance>, exclude: Option<&str>) -
         }
         let dead = f[3] == "1";
         items.push(Instance {
-            tmux_only: true, tmux_dead: dead, display_name: f[0].into(), last_accessed: None,
-            archived: false, inactive: false, account: String::new(), display_account: None,
-            block_reason: None, activity: Activity::Unknown, turn_facts: None,
+            tmux_only: true, tmux_dead: dead, display_name: f[0].into(),
             detail: if dead { "This tmux pane has exited and retains its output. Open it to inspect diagnostics. It has no running Codex instance; saved conversation history is separate." } else { "An ordinary tmux pane; no Codex process was detected. You can open it, but account switching and conversation actions do not apply." }.into(),
-            warnings: vec![], shared_server: false, server: None, move_id: None, pane: f[1].into(),
-            tmux_session: f[0].into(), pid: f[2].parse().unwrap_or(0), start_time: 0,
-            cwd: f[4].into(), thread_id: String::new(), rollout: PathBuf::new(), home: PathBuf::new(),
-            binary: f[5].into(), resume_options: vec![],
+            pane: f[1].into(), tmux_session: f[0].into(), pid: f[2].parse().unwrap_or(0),
+            cwd: f[4].into(), binary: f[5].into(), ..Default::default()
         });
     }
     access::sort(paths, items)

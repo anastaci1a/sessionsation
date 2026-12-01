@@ -164,12 +164,7 @@ pub async fn selected(paths: &Paths, key: &str) -> Result<Instance> {
     };
     items
         .into_iter()
-        .find(|s| {
-            s.key() == key
-                || key
-                    .strip_prefix("thread:")
-                    .is_some_and(|id| id == s.thread_id)
-        })
+        .find(|s| s.matches_key(key))
         .context("session is no longer available; refresh Sessions")
 }
 pub(super) fn validate_label(name: &str) -> Result<()> {
@@ -246,9 +241,7 @@ pub(super) async fn moved(paths: &Paths, job: &Job, target_home: &Path) -> Resul
             thread["status"]["type"] == "notLoaded",
             "source was reopened"
         );
-        control
-            .request("thread/archive", json!({"threadId":job.source.thread_id}))
-            .await?;
+        thread_request(&mut control, "thread/archive", &job.source.thread_id).await?;
         Ok::<_, anyhow::Error>(())
     }
     .await;

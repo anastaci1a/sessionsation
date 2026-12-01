@@ -3,6 +3,14 @@
 //! whole-file algorithms (kept here as the reference/fallback).
 use super::*;
 
+/// The turn boundary an `event_msg` record marks: `task_started`, `task_complete` or
+/// `turn_aborted`. Each scanner keeps its own treatment of aborts and damaged lines.
+pub(crate) fn turn_edge(value: &Value) -> Option<&str> {
+    let edges = ["task_started", "task_complete", "turn_aborted"];
+    let kind = value["payload"]["type"].as_str()?;
+    (value["type"] == "event_msg" && edges.contains(&kind)).then_some(kind)
+}
+
 /// The original whole-file completeness scan: the last decisive record
 /// (`task_started`/`turn_aborted` → false, `task_complete` → true) wins, and a
 /// damaged line after it means not complete.
@@ -18,23 +26,9 @@ pub(crate) fn complete_full(reader: impl Read) -> Result<bool> {
             seen = false;
             continue;
         };
-        if value["type"] != "event_msg" {
-            continue;
-        }
-        match value["payload"]["type"].as_str() {
-            Some("task_started") => {
-                terminal = false;
-                seen = true
-            }
-            Some("task_complete") => {
-                terminal = true;
-                seen = true
-            }
-            Some("turn_aborted") => {
-                terminal = false;
-                seen = true
-            }
-            _ => {}
+        if let Some(edge) = turn_edge(&value) {
+            terminal = edge == "task_complete";
+            seen = true;
         }
     }
     Ok(seen && terminal)
@@ -69,13 +63,8 @@ pub(crate) fn complete_tail(mut reader: impl Read + Seek, max: u64) -> Option<bo
             let Ok(value) = serde_json::from_str::<Value>(text) else {
                 return Some(false);
             };
-            if value["type"] != "event_msg" {
-                continue;
-            }
-            match value["payload"]["type"].as_str() {
-                Some("task_complete") => return Some(true),
-                Some("task_started" | "turn_aborted") => return Some(false),
-                _ => {}
+            if let Some(edge) = turn_edge(&value) {
+                return Some(edge == "task_complete");
             }
         }
         if start == 0 {

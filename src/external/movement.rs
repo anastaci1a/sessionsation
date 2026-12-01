@@ -76,9 +76,7 @@ pub(super) async fn unarchive(
     id: &str,
     missing: &'static str,
 ) -> Result<PathBuf> {
-    control
-        .request("thread/unarchive", json!({"threadId":id}))
-        .await?;
+    thread_request(control, "thread/unarchive", id).await?;
     let path = control.thread(id, false).await?["path"]
         .as_str()
         .map(PathBuf::from);
@@ -360,12 +358,8 @@ fn interrupted_or_empty(path: &Path) -> bool {
             last = None;
             continue;
         };
-        if v["type"] == "event_msg" {
-            match v["payload"]["type"].as_str() {
-                Some("task_started") => last = Some(false),
-                Some("task_complete" | "turn_aborted") => last = Some(true),
-                _ => {}
-            }
+        if let Some(edge) = super::rollout_scan::turn_edge(&v) {
+            last = Some(edge != "task_started");
         }
     }
     last.unwrap_or(false)
@@ -554,9 +548,7 @@ pub(super) async fn wait_idle(paths: &Paths, job: &mut Job) -> Result<Vec<PathBu
             let mut terminals = Vec::new();
             for file in &files {
                 let id = file_thread(file, "missing thread ID")?;
-                let goal = control
-                    .request("thread/goal/get", json!({"threadId":id}))
-                    .await?;
+                let goal = thread_request(control, "thread/goal/get", &id).await?;
                 if goal["goal"]["status"] == "active" {
                     if !job.pause_approved {
                         confirm(paths,job,"awaiting_pause_confirmation","Pause this conversation's active goal and background work before continuing with the requested action?").await?;
@@ -880,19 +872,7 @@ pub(super) async fn launch_target(
             job.source.pane = pane;
         } else {
             let name = super::opening::session_name(paths, &cwd, &job.source.thread_id, None)?;
-            let pane = tmux(&[
-                "new-session",
-                "-d",
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "-s",
-                &name,
-                "-c",
-                &cwd,
-                &command,
-            ])?;
-            job.source.pane = pane;
+            job.source.pane = super::opening::new_tmux_session(&name, &cwd, &command)?;
             job.source.tmux_session = name;
         }
     } else {
@@ -1006,9 +986,7 @@ pub(super) async fn stop_source(
         // on the account running. It also prevents an old copy being resumed by mistake.
         job.source_archived = true;
         save_job(paths, job)?;
-        source
-            .request("thread/archive", json!({"threadId":job.source.thread_id}))
-            .await?;
+        thread_request(&mut source, "thread/archive", &job.source.thread_id).await?;
         let mut archived = Vec::new();
         for id in ids {
             let thread = source.thread(&id, false).await?;
@@ -1304,9 +1282,7 @@ async fn recover_inner(paths: &Paths, id: &str) -> Result<Job> {
                     pane_state(paths, &job.source.pane).map_or(true, |(dead, _)| dead),
                     "a destination terminal may still be attached; close it before recovery"
                 );
-                target
-                    .request("thread/archive", json!({"threadId":id}))
-                    .await?;
+                thread_request(&mut target, "thread/archive", &id).await?;
             }
         }
         job.target_loaded = false;
@@ -1386,7 +1362,7 @@ fn resume_params(paths: &Paths, source: &Instance, cwd: &str, mode: LaunchPermis
 }
 /// The terminal command resuming the conversation on `home`: a remote TUI of the shared
 /// server, or a local resume of `rollout`.
-fn resume_command(
+pub(super) fn resume_command(
     paths: &Paths,
     source: &Instance,
     home: &Path,
@@ -1411,24 +1387,9 @@ pub(super) fn remote_resume_shell(
 ) -> String {
     // Permissions are already set by thread/start or thread/resume. Native
     // remote TUIs reject permission overrides rather than applying them.
-    let options = remote_tui_options(options)
-        .iter()
-        .map(|s| shell_quote(s))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut command = format!(
-        "exec env -u OPENAI_API_KEY -u CODEX_API_KEY -u CODEX_ACCESS_TOKEN CODEX_HOME={} {} resume {} {}",
-        shell_quote(&home.to_string_lossy()),
-        shell_quote(binary),
-        options,
-        shell_quote(thread)
-    );
+    let mut command = exec_resume(home, binary, &remote_tui_options(options), thread);
     command.push_str(" --remote ");
-    command.push_str(&shell_quote(&format!(
-        "unix://{}",
-        home.join("app-server-control/app-server-control.sock")
-            .display()
-    )));
+    command.push_str(&shell_quote(&control_uri(home)));
     command
 }
 

@@ -105,11 +105,7 @@ pub(crate) fn socket_for(paths: &Paths, pane: &str) -> Result<Option<PathBuf>> {
     }
 }
 pub(super) fn state(paths: &Paths, pane: &str) -> Result<(bool, u32)> {
-    if let Some(socket) = socket_for(paths, pane)? {
-        crate::terminal::state_at(pane, Some(&socket))
-    } else {
-        crate::terminal::state(pane)
-    }
+    crate::terminal::state_at(pane, socket_for(paths, pane)?.as_deref())
 }
 /// Close the session's recorded pane after its agent has verifiably stopped.
 /// HERDR panes only, and only while nothing but the shell runs in them. tmux
@@ -148,11 +144,8 @@ pub fn close_pane_after_stop(paths: &Paths, pane: &str) -> (bool, Option<String>
     }
 }
 pub(super) fn relaunch(paths: &Paths, pane: &str, cwd: &str, command: &str) -> Result<()> {
-    if let Some(socket) = socket_for(paths, pane)? {
-        crate::terminal::relaunch_at(pane, cwd, command, Some(&socket))
-    } else {
-        crate::terminal::relaunch(pane, cwd, command)
-    }
+    let socket = socket_for(paths, pane)?;
+    crate::terminal::relaunch_at(pane, cwd, command, socket.as_deref())
 }
 
 pub(super) fn bind(paths: &Paths, pane: &str, binding: Binding) -> Result<()> {
@@ -248,22 +241,10 @@ fn instances_with_state(
         let turn_facts = rollout_turn_facts(&rollout);
         let activity = rollout_activity(&rollout);
         result.push(Instance {
-            tmux_only: false,
-            tmux_dead: false,
-            display_name: String::new(),
-            last_accessed: None,
-            archived: false,
-            inactive: false,
-            account: String::new(),
-            display_account: None,
-            block_reason: None,
             activity,
             turn_facts,
             detail: activity_detail(activity).into(),
-            warnings: vec![],
             shared_server: true,
-            server: None,
-            move_id: None,
             pane: record.target.clone(),
             tmux_session: target(&record.target)?.0.into(),
             pid,
@@ -276,6 +257,7 @@ fn instances_with_state(
             home: process_home(pid)?,
             binary: launch.binary,
             resume_options: launch.options,
+            ..Default::default()
         });
     }
     BINDINGS.retain_dir(&dir, &present.iter().map(|p| p.as_path()).collect());
@@ -653,13 +635,17 @@ pub(super) fn rebind(
     target(new)?;
     let from = binding_file(paths, old);
     let to = binding_file(paths, new);
-    if !from.exists() {
+    // The destination record, already published for this exact target, binding and socket.
+    let published = || -> Result<()> {
         let r: HerdrBinding = serde_json::from_slice(&fs::read(&to)?)?;
         ensure!(
             r.target == new && r.binding == *expected && r.socket.as_deref() == Some(socket),
             "HERDR_BINDING_MISMATCH"
         );
-        return Ok(());
+        Ok(())
+    };
+    if !from.exists() {
+        return published();
     }
     let mut r: HerdrBinding = serde_json::from_slice(&fs::read(&from)?)?;
     ensure!(
@@ -667,13 +653,7 @@ pub(super) fn rebind(
         "HERDR_BINDING_MISMATCH"
     );
     if to.exists() && from != to {
-        let other: HerdrBinding = serde_json::from_slice(&fs::read(&to)?)?;
-        ensure!(
-            other.target == new
-                && other.binding == *expected
-                && other.socket.as_deref() == Some(socket),
-            "HERDR_BINDING_MISMATCH"
-        );
+        published()?;
     }
     r.target = new.into();
     r.socket = Some(socket.into());
