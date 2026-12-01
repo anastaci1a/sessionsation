@@ -1116,12 +1116,12 @@ pub(crate) trait SessionInput {
 
 /// Per-session submit/queue/steer for a typed-input-only session row.
 pub(crate) fn apply_session_input<P: SessionInput>(
+    paths: &Paths,
     value: &mut Value,
     home: Option<&Path>,
-    terminal_enabled: bool,
 ) {
     let running = value["availability"] == "running";
-    let typed = super::terminal_reason(value, terminal_enabled);
+    let typed = super::terminal_reason(value, terminal::enabled(paths));
     let gates = P::gates(value, home);
     let mut modes: [(&str, Option<&str>, Option<String>); 3] = [
         ("submit", None, None),

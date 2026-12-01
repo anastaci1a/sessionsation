@@ -344,10 +344,7 @@ pub fn history_file(provider: ProviderId, home: &Path, conversation: &str) -> Op
 }
 /// Whether the provider supports observation at all (Gemini does not).
 pub fn supported(provider: ProviderId) -> Result<(), &'static str> {
-    match provider {
-        ProviderId::Gemini => Err(GEMINI_UNSUPPORTED),
-        _ => Ok(()),
-    }
+    Format::of(provider).map(|_| ()).ok_or(GEMINI_UNSUPPORTED)
 }
 
 #[cfg(test)]

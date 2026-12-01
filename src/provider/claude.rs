@@ -4,7 +4,7 @@
 //! limit-reset calls (contract 1.60.0), never `sessions/*.key`; otherwise it uses
 //! only `claude auth status --json`, session registry metadata, transcript header
 //! fields (sessionId/cwd/timestamp) and statusline rate-limit fields.
-use super::{Capability, ProviderCapabilities, ProviderId, no, yes};
+use super::{ProviderCapabilities, ProviderId, no, yes, yes_with};
 use crate::{
     catalog,
     config::{Config, LaunchPermissions},
@@ -76,12 +76,6 @@ const NO_RESTART: &str = "no verified Claude restart: stop the session, then res
 
 /// Revision 16: per-session support (hosted or opted-in live sessions).
 pub const INPUT_DELIVERY: &str = "hosted sessions (stream-json worker) and live sessions of accounts with live steering enabled (peer message); see each session's capabilities";
-fn input() -> Capability {
-    Capability {
-        supported: true,
-        reason: Some(INPUT_DELIVERY),
-    }
-}
 pub fn capabilities() -> ProviderCapabilities {
     ProviderCapabilities {
         enrollment: yes(),
@@ -93,47 +87,26 @@ pub fn capabilities() -> ProviderCapabilities {
         resume: yes(),
         rename: yes(),
         native_rename: no(LABEL_ONLY),
-        stop: Capability {
-            supported: true,
-            reason: Some(STOP),
-        },
+        stop: yes_with(STOP),
         restart: no(NO_RESTART),
-        account_switch: Capability {
-            supported: true,
-            reason: Some(ACCOUNT_SWITCH),
-        },
+        account_switch: yes_with(ACCOUNT_SWITCH),
         relocate: no(NATIVE_HOME_BOUND),
         move_space: no("HERDR space moves are verified only for Codex"),
-        archive: Capability {
-            supported: true,
-            reason: Some(NATIVE_ARCHIVE),
-        },
-        delete_session: Capability {
-            supported: true,
-            reason: Some(NATIVE_DELETE),
-        },
-        submit: input(),
-        queue: input(),
-        steer: input(),
+        archive: yes_with(NATIVE_ARCHIVE),
+        delete_session: yes_with(NATIVE_DELETE),
+        submit: yes_with(INPUT_DELIVERY),
+        queue: yes_with(INPUT_DELIVERY),
+        steer: yes_with(INPUT_DELIVERY),
         account_removal: yes(),
-        account_deletion: Capability {
-            supported: true,
-            reason: Some(
-                "managed homes: conversation history preserved, home and credentials deleted; adopted config directories are left in place and only the account record is removed",
-            ),
-        },
+        account_deletion: yes_with(
+            "managed homes: conversation history preserved, home and credentials deleted; adopted config directories are left in place and only the account record is removed",
+        ),
         account_rename: yes(),
-        account_logout: Capability {
-            supported: true,
-            reason: Some(crate::logout::CLAUDE_METHOD),
-        },
+        account_logout: yes_with(crate::logout::CLAUDE_METHOD),
         account_restart_server: no(super::NO_SERVER),
-        headless_delivery: Capability {
-            supported: true,
-            reason: Some(
-                "api send mode resume (stopped session) and mode new run claude -p headlessly; live sessions are refused",
-            ),
-        },
+        headless_delivery: yes_with(
+            "api send mode resume (stopped session) and mode new run claude -p headlessly; live sessions are refused",
+        ),
         account_limits: yes(),
         cross_provider_conversion: no("conversations are bound to their provider"),
     }

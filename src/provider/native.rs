@@ -21,6 +21,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// `$item` (called with the arguments, if any) of the native provider module of `$id`;
+/// Codex takes Claude's.
+macro_rules! native_member {
+    ($id:expr, $item:ident $( ( $($arg:expr),* ) )?) => {
+        match $id {
+            ProviderId::Gemini => gemini::$item$( ( $($arg),* ) )?,
+            ProviderId::Antigravity => antigravity::$item$( ( $($arg),* ) )?,
+            ProviderId::Claude | ProviderId::Codex => claude::$item$( ( $($arg),* ) )?,
+        }
+    };
+}
+
 pub const NATIVE: [ProviderId; 3] = [
     ProviderId::Claude,
     ProviderId::Gemini,
@@ -52,9 +64,7 @@ pub fn of(provider: &str) -> Option<ProviderId> {
     ProviderId::parse(provider).ok().filter(|p| is_native(*p))
 }
 pub fn require(provider: ProviderId) -> Result<ProviderId> {
-    if !is_native(provider) {
-        bail!("UNSUPPORTED_PROVIDER_OPERATION: {provider} accounts do not support this operation");
-    }
+    super::ops::require_account(provider, is_native(provider))?;
     Ok(provider)
 }
 /// Display name used in messages.
@@ -67,25 +77,13 @@ pub fn title(provider: ProviderId) -> &'static str {
     }
 }
 pub fn no_input_api(provider: ProviderId) -> &'static str {
-    match provider {
-        ProviderId::Gemini => gemini::NO_INPUT_API,
-        ProviderId::Antigravity => antigravity::NO_INPUT_API,
-        ProviderId::Claude | ProviderId::Codex => claude::NO_INPUT_API,
-    }
+    native_member!(provider, NO_INPUT_API)
 }
 pub fn label_only(provider: ProviderId) -> &'static str {
-    match provider {
-        ProviderId::Gemini => gemini::LABEL_ONLY,
-        ProviderId::Antigravity => antigravity::LABEL_ONLY,
-        ProviderId::Claude | ProviderId::Codex => claude::LABEL_ONLY,
-    }
+    native_member!(provider, LABEL_ONLY)
 }
 pub fn stripped_env(provider: ProviderId) -> &'static [&'static str] {
-    match provider {
-        ProviderId::Gemini => gemini::STRIPPED_ENV,
-        ProviderId::Antigravity => antigravity::STRIPPED_ENV,
-        ProviderId::Claude | ProviderId::Codex => claude::STRIPPED_ENV,
-    }
+    native_member!(provider, STRIPPED_ENV)
 }
 pub fn default_home(paths: &Paths, provider: ProviderId, name: &str) -> Result<PathBuf> {
     match provider {
@@ -155,11 +153,7 @@ pub fn deleted(paths: &Paths, provider: ProviderId, name: &str) -> Result<bool> 
         .any(|r| r.account_id == id && r.phase == "complete"))
 }
 pub fn command(provider: ProviderId, config: &Config, home: &Path) -> std::process::Command {
-    match provider {
-        ProviderId::Gemini => gemini::command(config, home),
-        ProviderId::Antigravity => antigravity::command(config, home),
-        ProviderId::Claude | ProviderId::Codex => claude::command(config, home),
-    }
+    native_member!(provider, command(config, home))
 }
 /// Bounded authentication probe: (problem code, non-identifying auth mode).
 pub async fn probe(
@@ -225,11 +219,7 @@ pub fn observe(
     id: &str,
     recorded: Option<&catalog::Attachment>,
 ) -> Observation {
-    match provider {
-        ProviderId::Gemini => gemini::observe(home, id, recorded),
-        ProviderId::Antigravity => antigravity::observe(home, id, recorded),
-        ProviderId::Claude | ProviderId::Codex => claude::observe(home, id, recorded),
-    }
+    native_member!(provider, observe(home, id, recorded))
 }
 /// Per-session `add_to_herdr` capability and reason.
 pub fn add_to_herdr_capability(
@@ -257,25 +247,13 @@ pub fn add_to_herdr_capability(
     }
 }
 pub fn find_transcript(provider: ProviderId, home: &Path, id: &str) -> Option<PathBuf> {
-    match provider {
-        ProviderId::Gemini => gemini::find_transcript(home, id),
-        ProviderId::Antigravity => antigravity::find_transcript(home, id),
-        ProviderId::Claude | ProviderId::Codex => claude::find_transcript(home, id),
-    }
+    native_member!(provider, find_transcript(home, id))
 }
 pub fn transcripts(provider: ProviderId, home: &Path) -> Vec<Transcript> {
-    match provider {
-        ProviderId::Gemini => gemini::transcripts(home),
-        ProviderId::Antigravity => antigravity::transcripts(home),
-        ProviderId::Claude | ProviderId::Codex => claude::transcripts(home),
-    }
+    native_member!(provider, transcripts(home))
 }
 pub fn live_sessions(provider: ProviderId, home: &Path) -> Result<Vec<Live>> {
-    match provider {
-        ProviderId::Gemini => gemini::live_sessions(home),
-        ProviderId::Antigravity => antigravity::live_sessions(home),
-        ProviderId::Claude | ProviderId::Codex => claude::live_sessions(home),
-    }
+    native_member!(provider, live_sessions(home))
 }
 /// A provider process (any mode) using this home.
 pub fn env_in_use(provider: ProviderId, config: &Config, home: &Path) -> bool {
@@ -313,9 +291,7 @@ pub fn without_history(session: &catalog::Session, observation: &Observation) ->
         && observation.transcript.is_none()
 }
 /// The preconditions of starting a session without history again (see [`without_history`]).
-pub fn ensure_fresh_start(session: &catalog::Session, observation: &Observation) -> Result<()> {
-    claude::launch::ensure_fresh_start(session, observation)
-}
+pub use claude::launch::ensure_fresh_start;
 pub async fn exec_new(
     paths: &Paths,
     provider: ProviderId,
@@ -453,7 +429,7 @@ pub(crate) fn native_observation(
     o
 }
 /// The non-empty arguments of a process (its command line, at most 64 KiB).
-pub(crate) fn arguments(pid: u32) -> Option<Vec<String>> {
+pub fn arguments(pid: u32) -> Option<Vec<String>> {
     let mut bytes = vec![];
     fs::File::open(format!("/proc/{pid}/cmdline"))
         .ok()?

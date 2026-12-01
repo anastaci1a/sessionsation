@@ -3,11 +3,12 @@ use crate::provider::{
     ProviderCapabilities, ProviderId, claude,
     ops::{
         ArchiveLayout, Enrollment, Facts, Headless, LiveSteering, Logout, ModelGrammar,
-        ProviderOps, Reader, Rekey, StopMethod, TerminalInput, TranscriptFormat,
+        ProviderOps, Reader, Rekey, StopMethod, TerminalInput, TranscriptFormat, empty_usage,
+        table_accessors,
     },
 };
 use crate::{config::Config, model::Account, paths::Paths};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::Path;
 
 pub struct Ops;
@@ -53,15 +54,7 @@ pub const FACTS: Facts = Facts {
     plan_names: &[],
 };
 impl ProviderOps for Ops {
-    fn id(&self) -> ProviderId {
-        ProviderId::Antigravity
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        super::capabilities()
-    }
-    fn facts(&self) -> &'static Facts {
-        &FACTS
-    }
+    table_accessors!(ProviderId::Antigravity);
     /// Stop: exactly while a verified Antigravity process runs the conversation.
     fn native_stop_reason(
         &self,
@@ -78,16 +71,8 @@ impl ProviderOps for Ops {
         }
     }
     fn add_session_input(&self, paths: &Paths, value: &mut Value, home: Option<&Path>) {
-        crate::messaging::claude_steer::typing::apply_session_input::<
-            crate::messaging::claude_steer::antigravity::Antigravity,
-        >(
-            value,
-            home,
-            crate::messaging::claude_steer::terminal::enabled(paths),
-        );
-    }
-    fn account_plan(&self, _a: &Account, _at: i64) -> Value {
-        Value::Null
+        use crate::messaging::claude_steer::{antigravity::Antigravity, typing};
+        typing::apply_session_input::<Antigravity>(paths, value, home);
     }
     /// No usage is reported (state `unsupported`).
     fn account_usage(
@@ -97,11 +82,6 @@ impl ProviderOps for Ops {
         _config: &Config,
         _at: i64,
     ) -> (Value, bool, String) {
-        (
-            json!({"short":null,"weekly":null,"observed_at":null,"exhausted":false,"state":"unsupported",
-                "source":super::USAGE_SOURCE,"semantics":super::USAGE_SEMANTICS}),
-            false,
-            "unsupported".into(),
-        )
+        empty_usage("unsupported", super::USAGE_SOURCE, super::USAGE_SEMANTICS)
     }
 }

@@ -11,8 +11,9 @@
 //! them onto the capability keys of `api capabilities` (unchanged). Refusals keep their
 //! exact texts: [`UNSUPPORTED`] is the bare code, [`unsupported`] the code with a detail,
 //!.
-use super::{Capability, ProviderCapabilities, ProviderId, antigravity, claude, codex, gemini};
+use super::{Capability, ProviderId, antigravity, claude, codex, gemini};
 use crate::{config::Config, model::Account, paths::Paths};
+use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
 
@@ -35,6 +36,13 @@ pub fn require(supported: bool, detail: impl std::fmt::Display) -> anyhow::Resul
         Err(unsupported(detail))
     }
 }
+/// The refusal of an operation `p` accounts do not support, unless `allowed`.
+pub fn require_account(p: ProviderId, allowed: bool) -> anyhow::Result<()> {
+    require(
+        allowed,
+        format_args!("{p} accounts do not support this operation"),
+    )
+}
 /// `Ok(())` when `supported`, else the bare refusal.
 pub fn require_bare(supported: bool) -> anyhow::Result<()> {
     if supported {
@@ -44,122 +52,63 @@ pub fn require_bare(supported: bool) -> anyhow::Result<()> {
     }
 }
 
-/// One public provider operation, one per [`ProviderCapabilities`] field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Op {
-    Enrollment,
-    AdoptConfigDir,
-    Login,
-    AuthStatus,
-    Usage,
-    New,
-    Resume,
-    Rename,
-    NativeRename,
-    Stop,
-    Restart,
-    AccountSwitch,
-    Relocate,
-    MoveSpace,
-    Archive,
-    DeleteSession,
-    Submit,
-    Queue,
-    Steer,
-    AccountRemoval,
-    AccountDeletion,
-    AccountRename,
-    AccountLogout,
-    AccountRestartServer,
-    HeadlessDelivery,
-    AccountLimits,
-    CrossProviderConversion,
-}
-
-/// Each [`Op`] and its key in `api capabilities` (`providers[].<key>`).
-pub const OP_KEYS: [(Op, &str); 27] = [
-    (Op::Enrollment, "enrollment"),
-    (Op::AdoptConfigDir, "adopt_config_dir"),
-    (Op::Login, "login"),
-    (Op::AuthStatus, "auth_status"),
-    (Op::Usage, "usage"),
-    (Op::New, "new"),
-    (Op::Resume, "resume"),
-    (Op::Rename, "rename"),
-    (Op::NativeRename, "native_rename"),
-    (Op::Stop, "stop"),
-    (Op::Restart, "restart"),
-    (Op::AccountSwitch, "account_switch"),
-    (Op::Relocate, "relocate"),
-    (Op::MoveSpace, "move_space"),
-    (Op::Archive, "archive"),
-    (Op::DeleteSession, "delete_session"),
-    (Op::Submit, "submit"),
-    (Op::Queue, "queue"),
-    (Op::Steer, "steer"),
-    (Op::AccountRemoval, "account_removal"),
-    (Op::AccountDeletion, "account_deletion"),
-    (Op::AccountRename, "account_rename"),
-    (Op::AccountLogout, "account_logout"),
-    (Op::AccountRestartServer, "account_restart_server"),
-    (Op::HeadlessDelivery, "headless_delivery"),
-    (Op::AccountLimits, "account_limits"),
-    (Op::CrossProviderConversion, "cross_provider_conversion"),
-];
-
-impl Op {
-    pub const ALL: [Op; 27] = {
-        let mut all = [Op::Enrollment; 27];
-        let mut i = 0;
-        while i < OP_KEYS.len() {
-            all[i] = OP_KEYS[i].0;
-            i += 1;
+/// The public provider operations in `api capabilities` order: each [`Op`], its
+/// [`ProviderCapabilities`] field and its capability key (the field's name).
+macro_rules! operations {
+    ($($(#[$doc:meta])* $op:ident => $field:ident,)+) => {
+        /// One public provider operation, one per [`ProviderCapabilities`] field.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Op { $($op,)+ }
+        /// Each [`Op`] and its key in `api capabilities` (`providers[].<key>`).
+        pub const OP_KEYS: [(Op, &str); 27] = [$((Op::$op, stringify!($field)),)+];
+        /// Explicit per-operation support. Never infer support from a provider name.
+        #[derive(Clone, Debug, Serialize)]
+        pub struct ProviderCapabilities { $($(#[$doc])* pub $field: Capability,)+ }
+        impl Op {
+            pub const ALL: [Op; 27] = [$(Op::$op,)+];
+            /// The capability key of this operation.
+            pub fn key(self) -> &'static str {
+                match self { $(Op::$op => stringify!($field),)+ }
+            }
         }
-        all
+        impl ProviderCapabilities {
+            /// The capability of one operation.
+            pub fn get(&self, op: Op) -> &Capability {
+                match op { $(Op::$op => &self.$field,)+ }
+            }
+        }
     };
-    /// The capability key of this operation.
-    pub fn key(self) -> &'static str {
-        OP_KEYS
-            .iter()
-            .find(|(op, _)| *op == self)
-            .map(|(_, key)| *key)
-            .unwrap_or_default()
-    }
 }
-
-impl ProviderCapabilities {
-    /// The capability of one operation.
-    pub fn get(&self, op: Op) -> &Capability {
-        match op {
-            Op::Enrollment => &self.enrollment,
-            Op::AdoptConfigDir => &self.adopt_config_dir,
-            Op::Login => &self.login,
-            Op::AuthStatus => &self.auth_status,
-            Op::Usage => &self.usage,
-            Op::New => &self.new,
-            Op::Resume => &self.resume,
-            Op::Rename => &self.rename,
-            Op::NativeRename => &self.native_rename,
-            Op::Stop => &self.stop,
-            Op::Restart => &self.restart,
-            Op::AccountSwitch => &self.account_switch,
-            Op::Relocate => &self.relocate,
-            Op::MoveSpace => &self.move_space,
-            Op::Archive => &self.archive,
-            Op::DeleteSession => &self.delete_session,
-            Op::Submit => &self.submit,
-            Op::Queue => &self.queue,
-            Op::Steer => &self.steer,
-            Op::AccountRemoval => &self.account_removal,
-            Op::AccountDeletion => &self.account_deletion,
-            Op::AccountRename => &self.account_rename,
-            Op::AccountLogout => &self.account_logout,
-            Op::AccountRestartServer => &self.account_restart_server,
-            Op::HeadlessDelivery => &self.headless_delivery,
-            Op::AccountLimits => &self.account_limits,
-            Op::CrossProviderConversion => &self.cross_provider_conversion,
-        }
-    }
+operations! {
+    Enrollment => enrollment,
+    AdoptConfigDir => adopt_config_dir,
+    Login => login,
+    AuthStatus => auth_status,
+    Usage => usage,
+    New => new,
+    Resume => resume,
+    Rename => rename,
+    NativeRename => native_rename,
+    Stop => stop,
+    Restart => restart,
+    AccountSwitch => account_switch,
+    Relocate => relocate,
+    MoveSpace => move_space,
+    Archive => archive,
+    DeleteSession => delete_session,
+    Submit => submit,
+    Queue => queue,
+    Steer => steer,
+    AccountRemoval => account_removal,
+    AccountDeletion => account_deletion,
+    AccountRename => account_rename,
+    /// Official sign-out of the stored login (reason names the mechanism).
+    AccountLogout => account_logout,
+    AccountRestartServer => account_restart_server,
+    /// Bounded headless execution through `api send` (Claude `claude -p`).
+    HeadlessDelivery => headless_delivery,
+    AccountLimits => account_limits,
+    CrossProviderConversion => cross_provider_conversion,
 }
 
 /// Who reads a provider's usage meter or redeems its rate-limit reset credits.
@@ -340,18 +289,23 @@ pub trait ProviderOps: Sync {
         self.capabilities().get(op).clone()
     }
     fn facts(&self) -> &'static Facts;
-    /// The `stop` capability reason of a native session row (`None` = stoppable now).
+    /// The `stop` capability reason of a native session row (`None` = stoppable now); by
+    /// default the table's.
     fn native_stop_reason(
         &self,
-        running: bool,
-        observed: Option<&claude::Observation>,
+        _running: bool,
+        _observed: Option<&claude::Observation>,
         caps: &ProviderCapabilities,
-    ) -> Option<&'static str>;
+    ) -> Option<&'static str> {
+        caps.stop.reason
+    }
     /// Add the provider's terminal-input fields (`input`, submit/queue/steer) to a native
     /// session row.
     fn add_session_input(&self, paths: &Paths, value: &mut Value, home: Option<&Path>);
-    /// The account's public `plan` object (contract 1.46.7).
-    fn account_plan(&self, a: &Account, at: i64) -> Value;
+    /// The account's public `plan` object (contract 1.46.7); none by default.
+    fn account_plan(&self, _a: &Account, _at: i64) -> Value {
+        Value::Null
+    }
     /// Usage in the shared account shape plus `source`/`semantics`; returns (usage,
     /// usage_fresh, usage_state).
     fn account_usage(
@@ -389,9 +343,30 @@ pub fn holds(provider: &str, f: impl FnOnce(&'static Facts) -> bool) -> bool {
     facts_of(provider).is_some_and(f)
 }
 
-/// Shared by the native providers whose stop reason is the capability table's.
-pub(super) fn table_stop_reason(caps: &ProviderCapabilities) -> Option<&'static str> {
-    caps.stop.reason
+/// The `id`, `capabilities` and `facts` of a provider's `ProviderOps`: `$id`, the parent
+/// module's table and the calling module's `FACTS`.
+macro_rules! table_accessors {
+    ($id:expr) => {
+        fn id(&self) -> ProviderId {
+            $id
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            super::capabilities()
+        }
+        fn facts(&self) -> &'static Facts {
+            &FACTS
+        }
+    };
+}
+pub(crate) use table_accessors;
+/// An account-usage answer without a reading: null windows, not fresh, in `state`.
+pub fn empty_usage(state: &str, source: &str, semantics: &str) -> (Value, bool, String) {
+    (
+        serde_json::json!({"short":null,"weekly":null,"observed_at":null,"exhausted":false,"state":state,
+            "source":source,"semantics":semantics}),
+        false,
+        state.into(),
+    )
 }
 /// The detail of the hosted-session refusal.
 pub const HOSTED_CLAUDE_ONLY: &str = "hosted sessions are Claude-only";

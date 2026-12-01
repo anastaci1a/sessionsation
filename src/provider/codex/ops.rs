@@ -1,9 +1,9 @@
 //! Codex's answers to `provider::ops`.
 use crate::provider::{
-    ProviderCapabilities, ProviderId, claude,
+    ProviderCapabilities, ProviderId,
     ops::{
         ArchiveLayout, Enrollment, Facts, Headless, LiveSteering, Logout, ModelGrammar,
-        ProviderOps, Reader, Rekey, StopMethod, TerminalInput, TranscriptFormat, table_stop_reason,
+        ProviderOps, Reader, Rekey, StopMethod, TerminalInput, TranscriptFormat, table_accessors,
     },
 };
 use crate::{config::Config, model::Account, paths::Paths};
@@ -57,24 +57,7 @@ pub const FACTS: Facts = Facts {
     ],
 };
 impl ProviderOps for Ops {
-    fn id(&self) -> ProviderId {
-        ProviderId::Codex
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        super::capabilities()
-    }
-    fn facts(&self) -> &'static Facts {
-        &FACTS
-    }
-    /// Codex sessions are not native rows; the table answers.
-    fn native_stop_reason(
-        &self,
-        _running: bool,
-        _observed: Option<&claude::Observation>,
-        caps: &ProviderCapabilities,
-    ) -> Option<&'static str> {
-        table_stop_reason(caps)
-    }
+    table_accessors!(ProviderId::Codex);
     /// Codex input goes through the supervisor's native queue; rows carry no terminal input.
     fn add_session_input(&self, _paths: &Paths, _value: &mut Value, _home: Option<&Path>) {}
     fn account_plan(&self, a: &Account, at: i64) -> Value {

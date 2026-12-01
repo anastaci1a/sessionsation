@@ -2,7 +2,7 @@
 //! (`daemon`), discovery/launch (`external`) and lifecycle modules; this file
 //! names what Codex supports so dispatch stays explicit.
 pub mod ops;
-use super::{Capability, ProviderCapabilities, no, yes};
+use super::{ProviderCapabilities, no, yes, yes_with};
 use crate::paths::Paths;
 use anyhow::Result;
 use std::path::PathBuf;
@@ -44,10 +44,7 @@ pub fn capabilities() -> ProviderCapabilities {
         account_removal: yes(),
         account_deletion: yes(),
         account_rename: yes(),
-        account_logout: Capability {
-            supported: true,
-            reason: Some(crate::logout::CODEX_METHOD),
-        },
+        account_logout: yes_with(crate::logout::CODEX_METHOD),
         account_restart_server: yes(),
         headless_delivery: no(
             "Codex delivery uses the verified native queue (submit/queue/steer/resume)",

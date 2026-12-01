@@ -9,10 +9,10 @@
 //! no live-session registry. Gemini reports no usage, so usage is unsupported
 //! (state `unsupported`, windows null, never 0%).
 use super::{
-    Capability, ProviderCapabilities, ProviderId,
+    ProviderCapabilities, ProviderId,
     claude::{Enrolled, Live, Observation, Transcript, environ, proc_start, regular_file},
     native::arguments,
-    no, yes,
+    no, yes, yes_with,
 };
 use crate::{
     catalog,
@@ -62,12 +62,6 @@ pub const NATIVE_HOME_BOUND: &str = "native session is bound to its account home
 pub const NO_HERDR_ATTACH: &str = "NO_NATIVE_ATTACH: Gemini CLI has no supported attach to a running session; stop it in its terminal, then use Start Session";
 pub const NO_INPUT_API: &str = "no supported native input API for a live Gemini session";
 pub const INPUT_DELIVERY: &str = "live sessions in a verified HERDR pane take typed input (terminal_input); queue needs experimental.modelSteering off and steer needs it on (account live-steering); see each session's capabilities";
-fn input() -> Capability {
-    Capability {
-        supported: true,
-        reason: Some(INPUT_DELIVERY),
-    }
-}
 pub const LABEL_ONLY: &str =
     "label is a Sessionsation catalog label; Gemini CLI has no native session rename";
 const NO_LIFECYCLE: &str = "no verified Gemini process lifecycle control; stop it in its terminal";
@@ -79,12 +73,9 @@ pub fn capabilities() -> ProviderCapabilities {
         enrollment: yes(),
         adopt_config_dir: no("Gemini homes are created and owned by sessionsation"),
         login: yes(),
-        auth_status: Capability {
-            supported: true,
-            reason: Some(
-                "file-based: credential files present and an active Google account recorded; validity is not checked without a network call",
-            ),
-        },
+        auth_status: yes_with(
+            "file-based: credential files present and an active Google account recorded; validity is not checked without a network call",
+        ),
         usage: no(USAGE_UNSUPPORTED),
         new: yes(),
         resume: yes(),
@@ -95,36 +86,21 @@ pub fn capabilities() -> ProviderCapabilities {
         account_switch: no(NATIVE_HOME_BOUND),
         relocate: no(NATIVE_HOME_BOUND),
         move_space: no("HERDR space moves are verified only for Codex"),
-        archive: Capability {
-            supported: true,
-            reason: Some(super::claude::NATIVE_ARCHIVE),
-        },
-        delete_session: Capability {
-            supported: true,
-            reason: Some(super::claude::NATIVE_DELETE),
-        },
-        submit: input(),
-        queue: input(),
-        steer: input(),
+        archive: yes_with(super::claude::NATIVE_ARCHIVE),
+        delete_session: yes_with(super::claude::NATIVE_DELETE),
+        submit: yes_with(INPUT_DELIVERY),
+        queue: yes_with(INPUT_DELIVERY),
+        steer: yes_with(INPUT_DELIVERY),
         account_removal: yes(),
-        account_deletion: Capability {
-            supported: true,
-            reason: Some(
-                "managed homes: conversation history preserved, home and credentials deleted",
-            ),
-        },
+        account_deletion: yes_with(
+            "managed homes: conversation history preserved, home and credentials deleted",
+        ),
         account_rename: yes(),
-        account_logout: Capability {
-            supported: true,
-            reason: Some(crate::logout::GEMINI_METHOD),
-        },
+        account_logout: yes_with(crate::logout::GEMINI_METHOD),
         account_restart_server: no(super::NO_SERVER),
-        headless_delivery: Capability {
-            supported: true,
-            reason: Some(
-                "api send mode resume (stopped session) and mode new run gemini -p headlessly; live sessions are refused",
-            ),
-        },
+        headless_delivery: yes_with(
+            "api send mode resume (stopped session) and mode new run gemini -p headlessly; live sessions are refused",
+        ),
         account_limits: no(USAGE_UNSUPPORTED),
         cross_provider_conversion: no("conversations are bound to their provider"),
     }

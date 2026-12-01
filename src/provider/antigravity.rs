@@ -16,10 +16,10 @@
 //! creates an empty conversation with a bounded headless run that sends no
 //! prompt (`--input-format stream-json` with empty input) and then opens it.
 use super::{
-    Capability, ProviderCapabilities, ProviderId,
+    ProviderCapabilities, ProviderId,
     claude::{Enrolled, Live, Observation, Transcript, environ, proc_start, regular_file},
     native::arguments,
-    no, yes,
+    no, yes, yes_with,
 };
 use crate::{
     catalog,
@@ -87,64 +87,39 @@ const NO_RESTART: &str =
 /// Bound for the empty run that creates a new conversation (no prompt is sent).
 pub const ALLOCATE_SECONDS: u64 = 30;
 
-fn input() -> Capability {
-    Capability {
-        supported: true,
-        reason: Some(INPUT_DELIVERY),
-    }
-}
-
 pub fn capabilities() -> ProviderCapabilities {
     ProviderCapabilities {
         enrollment: yes(),
         adopt_config_dir: no("Antigravity homes are created and owned by sessionsation"),
         login: yes(),
-        auth_status: Capability {
-            supported: true,
-            reason: Some(
-                "file-based: the agy OAuth token file is present (stat only); validity is not checked without a network call",
-            ),
-        },
+        auth_status: yes_with(
+            "file-based: the agy OAuth token file is present (stat only); validity is not checked without a network call",
+        ),
         usage: no(USAGE_UNSUPPORTED),
         new: yes(),
         resume: yes(),
         rename: yes(),
         native_rename: no(LABEL_ONLY),
-        stop: Capability {
-            supported: true,
-            reason: Some(STOP),
-        },
+        stop: yes_with(STOP),
         restart: no(NO_RESTART),
         account_switch: no(NATIVE_HOME_BOUND),
         relocate: no(NATIVE_HOME_BOUND),
         move_space: no("HERDR space moves are verified only for Codex"),
-        archive: Capability {
-            supported: true,
-            reason: Some(ARCHIVE),
-        },
-        delete_session: Capability {
-            supported: true,
-            reason: Some(DELETE),
-        },
-        submit: input(),
-        queue: input(),
-        steer: input(),
+        archive: yes_with(ARCHIVE),
+        delete_session: yes_with(DELETE),
+        submit: yes_with(INPUT_DELIVERY),
+        queue: yes_with(INPUT_DELIVERY),
+        steer: yes_with(INPUT_DELIVERY),
         account_removal: yes(),
-        account_deletion: Capability {
-            supported: true,
-            reason: Some(
-                "managed homes: conversation history preserved, home and credentials deleted",
-            ),
-        },
+        account_deletion: yes_with(
+            "managed homes: conversation history preserved, home and credentials deleted",
+        ),
         account_rename: yes(),
         account_logout: no(NO_LOGOUT),
         account_restart_server: no(super::NO_SERVER),
-        headless_delivery: Capability {
-            supported: true,
-            reason: Some(
-                "api send mode resume (stopped session) and mode new run agy -p with stream-json input and --print-timeout; live sessions are refused",
-            ),
-        },
+        headless_delivery: yes_with(
+            "api send mode resume (stopped session) and mode new run agy -p with stream-json input and --print-timeout; live sessions are refused",
+        ),
         account_limits: no(USAGE_UNSUPPORTED),
         cross_provider_conversion: no("conversations are bound to their provider"),
     }
@@ -241,9 +216,7 @@ pub fn prelaunch_gate(home: &Path) -> Result<()> {
 }
 /// Interactive login: agy itself in the account environment. A signed-out agy
 /// offers "Google OAuth", prints the Google URL and reads the pasted code.
-pub fn login_command(config: &Config, home: &Path) -> std::process::Command {
-    command(config, home)
-}
+pub use command as login_command;
 
 // ---------------------------------------------------------------- discovery
 
@@ -821,9 +794,7 @@ pub fn queue_mode(home: &Path, args: Option<&[String]>) -> (Option<QueueMode>, &
     }
 }
 /// The command line of a live process (for its `--settings`).
-pub fn process_arguments(pid: u32) -> Option<Vec<String>> {
-    arguments(pid)
-}
+pub use super::native::arguments as process_arguments;
 
 // ----------------------------------------------------------------- accounts
 

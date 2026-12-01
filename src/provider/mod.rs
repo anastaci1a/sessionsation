@@ -128,22 +128,12 @@ impl AccountRef {
     }
     /// Accept only the given provider for an operation it alone implements.
     pub fn require(&self, provider: ProviderId) -> Result<&str> {
-        if self.provider != provider {
-            bail!(
-                "UNSUPPORTED_PROVIDER_OPERATION: {} accounts do not support this operation",
-                self.provider
-            );
-        }
+        ops::require_account(self.provider, self.provider == provider)?;
         Ok(&self.name)
     }
     /// Accept only the supervised provider (Codex), with [`Self::require`]'s refusal.
     pub fn require_supervised(&self) -> Result<&str> {
-        if !ops::facts(self.provider).supervised {
-            bail!(
-                "UNSUPPORTED_PROVIDER_OPERATION: {} accounts do not support this operation",
-                self.provider
-            );
-        }
+        ops::require_account(self.provider, ops::facts(self.provider).supervised)?;
         Ok(&self.name)
     }
 }
@@ -282,43 +272,17 @@ pub const fn no(reason: &'static str) -> Capability {
         reason: Some(reason),
     }
 }
+/// Supported, with the reason that explains how.
+pub const fn yes_with(reason: &'static str) -> Capability {
+    Capability {
+        supported: true,
+        reason: Some(reason),
+    }
+}
+pub use ops::ProviderCapabilities;
 
 /// Why a provider has no shared app-server to restart.
 pub const NO_SERVER: &str = "only Codex accounts run a shared app-server";
-
-/// Explicit per-operation support. Never infer support from a provider name.
-#[derive(Clone, Debug, Serialize)]
-pub struct ProviderCapabilities {
-    pub enrollment: Capability,
-    pub adopt_config_dir: Capability,
-    pub login: Capability,
-    pub auth_status: Capability,
-    pub usage: Capability,
-    pub new: Capability,
-    pub resume: Capability,
-    pub rename: Capability,
-    pub native_rename: Capability,
-    pub stop: Capability,
-    pub restart: Capability,
-    pub account_switch: Capability,
-    pub relocate: Capability,
-    pub move_space: Capability,
-    pub archive: Capability,
-    pub delete_session: Capability,
-    pub submit: Capability,
-    pub queue: Capability,
-    pub steer: Capability,
-    pub account_removal: Capability,
-    pub account_deletion: Capability,
-    pub account_rename: Capability,
-    /// Official sign-out of the stored login (reason names the mechanism).
-    pub account_logout: Capability,
-    pub account_restart_server: Capability,
-    /// Bounded headless execution through `api send` (Claude `claude -p`).
-    pub headless_delivery: Capability,
-    pub account_limits: Capability,
-    pub cross_provider_conversion: Capability,
-}
 
 pub fn capabilities(provider: ProviderId) -> ProviderCapabilities {
     match provider {

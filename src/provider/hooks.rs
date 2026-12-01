@@ -17,10 +17,14 @@ pub const ANTIGRAVITY_METHOD: &str =
 
 /// `(method, required)` of a provider's events.
 fn method(provider: ProviderId) -> Option<(&'static str, bool)> {
-    match provider {
-        ProviderId::Claude => Some(("settings_hooks", true)),
-        ProviderId::Codex | ProviderId::Antigravity => Some(("supervisor", false)),
-        ProviderId::Gemini => None,
+    let hook = |s| (if s == "hook" { "settings_hooks" } else { s }, s == "hook");
+    super::events::source(provider).map(hook)
+}
+/// An install answer's `changed` and `already_installed`; status rows carry neither.
+fn install_fields(row: &mut Value, outcome: Option<(bool, bool)>) {
+    if let Some((changed, already)) = outcome {
+        row["changed"] = json!(changed);
+        row["already_installed"] = json!(already);
     }
 }
 
@@ -49,10 +53,7 @@ fn claude_row(paths: &crate::paths::Paths, name: &str, install: bool) -> Value {
                 "not installed yet: the next launch on this account or api hooks install adds them"
             )
         };
-        if let Some(changed) = changed {
-            row["changed"] = json!(changed);
-            row["already_installed"] = json!(!changed);
-        }
+        install_fields(&mut row, changed.map(|c| (c, !c)));
         Ok(row)
     };
     attempt().unwrap_or_else(|e| {
@@ -63,10 +64,7 @@ fn claude_row(paths: &crate::paths::Paths, name: &str, install: bool) -> Value {
         row["user_hooks"] = Value::Null;
         row["last_event_at"] = Value::Null;
         row["reason"] = json!(format!("{e:#}").chars().take(300).collect::<String>());
-        if install {
-            row["changed"] = json!(false);
-            row["already_installed"] = json!(false);
-        }
+        install_fields(&mut row, install.then_some((false, false)));
         row
     })
 }
@@ -80,10 +78,7 @@ fn row(paths: &crate::paths::Paths, provider: ProviderId, name: &str, install: b
                 "method":method,"required":required,"events":Value::Null,"installed":true,
                 "missing_events":[],"stale_events":[],"user_hooks":Value::Null,"last_event_at":Value::Null,
                 "reason":if provider == ProviderId::Codex {CODEX_METHOD} else {ANTIGRAVITY_METHOD}});
-            if install {
-                r["changed"] = json!(false);
-                r["already_installed"] = json!(true);
-            }
+            install_fields(&mut r, install.then_some((false, true)));
             r
         }
         (_, None) => {
@@ -91,10 +86,7 @@ fn row(paths: &crate::paths::Paths, provider: ProviderId, name: &str, install: b
                 "method":Value::Null,"required":false,"events":Value::Null,"installed":false,
                 "missing_events":Value::Null,"stale_events":Value::Null,"user_hooks":Value::Null,
                 "last_event_at":Value::Null,"reason":super::conversation::GEMINI_UNSUPPORTED});
-            if install {
-                r["changed"] = json!(false);
-                r["already_installed"] = json!(false);
-            }
+            install_fields(&mut r, install.then_some((false, false)));
             r
         }
     }

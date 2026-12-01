@@ -3,11 +3,12 @@ use crate::provider::{
     ProviderCapabilities, ProviderId, claude,
     ops::{
         ArchiveLayout, Enrollment, Facts, Headless, LiveSteering, Logout, ModelGrammar,
-        ProviderOps, Reader, Rekey, StopMethod, TerminalInput, TranscriptFormat,
+        ProviderOps, Reader, Rekey, StopMethod, TerminalInput, TranscriptFormat, empty_usage,
+        table_accessors,
     },
 };
 use crate::{config::Config, model::Account, paths::Paths};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::Path;
 
 pub struct Ops;
@@ -50,15 +51,7 @@ pub const FACTS: Facts = Facts {
     plan_names: &[("pro", "Claude Pro")],
 };
 impl ProviderOps for Ops {
-    fn id(&self) -> ProviderId {
-        ProviderId::Claude
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        super::capabilities()
-    }
-    fn facts(&self) -> &'static Facts {
-        &FACTS
-    }
+    table_accessors!(ProviderId::Claude);
     /// Stop (1.59.0): exactly while a verified, registered interactive process runs it.
     fn native_stop_reason(
         &self,
@@ -105,12 +98,7 @@ impl ProviderOps for Ops {
                 let (usage, fresh, state) = super::project_usage(&home, at);
                 (usage, fresh, state.into())
             }
-            Err(_) => (
-                json!({"short":null,"weekly":null,"observed_at":null,"exhausted":false,"state":"error",
-                    "source":super::USAGE_SOURCE,"semantics":super::USAGE_SEMANTICS}),
-                false,
-                "error".into(),
-            ),
+            Err(_) => empty_usage("error", super::USAGE_SOURCE, super::USAGE_SEMANTICS),
         }
     }
 }
