@@ -208,3 +208,221 @@ fn the_sweep_fails_a_queued_job_its_worker_left() {
     assert_eq!(load(&paths, "young").phase, "queued");
     assert_eq!(load(&paths, "waiting").phase, "waiting_for_idle");
 }
+
+/// The sweep with its starts recorded instead of spawned.
+fn sweep(paths: &Paths) -> Vec<String> {
+    let started = std::sync::Mutex::new(Vec::new());
+    sweep_jobs_with(paths, |_, id| {
+        started.lock().unwrap().push(id.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    started.into_inner().unwrap()
+}
+fn failed_not_started(paths: &Paths, id: &str) {
+    let job = load(paths, id);
+    assert_eq!(
+        (job.phase.as_str(), job.detail.as_str()),
+        ("failed", NOT_STARTED),
+        "{id}"
+    );
+}
+
+/// One start per conversation per sweep, the newest; an older one, one beside another pending
+/// job, and one too old (120 s) or past its stop `expires_at` fail without a start.
+#[test]
+fn the_sweep_starts_only_the_newest_young_unstarted_job_alone_on_its_conversation() {
+    let now = daemon::now();
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    queued(&paths, "older", "terminate", now - 40);
+    queued(&paths, "newer", "terminate", now - 20);
+    assert_eq!(sweep(&paths), ["newer"]);
+    failed_not_started(&paths, "older");
+    assert_eq!(load(&paths, "newer").phase, "queued");
+
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    queued(&paths, "pending", "terminate", now);
+    queued(&paths, "beside", "terminate", now - 30);
+    assert!(sweep(&paths).is_empty());
+    failed_not_started(&paths, "beside");
+    assert_eq!(load(&paths, "pending").phase, "queued");
+
+    for (kind, created, expires) in [("account", now - 200, 0), ("terminate", now - 60, now - 1)] {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+        queued(&paths, "late", kind, created);
+        let mut job = load(&paths, "late");
+        job.expires_at = expires;
+        save_job(&paths, &job).unwrap();
+        assert!(sweep(&paths).is_empty(), "{kind}");
+        failed_not_started(&paths, "late");
+    }
+}
+
+/// A slow worker that is alive (its `handoff-worker --job ID` argv is visible, no lock yet) is
+/// left alone: the sweep neither starts nor fails it, a repeat joins it without a second worker
+/// and a cancel is left for it to read.
+#[tokio::test]
+async fn a_slow_live_worker_is_left_alone_by_the_sweep_the_enqueue_and_cancel() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    queued(&paths, "slow", "terminate", daemon::now() - 30);
+    let mut worker = std::process::Command::new("sh")
+        .args(["-c", "read x", "handoff-worker", "--job", "slow"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lock = jobs_dir(&paths).unwrap().join("slow.worker-lock");
+    assert!(sweep(&paths).is_empty());
+    assert_eq!(load(&paths, "slow").phase, "queued");
+    let job = load(&paths, "slow");
+    let opts = MoveOptions::default();
+    let policy = EnqueuePolicy::default();
+    let joined = enqueue_with_id(
+        &paths,
+        job.source,
+        &job.target,
+        opts,
+        None,
+        "terminate",
+        policy,
+    );
+    assert_eq!(joined.unwrap().id, "slow");
+    assert!(!lock.exists(), "no second worker was started");
+    cancel_move(&paths, "slow").unwrap();
+    assert!(lock.with_extension("cancel").exists());
+    assert_eq!(load(&paths, "slow").phase, "queued");
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+}
+
+/// A job whose worker died past `queued` (`waiting_for_idle`): a request on its conversation
+/// fails it as the worker would have; a saved switch's join-only request still answers
+/// SESSION_STATE_UNVERIFIED (1.73.9); one that changed something is named for recover, and a
+/// cancel of it is refused before any cancel request is written (inside the grace: wait).
+#[test]
+fn a_dead_worker_past_queued_is_failed_or_named_for_recover() {
+    let now = daemon::now();
+    let setup = |id: &str, created: i64, archived: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+        queued(&paths, id, "terminate", created);
+        let mut job = load(&paths, id);
+        (job.phase, job.source_archived) = ("waiting_for_idle".into(), archived);
+        save_job(&paths, &job).unwrap();
+        worker_lock(&paths, id).unwrap();
+        (d, paths, job)
+    };
+    let enqueue = |paths: &Paths, job: &Job, join_only: bool| {
+        let policy = EnqueuePolicy {
+            join_only,
+            ..Default::default()
+        };
+        let (opts, source) = (MoveOptions::default(), job.source.clone());
+        let r = enqueue_with_id(paths, source, &job.target, opts, None, "terminate", policy);
+        format!("{:#}", r.unwrap_err())
+    };
+    let (_d, paths, job) = setup("dead", now - 60, false);
+    assert_eq!(enqueue(&paths, &job, true), "SESSION_STATE_UNVERIFIED");
+    assert_eq!(load(&paths, "dead").phase, "failed");
+
+    let (_d, paths, job) = setup("archived", now - 60, true);
+    let refused = enqueue(&paths, &job, false);
+    assert!(
+        refused.ends_with("its worker is gone: api recover archived"),
+        "{refused}"
+    );
+    assert_eq!(load(&paths, "archived").phase, "waiting_for_idle");
+    let refused = format!("{:#}", cancel_move(&paths, "archived").unwrap_err());
+    assert!(
+        refused.ends_with("recover must undo: api recover archived"),
+        "{refused}"
+    );
+    let cancel = jobs_dir(&paths).unwrap().join("archived.cancel");
+    assert!(!cancel.exists());
+
+    let (_d, paths, _) = setup("young", now, true);
+    let refused = format!("{:#}", cancel_move(&paths, "young").unwrap_err());
+    assert!(
+        refused.ends_with("wait 10 s, then api recover young"),
+        "{refused}"
+    );
+}
+
+/// `api respond ID no` to a non-stop job no worker runs settles it as declined at once.
+#[test]
+fn a_no_to_a_workerless_move_question_settles_it_declined() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    queued(&paths, "ask", "account", daemon::now() - 60);
+    let mut job = load(&paths, "ask");
+    (job.phase, job.confirmation_seq) = ("awaiting_risk_approval".into(), 1);
+    save_job(&paths, &job).unwrap();
+    respond_move_sequence(&paths, "ask", false, Some(1)).unwrap();
+    let job = load(&paths, "ask");
+    assert_eq!(
+        (job.phase.as_str(), job.detail.as_str()),
+        ("cancelled", DECLINED)
+    );
+}
+
+/// A no to a workerless question whose job recover must undo is refused before `.response`.
+#[test]
+fn a_no_to_a_job_recover_must_undo_writes_no_response() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    queued(&paths, "ask", "account", daemon::now() - 60);
+    let mut job = load(&paths, "ask");
+    (job.phase, job.confirmation_seq) = ("awaiting_risk_approval".into(), 1);
+    job.source_archived = true;
+    save_job(&paths, &job).unwrap();
+    let refused = format!(
+        "{:#}",
+        respond_move_sequence(&paths, "ask", false, Some(1)).unwrap_err()
+    );
+    assert!(refused.ends_with("api recover ask"), "{refused}");
+    assert!(!jobs_dir(&paths).unwrap().join("ask.response").exists());
+    assert_eq!(load(&paths, "ask").phase, "awaiting_risk_approval");
+}
+
+/// Jobs without a conversation id are told apart by pane; a busy `queue.lock` skips the tick.
+#[test]
+fn the_sweep_keys_by_pane_without_a_conversation_and_skips_a_busy_queue_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    for (id, pane) in [("a", "%1"), ("b", "%2")] {
+        queued(&paths, id, "terminate", daemon::now() - 20);
+        let mut job = load(&paths, id);
+        (job.source.thread_id, job.source.pane) = (String::new(), pane.into());
+        save_job(&paths, &job).unwrap();
+    }
+    let queue = jobs_dir(&paths).unwrap().join("queue.lock");
+    let held = crate::paths::lock_existing_parent(&queue).unwrap();
+    assert!(sweep(&paths).is_empty(), "a busy queue.lock skips the tick");
+    assert_eq!(load(&paths, "a").phase, "queued");
+    drop(held);
+    let mut started = sweep(&paths);
+    started.sort();
+    assert_eq!(started, ["a", "b"]);
+}
+
+/// A queued job's worker outlasts a brief probe of its lock (it then runs, here failing).
+#[tokio::test]
+async fn a_worker_retries_past_a_brief_probe_of_its_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    queued(&paths, "probed", "pause", daemon::now());
+    let probe = worker_lock(&paths, "probed").unwrap();
+    probe.try_lock_exclusive().unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(probe);
+    });
+    let ran = movement::worker(&paths, "probed").await;
+    release.join().unwrap();
+    let error = format!("{:#}", ran.unwrap_err());
+    assert!(!error.contains("already has a worker"), "{error}");
+    assert_ne!(load(&paths, "probed").phase, "queued");
+}

@@ -547,9 +547,10 @@ waiting for an answer that can still be given (`awaiting_*`: a stop before `expi
 caused by a queued job of the conversation does too (also `SESSION_ACTIVE` and
 `OPERATION_POLICY_CONFLICT`, codes unchanged), adding for one waiting for an answer
 `it waits for an answer: api respond ID yes|no --sequence N before expires_at T`.
-Since 1.73.13 a handoff job whose worker is gone (read `failed`, its journal unfinished) is
-listed with `unresolved:true` and `resolve` `api recover ID`, and its refusals end
-`its worker is gone: api recover ID` (codes unchanged). A
+Since 1.73.13 `unresolved:true` also marks a handoff job whose worker is gone (its journal
+unfinished, read `phase:"failed"`): `resolve` is `api recover ID`, and the refusals it causes
+stay `SESSION_OPERATION_IN_PROGRESS` (not `RECOVERY_UNRESOLVED`) and end
+`its worker is gone: api recover ID`. A
 refusal by a concurrent admission whose operation is not journaled yet says it cannot be named.
 
 ### Session meters and session id
@@ -622,13 +623,20 @@ so closing a requesting viewer does not stop their work. v1 operations wait for
 positive idle state, send no steer and do not automatically continue work.
 Risk/background-stop consent is separate. `api respond OPERATION-ID yes|no
 --sequence CURRENT-SEQUENCE` rejects stale confirmations. `api cancel-operation
-OPERATION-ID` requests cancellation before an unsafe transition. Since 1.73.13 it settles a
-handoff job no worker runs at once (`cancelled`), or refuses naming `api recover ID` when the
-job changed something recover must undo. A handoff job journaled `queued` that no worker ever
-took is started by a repeat of the same request (which joins it) or once by the supervisor sweep
-after the 10 s start grace; a `queued` job still left without a worker fails "The handoff worker
-stopped before the job started; nothing was stopped or changed." (one whose source pane died is
-left to recover).
+OPERATION-ID` requests cancellation before an unsafe transition. Since 1.73.13 a cancel, or a
+`respond ... no`, of a handoff job no worker runs settles it at once (`cancelled`); one that
+changed something recover must undo is refused before anything is written, naming
+`api recover ID` (inside the 10 s start grace: wait, then recover). A new request on a
+conversation whose job lost its worker fails that job as its worker would have, unless recover
+must undo its changes: then it is refused with `api recover ID`, since a second job would act
+on half-moved history (before 1.73.13 it was admitted). `api retry` recovers such a job first.
+Admission may settle an expired stop confirmation (as declined) and then admit. A handoff job
+journaled `queued` that no worker ever took is started by a repeat of the same request (which
+joins it) or by the supervisor sweep after the 10 s start grace, the newest of its conversation
+only, at most 120 s after `created_at` and, for a stop, before `expires_at`; otherwise, even
+when its source pane died, it fails "The handoff worker stopped before the job started; nothing
+was stopped or changed. Request it again if it is still wanted." A `queued` job whose worker
+took its lock and is gone fails the same way, unless its source pane died (recover).
 
 `api operations` lists v1 lifecycle, launch, resume, compaction, model-change,
 account-rename, reset-credit, auto-start and local account deletion operations; it

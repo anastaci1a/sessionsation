@@ -1097,8 +1097,14 @@ pub(super) async fn stop_source(
 
 pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
     let lock = worker_lock(paths, id)?;
-    lock.try_lock_exclusive()
-        .context("this move already has a worker")?;
+    // 1.73.13: a brief probe of the lock (a reader, a settle) must not end a queued job's worker.
+    let mut tries = 0; // about 1 s of 50 ms tries
+    while let Err(e) = crate::paths::try_lock_brief(&lock) {
+        tries += 1;
+        if tries > 20 || !load_job(paths, id).is_ok_and(|j| j.phase == "queued") {
+            return Err(e).context("this move already has a worker");
+        }
+    }
     let mut job = load_job(paths, id)?;
     if let Some(mode) = job.permissions {
         crate::config::override_launch_permissions(mode);

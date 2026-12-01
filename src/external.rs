@@ -1792,23 +1792,42 @@ fn start_again(paths: &Paths, id: &str) -> Result<()> {
     spawn_worker(paths, id)
 }
 /// 1.73.13 (supervisor sweep, as 1.73.3 for conversation operations): a `queued` job whose
-/// worker is gone past the start grace gets one more worker if none ever took it and no other
-/// job holds its conversation; otherwise it fails as its worker would have (one that changed
-/// something or whose source pane died is left to recover).
+/// worker is gone past the start grace gets one more worker if none ever took it, it is the
+/// newest such job of its conversation, no other job holds the conversation and it is
+/// [`Job::startable`]; otherwise it fails as its worker would have (one that changed something
+/// or whose source pane died is left to recover). Only then is `queue.lock` tried; a busy lock
+/// skips the tick.
 pub fn sweep_jobs(paths: &Paths) -> Result<()> {
-    let _queue = crate::paths::lock_existing_parent(&jobs_dir(paths)?.join("queue.lock"))?;
-    let listed = jobs(paths)?;
+    sweep_jobs_with(paths, start_again)
+}
+fn sweep_jobs_with(paths: &Paths, start: impl Fn(&Paths, &str) -> Result<()>) -> Result<()> {
+    if !jobs(paths)?.iter().any(|j| j.stalled) {
+        return Ok(());
+    }
+    let queue = crate::paths::lock_file(&jobs_dir(paths)?.join("queue.lock"))?;
+    if crate::paths::try_lock_brief(&queue).is_err() {
+        return Ok(());
+    }
+    let listed = jobs(paths)?; // newest first
+    let mut handled = std::collections::HashSet::new();
     for job in listed.iter().filter(|j| j.stalled) {
         let Ok(raw) = load_job(paths, &job.id) else {
             continue;
         };
-        let thread = &raw.source.thread_id;
+        // A conversation, or the pane of a job with no conversation id.
+        let key = |j: &Job| {
+            (
+                j.source.thread_id.clone(),
+                j.source.thread_id.is_empty().then(|| j.source.pane.clone()),
+            )
+        };
+        let newest = raw.phase != "queued" || handled.insert(key(&raw));
         let other = listed
             .iter()
-            .any(|o| o.id != raw.id && o.pending() && &o.source.thread_id == thread);
+            .any(|o| o.id != raw.id && o.pending() && key(o) == key(&raw));
         let fresh = unstarted(paths, &raw);
-        if fresh && !other {
-            let _ = start_again(paths, &raw.id);
+        if fresh && newest && !other && raw.startable() {
+            let _ = start(paths, &raw.id);
         } else if raw.phase == "queued" && (fresh || !raw.worker_recovers(paths)) {
             settle_job(paths, &mut raw.clone(), "failed", NOT_STARTED, |j| {
                 j.phase == "queued"
@@ -1839,7 +1858,7 @@ fn unattended(paths: &Paths, job: &Job, settle: Option<&str>) -> Result<()> {
         let Some(detail) = settle else {
             return Ok(());
         };
-        ensure!(!job.needs_rollback(), "{}", job.blocker().message());
+        undoes_nothing(job)?;
         let phase = &job.phase;
         settle_job(paths, &mut job.clone(), "cancelled", detail, |j| {
             &j.phase == phase
@@ -1853,6 +1872,22 @@ fn unattended(paths: &Paths, job: &Job, settle: Option<&str>) -> Result<()> {
     if load_job(paths, &job.id)?.awaits_answer() {
         spawn_worker(paths, &job.id)?;
     }
+    Ok(())
+}
+/// 1.73.13: a job no worker runs that changed something only recover may settle (a no or a
+/// cancel is refused); inside the start grace its worker may still be starting.
+fn undoes_nothing(job: &Job) -> Result<()> {
+    let idle = job.pending() && !job.awaits_answer() && !handoff_worker_alive(&job.id);
+    let wait = if job.past_start_grace() {
+        ""
+    } else {
+        "wait 10 s, then "
+    };
+    let (id, kind, phase) = (&job.id, job.blocker().kind, &job.phase);
+    ensure!(
+        !idle || !job.needs_rollback(),
+        "SESSION_OPERATION_IN_PROGRESS: operation {id} ({kind}, phase {phase}) changed something recover must undo: {wait}api recover {id}"
+    );
     Ok(())
 }
 /// [`settle_expired`] (as `detail`) once `due` holds for the journaled job under its free worker
@@ -2208,21 +2243,23 @@ fn enqueue_with_id(
     {
         let held = existing.blocker();
         let raw = load_job(paths, &existing.id)?;
-        // 1.73.13: no job is left queued without a worker. A repeat joins one none ever took
-        // and starts it; another whose worker is gone fails as that worker would have.
+        // 1.73.13: no job is left queued without a worker. A repeat joins one none ever took (if
+        // still startable) and starts it; another whose worker is gone fails as that worker
+        // would have, unless recover must undo its changes (no new job beside those).
         let fresh = unstarted(paths, &raw);
-        let joins = automatic_id.is_none() && same_request(&raw);
+        let joins = automatic_id.is_none() && same_request(&raw) && raw.startable();
         if fresh && joins && (!policy.non_steering || raw.non_steering) {
             start_again(paths, &raw.id)?;
             return Ok(raw);
         }
         if existing.stalled {
             let detail = if fresh { NOT_STARTED } else { &existing.detail };
-            if fresh || !raw.worker_recovers(paths) {
+            if fresh || !raw.needs_rollback() {
                 settle_job(paths, &mut raw.clone(), "failed", detail, |j| {
                     j.phase == raw.phase
                 });
             }
+            ensure!(!policy.join_only, "SESSION_STATE_UNVERIFIED"); // as 1.73.9
             ensure!(!load_job(paths, &raw.id)?.pending(), "{}", held.message());
             continue;
         }
@@ -2444,6 +2481,9 @@ pub fn respond_move_sequence(
         sequence.is_none_or(|s| s == job.confirmation_seq),
         "the confirmation changed; refresh the move before answering"
     );
+    if !approve {
+        undoes_nothing(&job)?; // 1.73.13: refused before the answer is written
+    }
     crate::record::store(
         &jobs_dir(paths)?.join(format!("{id}.response")),
         &json!({"phase":job.phase,"sequence":job.confirmation_seq,"approve":approve}),
@@ -2495,6 +2535,11 @@ impl Job {
             answer,
             recover: self.stalled || self.worker_stopped(),
         }
+    }
+    /// 1.73.13: young enough to start late: at most 120 s old and, for a stop, before `expires_at`.
+    pub(crate) fn startable(&self) -> bool {
+        let now = daemon::now();
+        now - self.created_at <= 120 && self.expires_at().is_none_or(|at| now <= at)
     }
     /// Past the 10 s start grace of its worker (the dead-worker settle rule).
     pub(crate) fn past_start_grace(&self) -> bool {
@@ -2557,6 +2602,7 @@ pub fn cancel_move(paths: &Paths, id: &str) -> Result<()> {
         can_cancel_move(&job),
         "the move has already crossed the restart boundary; wait for completion or use recover if it fails"
     );
+    undoes_nothing(&job)?; // 1.73.13: refused before any cancel request is written
     atomic_write(&jobs_dir(paths)?.join(format!("{id}.cancel")), b"cancel")?;
     unattended(paths, &job, Some(CANCELLED)) // 1.73.12: a stop asking with no worker left
 }
