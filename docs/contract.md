@@ -1085,7 +1085,9 @@ Every result has the same keys (`capabilities.stop_result`): `id`, `kind`,
   does (`cancelled`, "confirmation declined; source history retained", source left
   running) within one worker tick, or without a worker on the next read or supervisor sweep
   (one that needs recovery is left to recover); a later `api respond` is refused and
-  nothing is auto-approved. A cancelled or failed
+  nothing is auto-approved. Since 1.73.12 such a stop stays pending (not `failed`) without a
+  worker until then: `api respond ... yes` starts a worker that takes the answer, `no` settles
+  it declined at once. A cancelled or failed
   stop job releases its own gate while the exact source process still runs (reads heal
   an already-stale gate), so a session that kept running is not left
   `explicit_resume_required`; a completed stop keeps its gate, another job's gate is

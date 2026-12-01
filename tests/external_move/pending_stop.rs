@@ -121,3 +121,119 @@ async fn codex_stop_awaiting_background_approval_is_named_listed_and_joined() {
     f.wait(&id, "cancelled").await;
     assert_eq!(session(&f)["pending_operations"], json!([]));
 }
+
+/// Asks the background-terminal question of a new stop, then ends its worker and moves the
+/// job past the 10 s start grace: the live case of 1.73.12 (a question with no worker).
+async fn orphaned_question(f: &Fixture) -> (String, PathBuf) {
+    f.live(ID, false);
+    f.a.lock().unwrap().background = true;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let s = session(f);
+    let (sid, g) = (s["id"].as_str().unwrap(), s["generation"].as_str().unwrap());
+    let (ok, first) = run(f, &["stop", "--session", sid, "--expected-generation", g]);
+    assert!(ok, "{first}");
+    let id = first["result"]["id"].as_str().unwrap().to_owned();
+    f.wait(&id, "awaiting_background_approval").await;
+    let worker = fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            fs::read(e.path().join("cmdline")).is_ok_and(|c| {
+                let c = String::from_utf8_lossy(&c);
+                c.contains("handoff-worker") && c.contains(&id)
+            })
+        })
+        .map(|e| e.file_name().to_string_lossy().parse::<i32>().unwrap())
+        .expect("the stop's worker");
+    unsafe { libc::kill(worker, libc::SIGKILL) };
+    let until = Instant::now() + Duration::from_secs(10);
+    while fs::read(format!("/proc/{worker}/cmdline")).is_ok_and(|c| !c.is_empty()) {
+        assert!(Instant::now() < until, "the worker did not exit");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let path = f
+        .paths
+        .root
+        .join(sessionsation::layout::HANDOFF_JOBS)
+        .join(format!("{id}.json"));
+    let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    job["created_at"] = json!(job["created_at"].as_i64().unwrap() - 30);
+    fs::write(&path, job.to_string()).unwrap();
+    (id, path)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_question_without_a_worker_stays_listed_joined_and_answerable() {
+    let f = Fixture::new().await;
+    let (id, _) = orphaned_question(&f).await;
+    let listed = session(&f)["pending_operations"].clone();
+    assert_eq!(listed[0]["id"], id.as_str(), "{listed}");
+    assert_eq!(
+        listed[0]["phase"], "awaiting_background_approval",
+        "{listed}"
+    );
+    assert_eq!(listed[0]["confirmation_seq"], 1, "{listed}");
+    let respond = format!("api respond {id} yes|no --sequence 1");
+    assert_eq!(listed[0]["resolve"], respond.as_str(), "{listed}");
+    assert!(
+        listed[0]["question"]
+            .as_str()
+            .unwrap()
+            .contains("background terminal")
+    );
+    let s = session(&f);
+    let (sid, g) = (s["id"].as_str().unwrap(), s["generation"].as_str().unwrap());
+    let (ok, again) = run(&f, &["stop", "--session", sid, "--expected-generation", g]);
+    assert!(ok, "{again}");
+    assert_eq!(
+        again["result"]["id"],
+        id.as_str(),
+        "joined, not a second job: {again}"
+    );
+    let jobs = f.paths.root.join(sessionsation::layout::HANDOFF_JOBS);
+    let count = fs::read_dir(&jobs)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .count();
+    assert_eq!(count, 1);
+    // The live sequence: the answer starts a worker that takes it and ends the session.
+    let (ok, v) = run(&f, &["respond", &id, "yes", "--sequence", "1"]);
+    assert!(ok, "{v}");
+    f.wait(&id, "complete").await;
+    assert!(!f.a.lock().unwrap().background);
+    assert_eq!(session(&f)["pending_operations"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_question_without_a_worker_is_declined_by_no() {
+    let f = Fixture::new().await;
+    let (id, _) = orphaned_question(&f).await;
+    let (ok, v) = run(&f, &["respond", &id, "no", "--sequence", "1"]);
+    assert!(ok, "{v}");
+    let job = f.wait(&id, "cancelled").await;
+    assert_eq!(
+        job["detail"],
+        "confirmation declined; source history retained"
+    );
+    assert!(
+        f.a.lock().unwrap().background,
+        "declining leaves the source running"
+    );
+}
+
+/// 1.73.10 still holds without a worker: past `expires_at` the question settles as declined.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_stop_question_without_a_worker_settles_declined() {
+    let f = Fixture::new().await;
+    let (id, path) = orphaned_question(&f).await;
+    let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    raw["expires_at"] = json!(daemon::now() - 1);
+    fs::write(&path, raw.to_string()).unwrap();
+    let job = f.wait(&id, "cancelled").await;
+    assert_eq!(
+        job["detail"],
+        "confirmation declined; source history retained"
+    );
+    assert_eq!(session(&f)["pending_operations"], json!([]));
+}

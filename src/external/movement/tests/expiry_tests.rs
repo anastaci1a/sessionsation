@@ -192,7 +192,11 @@ async fn an_expired_confirmation_settles_as_declined_and_never_signals_the_sourc
             .join(format!("{}.response", expired.id))
             .exists()
     );
+    // 1.73.12: with no worker to read it, a no settles the question declined at once.
     respond_move_sequence(&paths, &fresh.id, false, Some(1)).unwrap();
+    assert_eq!(load_job(&paths, &fresh.id).unwrap().detail, DECLINED);
+    let fresh = awaiting("awaiting_background_approval", now);
+    save_job(&paths, &fresh).unwrap();
 
     // Without a worker, a read journals the decline and frees the session.
     super::super::catalog::set_stop_intent(&paths, &thread, Some(expired.id.clone())).unwrap();

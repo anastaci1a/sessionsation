@@ -547,6 +547,9 @@ pub struct Job {
     pub pane_closed: Option<bool>,
     #[serde(default)]
     pub pane_close_reason: Option<String>,
+    /// 1.73.12: the question an answer restarted this worker for (not journaled).
+    #[serde(skip)]
+    pub resumed: Option<String>,
 }
 fn default_job_kind() -> String {
     "account".into()
@@ -1770,15 +1773,18 @@ pub(crate) const DECLINED: &str = "confirmation declined; source history retaine
 /// left running. A live worker declines it itself on its next tick (`movement::tick`); a job its
 /// worker would recover (side effects or a dead source pane) is left to the failed/recover path.
 fn settle_expired(paths: &Paths, job: &mut Job) {
+    settle_declined(paths, job, Job::confirmation_expired);
+}
+/// [`settle_expired`] once `due` holds for the journaled job under its free worker lock; 1.73.12:
+/// also an `api respond no` that no worker is left to read.
+fn settle_declined(paths: &Paths, job: &mut Job, due: impl Fn(&Job) -> bool) {
     if handoff_worker_alive(&job.id) || job.worker_recovers(paths) {
         return;
     }
     let Ok(lock) = worker_lock(paths, &job.id) else {
         return;
     };
-    if lock.try_lock_exclusive().is_err()
-        || !load_job(paths, &job.id).is_ok_and(|j| j.confirmation_expired())
-    {
+    if lock.try_lock_exclusive().is_err() || !load_job(paths, &job.id).is_ok_and(|j| due(&j)) {
         return;
     }
     (job.phase, job.detail) = ("cancelled".into(), DECLINED.into());
@@ -2188,6 +2194,14 @@ fn enqueue_with_id(
         fail_queued(paths, &job, unrecorded)?;
         return Err(error);
     }
+    if let Err(error) = spawn_worker(paths, &job.id) {
+        fail_queued(paths, &job, "handoff worker could not start")?;
+        return Err(error);
+    }
+    Ok(job)
+}
+/// Start the detached handoff worker of job `id`.
+fn spawn_worker(paths: &Paths, id: &str) -> Result<()> {
     let log = OpenOptions::new()
         .append(true)
         .create(true)
@@ -2197,23 +2211,18 @@ fn enqueue_with_id(
             private_dir(&paths.root.join(crate::layout::LOGS))?;
             paths.root.join(crate::layout::HANDOFF_LOG)
         })?;
-    let child =
-        crate::background::no_inherited_fds(&mut Command::new(crate::self_executable::path()?))
-            .arg("--data-dir")
-            .arg(&paths.root)
-            .args(["handoff-worker", "--job", &job.id])
-            .current_dir(&paths.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .process_group(0)
-            .spawn_reaped();
-    if let Err(error) = child {
-        fail_queued(paths, &job, "handoff worker could not start")?;
-        return Err(error)
-            .context("could not launch handoff worker from the running switcher executable");
-    }
-    Ok(job)
+    crate::background::no_inherited_fds(&mut Command::new(crate::self_executable::path()?))
+        .arg("--data-dir")
+        .arg(&paths.root)
+        .args(["handoff-worker", "--job", id])
+        .current_dir(&paths.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .process_group(0)
+        .spawn_reaped()
+        .context("could not launch handoff worker from the running switcher executable")?;
+    Ok(())
 }
 fn pane_state(paths: &Paths, pane: &str) -> Result<(bool, u32)> {
     if pane.starts_with("herdr/") {
@@ -2336,7 +2345,19 @@ pub fn respond_move_sequence(
         &serde_json::to_vec(
             &json!({"phase":job.phase,"sequence":job.confirmation_seq,"approve":approve}),
         )?,
-    )
+    )?;
+    // 1.73.12: a stop asking with no worker left is driven by its answer: a yes starts a worker
+    // that takes it (`movement::worker`), a no settles it declined here.
+    if job.awaits_answer() && !handoff_worker_alive(id) {
+        let (phase, seq) = (job.phase.clone(), job.confirmation_seq);
+        if approve {
+            spawn_worker(paths, id)?;
+        } else {
+            let asked = |j: &Job| j.phase == phase && j.confirmation_seq == seq;
+            settle_declined(paths, &mut job.clone(), asked);
+        }
+    }
+    Ok(())
 }
 impl Job {
     /// When a stop waiting for idle gives up; `None` for other kinds and undated journals.
@@ -2384,9 +2405,19 @@ impl Job {
         daemon::now() - self.created_at > 10
     }
     /// Unfinished, past the start grace, and no handoff worker runs it: `jobs` reads it as
-    /// failed and recover may take it.
+    /// failed and recover may take it. 1.73.12: never a stop waiting for its answer.
     pub(crate) fn worker_stopped(&self) -> bool {
-        self.pending() && self.past_start_grace() && !handoff_worker_alive(&self.id)
+        self.pending()
+            && !self.awaits_answer()
+            && self.past_start_grace()
+            && !handoff_worker_alive(&self.id)
+    }
+    /// 1.73.12: a stop asking a question before its `expires_at`: pending with or without a
+    /// worker, since its answer drives it (`respond_move_sequence`) and expiry declines it.
+    pub(crate) fn awaits_answer(&self) -> bool {
+        self.phase.starts_with("awaiting_")
+            && self.expires_at().is_some()
+            && !self.confirmation_expired()
     }
     /// After a failed or cancelled worker: recover runs (a side effect to undo, or the source
     /// pane is dead).
@@ -3040,7 +3071,7 @@ pub(crate) fn messaging_lock(
             if stop && unstarted && discarding {
                 continue;
             }
-            if stop && (running || open && unstarted && young) {
+            if stop && (running || open && unstarted && young || job.awaits_answer()) {
                 return Err("operation_busy");
             }
             if running || open && !(stop && unstarted) {

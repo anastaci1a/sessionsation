@@ -112,10 +112,14 @@ pub(super) async fn confirm(
     detail: impl Into<String>,
 ) -> Result<()> {
     let response = jobs_dir(paths)?.join(format!("{}.response", job.id));
-    if response.exists() {
-        fs::remove_file(&response)?;
+    // 1.73.12: a worker an answer restarted asks its predecessor's question again under the
+    // same sequence, so the recorded answer applies; any other question is a new one.
+    if job.resumed.take().is_none_or(|asked| asked != kind) {
+        if response.exists() {
+            fs::remove_file(&response)?;
+        }
+        job.confirmation_seq += 1;
     }
-    job.confirmation_seq += 1;
     job.phase = kind.into();
     job.detail = detail.into();
     save_job(paths, job)?;
@@ -1096,8 +1100,11 @@ pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
     if let Some(mode) = job.permissions {
         crate::config::override_launch_permissions(mode);
     }
+    // 1.73.12: or a stop whose worker is gone, started again by `api respond yes`.
+    let answer = jobs_dir(paths)?.join(format!("{id}.response"));
+    job.resumed = (job.awaits_answer() && answer.exists()).then(|| job.phase.clone());
     ensure!(
-        job.phase == "queued",
+        job.phase == "queued" || job.resumed.is_some(),
         "this job has already started; inspect it or use recover instead of replaying its effects"
     );
     let result = perform(paths, &mut job).await;
