@@ -72,6 +72,8 @@ pub const TURN_NOTIFY_LOCK: &str = "registry/turn-notify.lock";
 pub const EVENTS: &str = "registry/events.jsonl";
 pub const EVENTS_STATE: &str = "registry/events-state.json";
 pub const EVENTS_LOCK: &str = "registry/events.lock";
+/// The closed session runs and gaps (contract 1.75.0, SR-1).
+pub const RUNS: &str = "registry/runs.jsonl";
 /// Short-lived claims on idle HERDR panes picked for reuse (contract 1.52.0), so two
 /// concurrent starts never type into the same pane. Regenerable; entries expire.
 pub const PANE_CLAIMS: &str = "registry/pane-claims.json";

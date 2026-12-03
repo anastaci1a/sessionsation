@@ -1866,6 +1866,12 @@ Options:
           Serve the last reconciled snapshot without transcript scans or process probes
       --interval <INTERVAL>
           [default: 2]
+      --runs
+          Contract 1.75.0 (SR-1): add the session run table at this result's cut
+      --session <SESSIONS>
+          
+      --since <SINCE>
+          
   -h, --help
           Print help
 
@@ -1889,6 +1895,12 @@ Options:
           Serve the last reconciled snapshot without transcript scans or process probes
       --interval <INTERVAL>
           [default: 2]
+      --runs
+          Contract 1.75.0 (SR-1): add the session run table at this result's cut
+      --session <SESSIONS>
+          
+      --since <SINCE>
+          
   -h, --help
           Print help
 

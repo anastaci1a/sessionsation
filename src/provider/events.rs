@@ -11,11 +11,11 @@
 //!   [`INGEST_SECONDS`], and every `api events` / full `api state` call). Source `hook`.
 //! - Codex and Antigravity: the supervisor compares each full state observation of a
 //!   running session's turn facts (Codex rollout/app-server, agy step log) with the
-//!   previous one ([`observe_turns`]) and emits turn starts and ends. A Codex turn end is
+//!   previous one ([`observe`]) and emits turn starts and ends. A Codex turn end is
 //!   identified by its rollout timestamp, so a turn shorter than the refresh is still
 //!   reported once; agy turns are seen as transitions only. Source `supervisor`.
-//!   Contract 1.73.11: the same observations publish each observed process's
-//!   `session_started` / `session_ended` ([`observe_turns`]).
+//! - Every provider (1.75.0, SR-1): the same observations fold the run table ([`runs`]) and
+//!   publish each run's `session_started` / `session_ended`. Source `supervisor`.
 //! - Compactions Sessionsation ran itself ([`record`]). Source `operation`.
 //! - Gemini: none (its CLI no longer signs in individual accounts).
 //!
@@ -140,42 +140,9 @@ struct State {
     /// Hook file → Unix seconds of the newest ingested line.
     #[serde(default)]
     last_hook_at: BTreeMap<String, i64>,
-    /// Supervisor-observed processes (Codex, Antigravity): session id → its newest one.
+    /// The run table (SR-1).
     #[serde(default)]
-    processes: BTreeMap<String, Seen>,
-    /// Unix seconds of the previous process observation (None before the first: a baseline).
-    #[serde(default)]
-    processes_at: Option<i64>,
-}
-
-/// One running process of a supervisor-observed session (Codex, Antigravity).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Process {
-    pub session_id: String,
-    pub provider: ProviderId,
-    pub conversation_id: String,
-    pub account_id: String,
-    pub pid: u32,
-    /// /proc start in clock ticks since boot; with `pid` the process identity.
-    pub process_start: u64,
-}
-impl Process {
-    /// The process of a public session row (`id`, `conversation_id`, `account_id`).
-    pub fn of(row: &Value, provider: ProviderId, pid: u32, process_start: u64) -> Option<Self> {
-        let row = json!({"session_id":row["id"],"conversation_id":row["conversation_id"],
-            "account_id":row["account_id"],"provider":provider,"pid":pid,"process_start":process_start});
-        serde_json::from_value(row).ok()
-    }
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Seen {
-    process: Process,
-    started_at: Option<i64>,
-    last_seen_at: i64,
-    open: bool,
-    /// Identities (`pid:start:account`) already ended here; never announced again.
-    #[serde(default)]
-    ended: Vec<String>,
+    runs: runs::Runs,
 }
 
 fn journal(paths: &Paths) -> PathBuf {
@@ -187,13 +154,30 @@ fn state_file(paths: &Paths) -> PathBuf {
 fn load(paths: &Paths) -> State {
     crate::record::load(&state_file(paths)).unwrap_or_default()
 }
-/// One read-modify-write of the state and journal at a time; never held across an await.
-fn with_state<R>(paths: &Paths, f: impl FnOnce(&mut State, &mut Vec<Event>) -> R) -> Result<R> {
+/// The state for a write: missing is a new state (and run epoch); unparsable is quarantined as
+/// `.corrupt-<ts>` and starts over; any other read error fails the write.
+fn load_strict(paths: &Paths) -> Result<State> {
+    let file = state_file(paths);
+    match fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).or_else(|_| {
+            let corrupt = file.with_extension(format!("corrupt-{}", crate::daemon::now()));
+            atomic_write(&corrupt, &bytes).map(|_| State::default())
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+/// One read-modify-write of the state and journal at a time; never held across an await. An
+/// error from `f` writes nothing more.
+fn with_state<R>(
+    paths: &Paths,
+    f: impl FnOnce(&mut State, &mut Vec<Event>) -> Result<R>,
+) -> Result<R> {
     let _lock = crate::record::lock_exclusive(&paths.root.join(crate::layout::EVENTS_LOCK))?;
-    let mut state = load(paths);
+    let mut state = load_strict(paths)?;
     let before = serde_json::to_vec(&state)?;
     let mut fresh = Vec::new();
-    let out = f(&mut state, &mut fresh);
+    let out = f(&mut state, &mut fresh)?;
     if !fresh.is_empty() {
         append(paths, &mut state, fresh)?;
     }
@@ -211,6 +195,7 @@ fn append(paths: &Paths, state: &mut State, fresh: Vec<Event>) -> Result<()> {
     state.latest_seq = state.latest_seq.max(last_seq(paths));
     let mut text = String::new();
     for mut event in fresh {
+        state.runs.idle(&event);
         state.latest_seq += 1;
         event.seq = state.latest_seq;
         if state.oldest_seq == 0 {
@@ -297,6 +282,7 @@ pub fn record(
             "operation",
             detail,
         ));
+        Ok(())
     })
 }
 
@@ -457,6 +443,12 @@ fn ingest_file(
                 crate::catalog::id_for_conversation(paths, ProviderId::Claude, &conversation)
             })
             .clone();
+        if let Some(sid) = session.as_deref()
+            && kind == "session_started"
+            && detail["source"] != "compact"
+        {
+            state.runs.witness(sid, at);
+        }
         fresh.push(event(
             ProviderId::Claude,
             session,
@@ -490,25 +482,28 @@ fn ingest_file(
     newest
 }
 
+fn claude_homes(paths: &Paths) -> Vec<PathBuf> {
+    let enrolled = super::claude::enrolled(paths).unwrap_or_default();
+    enrolled.into_iter().map(|a| a.home).collect()
+}
+fn ingest_homes(paths: &Paths, state: &mut State, homes: &[PathBuf], fresh: &mut Vec<Event>) {
+    for home in homes {
+        ingest_file(paths, state, home, fresh);
+    }
+    let now = crate::daemon::now();
+    state
+        .tasks
+        .retain(|_, t| now - t.last_event_at < PRUNE_SECONDS);
+}
 /// Move new hook lines of every Claude account into the journal.
 pub fn ingest(paths: &Paths) -> Result<usize> {
-    let homes: Vec<PathBuf> = super::claude::enrolled(paths)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|a| a.home)
-        .collect();
+    let homes = claude_homes(paths);
     if !homes.iter().any(|h| hook_file(h).is_file()) {
         return Ok(0);
     }
     with_state(paths, |state, fresh| {
-        for home in &homes {
-            ingest_file(paths, state, home, fresh);
-        }
-        let now = crate::daemon::now();
-        state
-            .tasks
-            .retain(|_, t| now - t.last_event_at < PRUNE_SECONDS);
-        fresh.len()
+        ingest_homes(paths, state, &homes, fresh);
+        Ok(fresh.len())
     })
 }
 
@@ -614,104 +609,28 @@ fn compare(state: &mut State, rounds: &[Turns], now: i64) -> Vec<Event> {
     out
 }
 
-/// Contract 1.73.11: the session boundaries one observation of the running processes implies;
-/// `observed_at` is when its collection began. A process identity (pid, /proc start, account)
-/// seen for the first time is `session_started` (`at` its /proc start when after the previous
-/// observation began, else `observed_at`); the data root's first observation only records (a
-/// baseline). An open process is `session_ended` once /proc proves it gone (the catalog's detach
-/// rule; `at` now, after `last_seen_at`) or its session runs another process or account (`at`
-/// no later than the new start); an ended identity is never announced again.
-fn boundaries(state: &mut State, running: &[Process], observed_at: i64, now: i64) -> Vec<Event> {
-    let key = |p: &Process| format!("{}:{}:{}", p.pid, p.process_start, p.account_id);
-    let emit = |s: &Seen, kind: &str, at: i64, ended: Option<&str>| {
-        let p = &s.process;
-        let mut detail = json!({"account_id":p.account_id,"pid":p.pid,
-            "process_start":p.process_start,"started_at":s.started_at});
-        if let Some(reason) = ended {
-            detail["last_seen_at"] = json!(s.last_seen_at);
-            detail["reason"] = json!(reason);
-        }
-        let (id, conversation) = (Some(p.session_id.clone()), Some(p.conversation_id.as_str()));
-        event(p.provider, id, conversation, kind, at, "supervisor", detail)
-    };
-    let end = |s: &mut Seen, reason: &str, at: i64, out: &mut Vec<Event>| {
-        out.push(emit(s, "session_ended", at, Some(reason)));
-        s.open = false;
-        s.ended.insert(0, key(&s.process));
-        s.ended.truncate(8);
-    };
-    let mut out = vec![];
-    let previous = state.processes_at;
-    state.processes_at = Some(previous.map_or(observed_at, |p| p.max(observed_at)));
-    for p in running {
-        let started_at = super::claude::process_started_at(p.process_start);
-        let after = |t: &i64| previous.is_some_and(|prev| *t > prev);
-        let at = started_at.filter(after).unwrap_or(observed_at);
-        let mut ended = vec![];
-        if let Some(s) = state.processes.get_mut(&p.session_id) {
-            if key(&s.process) == key(p) {
-                s.last_seen_at = if s.open { observed_at } else { s.last_seen_at };
-                continue;
-            } else if s.ended.contains(&key(p)) {
-                continue;
-            } else if s.open {
-                end(s, "replaced", at.min(now), &mut out);
-            }
-            ended = std::mem::take(&mut s.ended);
-        }
-        let seen = Seen {
-            process: p.clone(),
-            started_at,
-            last_seen_at: observed_at,
-            open: true,
-            ended,
-        };
-        if previous.is_some() {
-            out.push(emit(&seen, "session_started", at, None));
-        }
-        state.processes.insert(p.session_id.clone(), seen);
-    }
-    for (id, s) in &mut state.processes {
-        let (pid, start) = (s.process.pid, s.process.process_start);
-        if s.open
-            && !running.iter().any(|p| p.session_id == *id)
-            && crate::external::attachment_definitely_gone(pid, start)
-        {
-            end(s, "exited", now, &mut out);
-        }
-    }
-    state
-        .processes
-        .retain(|_, s| s.open || now - s.last_seen_at < PRUNE_SECONDS);
-    out
-}
-
-/// Journal the turn starts and ends and (1.73.11) the process boundaries a full state
-/// observation whose collection began at `observed_at` shows (Codex, Antigravity).
-pub fn observe_turns(
-    paths: &Paths,
-    rounds: &[Turns],
-    running: &[Process],
-    observed_at: i64,
-) -> Result<usize> {
-    let known = load(paths);
-    let open = known.processes_at.is_none() || known.processes.values().any(|s| s.open);
-    if !rounds
-        .iter()
-        .any(|t| source(t.provider) == Some("supervisor"))
-        && running.is_empty()
-        && !open
-    {
-        return Ok(0);
-    }
+/// One full roster observation (contract 1.75.0, SR-1): new Claude hook lines, the turn
+/// comparison and the run fold in one `with_state`, so the cut covers all three.
+pub fn observe(paths: &Paths, rounds: &[Turns], obs: Observation) -> Result<Folded> {
+    let homes = claude_homes(paths);
     with_state(paths, |state, fresh| {
-        let now = crate::daemon::now();
-        let mut events = compare(state, rounds, now);
-        events.extend(boundaries(state, running, observed_at, now));
-        let n = events.len();
-        fresh.extend(events);
-        n
+        ingest_homes(paths, state, &homes, fresh);
+        fresh.extend(compare(state, rounds, crate::daemon::now()));
+        runs::fold(paths, state, obs, fresh)
     })
+}
+/// Conversations of open runs the roster no longer shows, by account: what the held read
+/// selects (REVIEW-3 #5).
+pub fn held_candidates(paths: &Paths, obs: &Observation) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for run in load(paths).runs.open {
+        let shown = |p: &Process| p.session_id == run.session_id && p.pid == run.pid;
+        if !obs.running.iter().any(shown) {
+            let account = out.entry(run.account_id).or_default();
+            account.insert(run.conversation_id);
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ reading
@@ -771,9 +690,11 @@ pub async fn read(paths: &Paths, q: Query<'_>) -> Result<Value> {
             }
         }
         if !events.is_empty() || std::time::Instant::now() >= deadline {
-            return Ok(json!({"events":events,"cursor":cursor,"gap":gap,
+            return Ok(
+                json!({"events":events,"cursor":cursor,"epoch":state.runs.epoch,"gap":gap,
                 "oldest_seq":if state.oldest_seq == 0 {Value::Null} else {json!(state.oldest_seq)},
-                "latest_seq":latest,"more":more,"waited":q.wait > 0}));
+                "latest_seq":latest,"more":more,"waited":q.wait > 0}),
+            );
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -810,9 +731,15 @@ pub fn capability() -> Value {
             "gemini":{"supported":false,"reason":super::conversation::GEMINI_UNSUPPORTED}},
         "never_included":["prompt text","reply text","tool input or output"],
         "turn_events":"api turn-events stays the Codex turn-notify journal",
-        "process_boundaries":{"since_contract":"1.73.11","providers":["codex","antigravity"],"identity":["pid","process_start","account_id"],
-            "session_started_at":"/proc start when after the previous observation began, else when this one began","session_ended_at":"exited: the observation, after detail.last_seen_at; replaced: at most the new start","reasons":["exited","replaced"]}})
+        "epoch":"beside cursor: a new epoch means the run table (capabilities.runs) restarted",
+        "process_boundaries":{"since_contract":"1.73.11","providers":["claude","codex","antigravity","gemini"],"identity":["pid","process_start","account_id"],
+            "session_started_at":"the run start (capabilities.runs)","session_ended_at":"the run end: the proof instant, after detail.last_seen_at","reasons":["exited","replaced","reassigned","reboot","released"]}})
 }
 
+mod runs;
+pub use runs::{
+    Folded, MAX_SESSIONS, Observation, Owner, Process, RunQuery, capability as runs_capability,
+    view as runs_view,
+};
 #[cfg(test)]
 mod tests;

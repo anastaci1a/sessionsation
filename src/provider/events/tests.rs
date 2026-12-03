@@ -36,48 +36,42 @@ fn keys(v: &Value) -> Vec<String> {
 async fn claude_hooks_and_codex_turns_come_out_in_one_shape() {
     let (_d, paths) = paths();
     // Codex: the first look is a baseline, then a start and an end.
-    observe_turns(
+    observe(
         &paths,
         &[round(ProviderId::Codex, "ended", Some("t1"))],
-        &[],
-        0,
+        Observation::sample(),
     )
     .unwrap();
-    observe_turns(
+    observe(
         &paths,
         &[round(ProviderId::Codex, "working", Some("t1"))],
-        &[],
-        0,
+        Observation::sample(),
     )
     .unwrap();
-    observe_turns(
+    observe(
         &paths,
         &[round(ProviderId::Codex, "ended", Some("t2"))],
-        &[],
-        0,
+        Observation::sample(),
     )
     .unwrap();
     // A turn shorter than the refresh is still reported once; a repeat adds nothing.
-    observe_turns(
+    observe(
         &paths,
         &[round(ProviderId::Codex, "ended", Some("t3"))],
-        &[],
-        0,
+        Observation::sample(),
     )
     .unwrap();
-    observe_turns(
+    observe(
         &paths,
         &[round(ProviderId::Codex, "ended", Some("t3"))],
-        &[],
-        0,
+        Observation::sample(),
     )
     .unwrap();
     // Gemini produces nothing; Claude rows are hook-sourced, not supervisor-observed.
-    observe_turns(
+    observe(
         &paths,
         &[round(ProviderId::Gemini, "working", None)],
-        &[],
-        0,
+        Observation::sample(),
     )
     .unwrap();
     // Claude: hook lines in the account home, mapped by the same journal.
@@ -100,6 +94,7 @@ async fn claude_hooks_and_codex_turns_come_out_in_one_shape() {
     with_state(&paths, |s, fresh| {
         ingest_file(&paths, s, &home, fresh);
         state = s.clone();
+        Ok(())
     })
     .unwrap();
     let all = read(
@@ -190,6 +185,7 @@ async fn claude_hooks_and_codex_turns_come_out_in_one_shape() {
     with_state(&paths, |s, fresh| {
         ingest_file(&paths, s, &home, fresh);
         assert!(fresh.is_empty());
+        Ok(())
     })
     .unwrap();
 }
@@ -210,6 +206,7 @@ async fn dropped_events_are_flagged_as_a_gap() {
                 json!({}),
             ));
         }
+        Ok(())
     })
     .unwrap();
     let state = load(&paths);
@@ -336,159 +333,4 @@ fn a_new_runtime_is_a_baseline_and_agy_transitions_are_turns() {
     assert_eq!(compare(&mut s, &[agy("ended", 2)], 4).len(), 1);
 }
 
-/// Contract 1.73.11: a fake provider process (`sleep`) and its identity.
-fn fake(provider: ProviderId, account: &str) -> (std::process::Child, Process) {
-    let child = std::process::Command::new("sleep")
-        .arg("60")
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    // The fields of a public session row, as `api state` hands them over.
-    let row = json!({"id":"s1","conversation_id":"c1","account_id":format!("{}:{account}", provider.as_str())});
-    let start = crate::external::process_start_time(pid).unwrap();
-    let process = Process::of(&row, provider, pid, start).unwrap();
-    (child, process)
-}
-/// One observation whose collection began now.
-fn look(paths: &Paths, running: &[Process]) {
-    observe_turns(paths, &[], running, crate::daemon::now()).unwrap();
-}
-fn kill(mut child: std::process::Child) {
-    child.kill().unwrap();
-    child.wait().unwrap();
-}
-fn boundary_events(paths: &Paths) -> Vec<Event> {
-    read_all(paths)
-        .into_iter()
-        .filter(|e| e.kind.starts_with("session_"))
-        .collect()
-}
-
-#[test]
-fn an_observed_codex_process_starts_and_ends_once_across_supervisor_restarts() {
-    let (_d, paths) = paths();
-    look(&paths, &[]); // the first observation: a baseline
-    let (child, p) = fake(ProviderId::Codex, "a");
-    let started_at = crate::provider::claude::process_started_at(p.process_start);
-    for _ in 0..3 {
-        // Every observation (a restarted supervisor reads the same state) is one more look.
-        look(&paths, std::slice::from_ref(&p));
-    }
-    kill(child);
-    for _ in 0..3 {
-        look(&paths, &[]);
-    }
-    // A stale row of the ended process announces nothing again.
-    look(&paths, std::slice::from_ref(&p));
-    let e = boundary_events(&paths);
-    assert_eq!(
-        e.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
-        ["session_started", "session_ended"]
-    );
-    for e in &e {
-        assert_eq!(
-            (
-                e.session_id.as_deref(),
-                e.provider.as_str(),
-                e.source.as_str()
-            ),
-            (Some("s1"), "codex", "supervisor")
-        );
-        assert_eq!(e.provider_conversation_id.as_deref(), Some("c1"));
-        assert_eq!(e.detail["account_id"], "codex:a");
-        assert_eq!(e.detail["pid"], p.pid);
-        assert_eq!(e.detail["process_start"], p.process_start);
-        let at = e.detail["started_at"].as_i64().unwrap();
-        assert!(
-            (at - started_at.unwrap()).abs() <= 1,
-            "{at} vs {started_at:?}"
-        );
-    }
-    assert_eq!(e[0].detail["started_at"], e[1].detail["started_at"]);
-    assert_eq!(e[1].detail["reason"], "exited");
-    assert!(e[1].detail["last_seen_at"].as_i64().unwrap() <= e[1].at);
-    assert!(e[0].at <= e[1].at);
-}
-
-#[test]
-fn a_process_running_at_the_first_observation_has_no_start() {
-    let (_d, paths) = paths();
-    let (child, p) = fake(ProviderId::Codex, "a");
-    look(&paths, std::slice::from_ref(&p));
-    look(&paths, std::slice::from_ref(&p));
-    assert!(boundary_events(&paths).is_empty());
-    kill(child);
-    look(&paths, &[]);
-    let e = boundary_events(&paths);
-    assert_eq!(e.len(), 1);
-    assert_eq!(e[0].kind, "session_ended");
-}
-
-#[test]
-fn an_account_move_ends_the_old_process_then_starts_the_new_one() {
-    for provider in [ProviderId::Codex, ProviderId::Antigravity] {
-        let (_d, paths) = paths();
-        look(&paths, &[]);
-        let (old, a) = fake(provider, "a");
-        look(&paths, std::slice::from_ref(&a));
-        // The new process starts later and runs a while before it is first observed; the
-        // old one may still be listed afterwards.
-        std::thread::sleep(Duration::from_millis(1100));
-        let (new, b) = fake(provider, "b");
-        std::thread::sleep(Duration::from_millis(2100));
-        let observed = crate::daemon::now();
-        look(&paths, std::slice::from_ref(&b));
-        look(&paths, std::slice::from_ref(&a));
-        kill(old);
-        look(&paths, std::slice::from_ref(&b));
-        kill(new);
-        look(&paths, &[]);
-        let e = boundary_events(&paths);
-        let seen: Vec<_> = e
-            .iter()
-            .map(|e| {
-                (
-                    e.kind.as_str(),
-                    e.detail["account_id"].as_str().unwrap(),
-                    e.detail["reason"].as_str(),
-                )
-            })
-            .collect();
-        let (a_id, b_id) = (a.account_id.as_str(), b.account_id.as_str());
-        assert_eq!(
-            seen,
-            [
-                ("session_started", a_id, None),
-                ("session_ended", a_id, Some("replaced")),
-                ("session_started", b_id, None),
-                ("session_ended", b_id, Some("exited")),
-            ]
-        );
-        assert!(e.iter().all(|e| e.provider == provider.as_str()));
-        assert_eq!(e[1].detail["pid"], a.pid);
-        assert_eq!(e[2].detail["pid"], b.pid);
-        // The new start is its /proc start, before this observation; the replaced end is no
-        // later, so a session's time never overlaps or runs backwards.
-        let b_start = crate::provider::claude::process_started_at(b.process_start).unwrap();
-        assert!((e[2].at - b_start).abs() <= 1 && e[2].at < observed);
-        assert!(e[0].at < e[2].at && e[1].at <= e[2].at, "{e:?}");
-    }
-}
-
-#[test]
-fn a_process_started_while_an_observation_was_collected_keeps_its_start() {
-    let (_d, paths) = paths();
-    let baseline = crate::daemon::now() - 10;
-    observe_turns(&paths, &[], &[], baseline).unwrap();
-    let (child, p) = fake(ProviderId::Codex, "a");
-    let p_start = crate::provider::claude::process_started_at(p.process_start).unwrap();
-    std::thread::sleep(Duration::from_millis(2100));
-    // A collection that began just before the process started did not list it.
-    observe_turns(&paths, &[], &[], p_start - 2).unwrap();
-    look(&paths, std::slice::from_ref(&p));
-    kill(child);
-    let e = boundary_events(&paths);
-    assert_eq!(e.len(), 1);
-    assert!((e[0].at - p_start).abs() <= 1, "{e:?} vs {p_start}");
-    assert!(e[0].at < crate::daemon::now() - 1);
-}
+mod runs_tests;

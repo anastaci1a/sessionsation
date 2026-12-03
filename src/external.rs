@@ -2356,6 +2356,64 @@ fn pane_state(paths: &Paths, pane: &str) -> Result<(bool, u32)> {
     ensure!(parts.len() == 2, "invalid tmux pane state");
     Ok((parts[0] == "1", parts[1].parse()?))
 }
+/// SR-1 held read (REVIEW-3 #1, #5): per Codex account in `wanted`, the server answering its
+/// control socket and whether each selected loaded conversation still works. No socket file or
+/// a refused connection is "no server" (left out); a timeout, handshake or RPC error fails it.
+pub(crate) async fn owners(
+    paths: &Paths,
+    wanted: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> std::collections::BTreeMap<String, crate::provider::events::Owner> {
+    let mut out = std::collections::BTreeMap::new();
+    for (name, home) in crate::layout::codex_homes(&paths.root) {
+        let account = format!("{}:{name}", crate::provider::ProviderId::Codex.as_str());
+        let Some(selected) = wanted
+            .get(&account)
+            .filter(|_| crate::control::available(&home))
+        else {
+            continue;
+        };
+        let mut owner = crate::provider::events::Owner::default();
+        let refused = |e: &anyhow::Error| {
+            e.chain()
+                .filter_map(|c| c.downcast_ref::<std::io::Error>())
+                .any(|io| {
+                    matches!(
+                        io.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    )
+                })
+        };
+        match crate::control::Control::connect(&home).await {
+            Err(e) if refused(&e) => continue,
+            Err(_) => owner.failed = true,
+            Ok(mut control) => {
+                owner.server = control.server();
+                let threads = control.loaded_matching(Some(selected)).await;
+                owner.failed = threads.is_err();
+                for thread in threads.unwrap_or_default() {
+                    let id = thread["id"].as_str().unwrap_or_default().to_owned();
+                    let state = match thread["status"]["type"] == "systemError" {
+                        true => control.thread_for_state(&id).await.unwrap_or(thread),
+                        false => thread,
+                    };
+                    let quiet = crate::control::confirmed_quiescent(&state, true);
+                    owner.busy.insert(id, !quiet);
+                }
+            }
+        }
+        out.insert(account, owner);
+    }
+    out
+}
+/// Accounts (`codex:<name>`) whose host probe failed since `since` (SR-1 failed scopes).
+pub(crate) fn host_probe_failures(paths: &Paths, since: std::time::Instant) -> Vec<String> {
+    let codex = crate::provider::ProviderId::Codex.as_str();
+    let homes = hosting::probe_failures(since);
+    homes
+        .iter()
+        .map(|h| format!("{codex}:{}", account_for_home(paths, h)))
+        .collect()
+}
 #[cfg(test)]
 pub(crate) use crate::proc::identity::start_time as process_start_time;
 pub(crate) fn attachment_definitely_gone(pid: u32, start: u64) -> bool {

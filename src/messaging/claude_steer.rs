@@ -2168,6 +2168,8 @@ pub fn apply_session_input(paths: &Paths, value: &mut Value, home: Option<&Path>
         }
         if !matches!(h.state.as_str(), "stopped" | "failed") {
             value["availability"] = json!("running");
+            // SR-1: the hosted child is the row's process (none while the host is starting).
+            (value["pid"], value["process_start"]) = (json!(h.child_pid), json!(h.child_start));
             value["resume_block_reason"] = json!("already_running");
             value["capabilities"]["resume"] = json!(false);
         }

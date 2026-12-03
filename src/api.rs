@@ -23,9 +23,9 @@ use std::{
 pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
-pub const CONTRACT_MINOR: u32 = 74;
+pub const CONTRACT_MINOR: u32 = 75;
 pub const CONTRACT_PATCH: u32 = 0;
-pub const CONTRACT_VERSION: &str = "1.74.0";
+pub const CONTRACT_VERSION: &str = "1.75.0";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -152,6 +152,13 @@ pub enum Command {
         cached: bool,
         #[arg(long, default_value_t=2, value_parser=clap::value_parser!(u64).range(1..=3600))]
         interval: u64,
+        /// Contract 1.75.0 (SR-1): add the session run table at this result's cut.
+        #[arg(long)]
+        runs: bool,
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+        #[arg(long)]
+        since: Option<i64>,
     },
     /// Resolve public session details against its current catalog generation,
     /// or run a session action (`session add-to-herdr ...`).
@@ -2107,6 +2114,7 @@ pub fn capabilities() -> Value {
         "batch":"api observations stays Codex-only"});
     // Contract 1.64.0 (SM5, SM6): session events and hook installation for every provider.
     value["session_events"] = provider::events::capability();
+    value["runs"] = provider::events::runs_capability();
     value["hooks"] = provider::hooks::capability();
     value["stop_result"] = json!({"since_contract":"1.63.0","keys":crate::provider::stop_shape::KEYS,
         "both_session_ids_until":"1.64.0","unknown":"null",
@@ -2735,8 +2743,21 @@ fn pending_operations(jobs: &[external::Job], thread: &str) -> Value {
             .collect::<Vec<_>>()
     )
 }
+/// Contract 1.75.0 (SR-1): drop the snapshot-only open runs and, with `--runs`, add the run table
+/// at the result's cut.
+fn state_runs(
+    paths: &Paths,
+    mut value: Value,
+    q: Option<&provider::events::RunQuery>,
+) -> Result<Value> {
+    let open = value.as_object_mut().and_then(|v| v.remove("runs_open"));
+    if let Some(q) = q {
+        value["runs"] = provider::events::runs_view(paths, &value, open, q)?;
+    }
+    Ok(value)
+}
 pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Value> {
-    let observed_at = daemon::now(); // 1.73.11: process boundaries compare with this
+    let mut sample = provider::events::Observation::sample(); // SR-1: B and the boot at O
     let started = std::time::Instant::now();
     // Inventory and the supervisor's account status are independent reads.
     let inventory_task = async {
@@ -2791,8 +2812,6 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
     let mut deleted_accounts = std::collections::HashMap::new();
     // Contract 1.64.0 (SM5): running sessions' turn facts, for the supervisor-observed events.
     let mut turns: Vec<provider::events::Turns> = vec![];
-    // Contract 1.73.11: running processes, for the supervisor-observed session boundaries.
-    let mut processes: Vec<(bool, provider::events::Process)> = vec![];
     let mut sessions=catalog_sessions.into_iter().filter(|s|archives.get(&s.id).is_none_or(|a|a["state"]!="deleted")).map(|s| {
         if let Some(provider) = native::of(&s.provider) {
             let id = s.id.clone();
@@ -2804,6 +2823,12 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
             ops::ops(provider).add_session_input(paths, &mut value, observed.get(&id).map(|(_, h)| h.as_path()));
             external::archiving::native::apply_session(paths, provider, &mut value, observed.get(&id).map(|(_, h)| h.as_path()), archives.get(&id));
             let running = value["availability"] == "running";
+            if running {
+                sample.see(&value, provider, None, None); // SR-1: the final row's identity
+            }
+            if observed.get(&id).and_then(|(o, _)| o.detail.as_deref()).is_some_and(|d| d.starts_with("PROBE_FAILED")) {
+                sample.fail(provider, value["account_id"].as_str().unwrap_or_default());
+            }
             let facts = ops::facts(provider);
             value["pending_questions"] = if facts.detects_questions && running {
                     let conversation = value["conversation_id"].as_str().unwrap_or_default().to_owned();
@@ -2816,9 +2841,6 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
             }
             value["placement"] = placements["memberships"][id.as_str()].clone();
             if let Some((o, home)) = observed.get(&id) {
-                if let (Some(pid), Some(start), "running", Some("supervisor")) = (o.pid, o.process_start, o.availability, provider::events::source(provider)) {
-                    processes.extend(provider::events::Process::of(&value, provider, pid, start).map(|p| (value["attachment"].is_object(), p)));
-                }
                 if let Some(facts) = crate::native_activity::apply(provider, home, &mut value, Some(o), now) {
                     turns.push(provider::events::Turns { session_id: id.clone(), provider, conversation_id: value["conversation_id"].as_str().unwrap_or_default().to_owned(), runtime: value["pid"].as_i64(), facts });
                 }
@@ -2847,7 +2869,6 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         value["activity"]=source.map(|s|json!(s.activity)).unwrap_or(Value::Null);
         value["live_activity"]=source.filter(|s|!s.inactive).map_or(Value::Null,|s|crate::live_activity::public(Some(&s.turn_facts.clone().unwrap_or_default()),now));
         codex_caller_binding(&mut value, source.filter(|_| running && !archived));
-        if let Some(s) = source.filter(|s| !s.inactive) { processes.extend(provider::events::Process::of(&value, provider::ProviderId::Codex, s.pid, s.start_time).map(|p| (attached, p))); }
         if let Some(s) = source.filter(|s| !s.inactive) && let Some(facts) = s.turn_facts.clone() {
             turns.push(provider::events::Turns { session_id: value["id"].as_str().unwrap_or_default().to_owned(), provider: provider::ProviderId::Codex, conversation_id: value["conversation_id"].as_str().unwrap_or_default().to_owned(), runtime: Some(i64::from(s.pid)), facts });
         }
@@ -2859,6 +2880,7 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         };
         value["last_accessed"]=source.and_then(|s|s.last_accessed).map_or(Value::Null,|n|json!(n));
         value["active_since"]=json!(source.filter(|s|!s.inactive).and_then(|s|clock.and_then(|(uptime,hz)|attachment_started_at(now,uptime,s.start_time,hz))));
+        if let Some(s) = source.filter(|s| !s.inactive) { sample.see(&value, provider::ProviderId::Codex, Some((s.pid, s.start_time)), s.server.filter(|_| s.shared_server)); }
         let unambiguous=items.iter().filter(|i|!i.inactive && i.thread_id==value["conversation_id"]).count()<=1;
         value["capabilities"]=json!({"rename":true,"move_space":running && unambiguous && source.is_some_and(|s|s.pane.starts_with("herdr/")),"resume":resume_supported && saved,"change_directory":known && running && unambiguous,"move_project":known && running && unambiguous,"switch_account":known && unambiguous && (running || saved),"restart":known && running && unambiguous,"stop":known && running && unambiguous,"archive":source.is_some_and(|i|i.inactive),"delete":source.is_some_and(|i|i.inactive)});
         let (_, add_reason) = claude::attach::codex_capability(running, source.is_some_and(|s|s.pane.starts_with("herdr/")));
@@ -2872,14 +2894,14 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         value["input_delivery"] = json!({"health":crate::messaging::input_health::public(paths,value["conversation_id"].as_str().unwrap_or_default())});
         value
     }).filter(|s|match filter { ArchiveFilter::All=>true, ArchiveFilter::Archived=>s["archived"]==true, ArchiveFilter::Active=>s["archived"]!=true }).collect::<Vec<_>>();
-    // Two rows can match one live instance (duplicate catalog rows of one conversation): the
-    // attached, else the first, row owns its boundaries.
-    processes.sort_by_key(|(attached, _)| !attached);
-    let mut claimed = std::collections::HashSet::new();
-    processes.retain(|(_, p)| claimed.insert((p.conversation_id.clone(), p.pid, p.process_start)));
-    let processes: Vec<_> = processes.into_iter().map(|(_, p)| p).collect();
-    let _ = provider::events::observe_turns(paths, &turns, &processes, observed_at);
-    let _ = provider::events::ingest(paths);
+    // SR-1: failed host probes and the held read (open runs the roster no longer shows), then
+    // one fold of hooks, turns and runs.
+    for account in external::host_probe_failures(paths, started) {
+        sample.fail(provider::ProviderId::Codex, &account);
+    }
+    sample.owners =
+        external::owners(paths, &provider::events::held_candidates(paths, &sample)).await;
+    let runs = provider::events::observe(paths, &turns, sample);
     let jobs = external::jobs(paths).unwrap_or_default();
     // One pass over the operation journals answers every session (contract 1.57.0).
     let pending_index = (!sessions.is_empty()).then(|| crate::lifecycle::PendingIndex::scan(paths));
@@ -2961,11 +2983,18 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         !matches!(filter, ArchiveFilter::Archived),
     );
     let observed_at = daemon::now();
-    let value = json!({"observed_at":observed_at,"account_source":source,
+    let mut value = json!({"observed_at":observed_at,"account_source":source,
         "accounts":accounts,"sessions":sessions,"hosts":placements["hosts"],
         "snapshot":{"observed_at":observed_at,"fresh":true,"cached":false},
         "timing":{"inventory_ms":inventory_ms,"account_status_ms":account_status_ms,"total_ms":started.elapsed().as_millis()},
         "capabilities":capabilities()});
+    // SR-1: the cut this roster was folded at, and (for the snapshot) its open runs.
+    if let Ok(folded) = runs {
+        (value["cut"], value["runs_open"]) = (folded.cut, folded.open);
+        if folded.stale {
+            value["cut_stale"] = json!(true);
+        }
+    }
     write_snapshot(paths, filter, &value);
     Ok(value)
 }
@@ -3459,12 +3488,28 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
             interval,
             archive_filter,
             cached,
+            runs,
+            sessions,
+            since,
         } => loop {
-            print(if cached {
+            ensure!(
+                runs || (sessions.is_empty() && since.is_none()),
+                "INVALID_ARGUMENT: --session and --since need --runs"
+            );
+            ensure!(
+                sessions.len() <= provider::events::MAX_SESSIONS,
+                "INVALID_ARGUMENT: at most 256 --session values"
+            );
+            let value = if cached {
                 state_cached(paths, archive_filter).await?
             } else {
                 state_or_cached(paths, archive_filter).await?
-            })?;
+            };
+            let q = provider::events::RunQuery {
+                sessions: &sessions,
+                since,
+            };
+            print(state_runs(paths, value, runs.then_some(&q))?)?;
             if !watch {
                 return Ok(());
             }

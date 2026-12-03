@@ -459,7 +459,7 @@ fn seed(f: &Fixture) {
 /// become `<v>`; everything else, key order included, is compared byte for byte.
 fn devolatilize(text: &str) -> String {
     let volatile = regex::Regex::new(
-        r#""((?:[a-z_]*_)?(?:at|time|seconds|age|age_seconds|observed|updated|checked|ms|until|since|expires|pid|start|started|epoch|deadline|elapsed|stale|fresh|revision_seen|accessed))":(-?[0-9.]+|"[^"]*")"#,
+        r#""((?:[a-z_]*_)?(?:at|time|seconds|age|age_seconds|observed|updated|checked|ms|until|since|expires|pid|start|started|epoch|obs|seq|deadline|elapsed|stale|fresh|revision_seen|accessed))":(-?[0-9.]+|"[^"]*")"#,
     )
     .unwrap();
     let text = volatile.replace_all(text, r#""$1":"<v>""#);

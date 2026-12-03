@@ -2157,32 +2157,13 @@ without an event (session boundaries: below).
 | Antigravity | `supervisor`: the agy step log, as transitions between observations (a very short turn can be missed) | `turn_started`, `turn_completed`, `session_started`, `session_ended` |
 | Gemini | none (`supported:false`) | |
 
-**Process boundaries** (1.73.11, Codex and Antigravity, `source:"supervisor"`,
-`capabilities.session_events.process_boundaries`). Each full state observation (the
-supervisor refresh every 20 s, or a full `api state`) compares the running process of each
-session (Codex: the catalog attachment's pid and /proc start; Antigravity: the verified agy
-process) with the stored one. Only the data root's first observation records what is
-running without an event; after it, a new identity (pid, `process_start`, account) is
-`session_started`, even for a process adopted while already running. Its `at` is the /proc
-start converted to wall-clock time when that is after the previous observation began, else
-the time this observation began. A recorded process that /proc proves gone (exited, or its
-pid reused: the catalog's detach rule) is `session_ended` with `reason:"exited"` and `at` the
-observation time. When the session runs another process or account (restart, account switch
-or move) the old one ends with `reason:"replaced"` immediately before the new process's
-`session_started`, with `at` no later than that start, so a session's intervals never
-overlap. `detail` is `{account_id, pid, process_start, started_at}` (`process_start` in clock
-ticks since boot; pair a start and its end by `session_id`, `pid` and `process_start`), plus
-`last_seen_at` (the last observation that saw it running) and `reason` on an end.
-
-Observations are snapshots, so the bounds are explicit: a process that starts and exits
-between two observations (under about 20 s, even while the supervisor is up) produces no
-event, and one that starts and ends while the supervisor is down is never seen. An `exited`
-end's `at` is when the end was observed, not when it happened: normally at most one refresh
-late, but after supervisor downtime or a reboot it can be much later than the real end.
-Consumers charging time must bound an `exited` process by `detail.last_seen_at` plus the
-refresh interval, not by `at`. The last identity per session and its ended identities live
-in the event state, so a supervisor restart or a repeated observation never repeats a start
-or an end.
+**Process boundaries** (1.73.11; every provider since 1.75.0, `source:"supervisor"`,
+`capabilities.session_events.process_boundaries`). Each run of the [run table](#session-runs)
+journals `session_started` at its `start` and `session_ended` at its `end`, with `detail`
+`{account_id, pid, process_start, started_at}` (the run start; `process_start` in clock ticks
+since boot) plus `last_seen_at` (`end_earliest`) and `reason` (`exited`, `replaced`,
+`reassigned`, `reboot`, `released`) on an end. Pair them by `session_id`, `pid` and
+`process_start`. `api events` also returns the run table's `epoch` beside `cursor`.
 
 **Hooks** (`capabilities.hooks`). Every Claude launch (and `api hooks install
 [--account ID]`) puts one async command hook per needed event (`SessionStart`,
@@ -2206,6 +2187,51 @@ method, required, events, installed, missing_events, stale_events, user_hooks,
 last_event_at, reason`, plus `changed`/`already_installed` for `install`) and one per
 Claude conversation the hooks reported (`session_id, provider_conversation_id,
 process_started_at, last_event_at, ended, subagents_running`).
+
+### Session runs
+
+`api state --runs [--session SID]... [--since UNIX]` (1.75.0, `capabilities.runs`) adds
+`runs` to the state result, at the same cut as its roster. Every full `api state` carries
+`cut: {epoch, seq, obs, observed_at}`: the fold of that roster into the run table, with the
+event journal's `seq` (`cut_stale:true` when an older observation arrived after a newer one
+and folded nothing). `runs` is `{cut, fresh, history_from, retained_from,
+resolution_seconds, gaps, rows, completeness}`.
+
+- **Row** (one process incarnation of a session): `{session_id, provider, account_id,
+  conversation_id, boot_id, pid, process_start, start, start_latest, end, end_earliest,
+  end_reason, held, idle_since, start_obs, end_obs, last_seen, server}`. The true start is in
+  [`start`, `start_latest`] and the true end in [`end_earliest`, `end`]; charging [`start`,
+  `end` or now] never under-counts. Identity is (boot, pid, `process_start`, account); a running
+  row without one opens an `identity_unknown` gap.
+- **Time** is CLOCK_BOOTTIME plus a per-boot offset; a wall-clock step over 2 s re-anchors
+  it behind a `clock_step` gap.
+- **Ends** come only from process proof: `exited` (/proc proves the process gone and nothing
+  holds the conversation), `replaced` (the session shows another process or account),
+  `reassigned` (the process shows under another session; overlap at most 60 s), `reboot`
+  (`end` is the new boot's origin) and `released` (a held run's owner let go). `end` is the
+  proof instant. Hooks and stop results never end a run.
+- **Held** (`true`, `false`, null = unknown): a Codex run whose terminal is gone stays open
+  while its app-server thread is still working. Not loaded or no server frees it only when the
+  run's own server is gone or answered; an unreadable control socket keeps it open
+  (unbounded) and fails the scope.
+- **Gaps** `{session_id, provider, account_id, from, to, reason, covered_by, end_obs}`
+  (null key = all): `before_history`, `retention`, `observer_down` (observations over 60 s
+  apart), `probe_failed`, `clock_step`, `identity_unknown`, `unobserved_start` (a Claude
+  `SessionStart` hook no run covers within 60 s) and `clock_ahead`. A gap is covered for a
+  session whose same process was seen running at the observations on both sides of it.
+- **Completeness** per session (`--session`, else every session with a row): complete for
+  `since` (`--since`, else `history_from`) when `since` is not before `history_from` or a
+  `retained_from`, not after `observed_at`, and no gap that applies to the session (keys null
+  or matching its rows' and catalog row's provider and account, not covered) meets [`since`,
+  `observed_at`], endpoints included. `--since` keeps rows still open or ending at or after it.
+- **Storage**: open rows live in the events state; closed rows and gaps in
+  `registry/runs.jsonl` (an epoch header, one line each) for 30 days or 20,000 lines (a trim
+  keeps 15,000 and raises `retained_from`; over 64 gaps raise a session's own). A lost or
+  corrupt state or a truncated file starts a new `epoch`. `state --cached` serves the
+  snapshot's cut and open rows with closed lines up to `cut.obs` (`fresh:false` from another
+  epoch or the DISK_FULL fallback).
+- **Errors**: `INVALID_ARGUMENT` for `--session` or `--since` without `--runs`, or more than
+  256 sessions; `RUNS_UNAVAILABLE` when the table could not be folded or the snapshot has none.
 
 ### Turn-end notifications
 

@@ -6,6 +6,7 @@ mod gemini_auth_failure_tests;
 mod pending_operation_tests;
 mod prefill_tests;
 mod resolve_snapshot_tests;
+mod runs_cut_tests;
 mod snapshot_refresh_tests;
 mod stale_generation_tests;
 mod terminal_resume_gate_tests;

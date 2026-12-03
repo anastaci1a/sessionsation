@@ -162,6 +162,25 @@ pub(super) fn bind(paths: &Paths, pane: &str, binding: Binding) -> Result<()> {
     )
 }
 
+/// SR-1: homes whose live host probe failed (an error, not a dead pane), with when; `api state`
+/// turns them into failed (codex, account) scopes.
+static PROBE_FAILURES: std::sync::Mutex<Vec<(std::time::Instant, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+fn probe_failed(home: &Path) {
+    let mut failures = PROBE_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    failures.retain(|(at, _)| at.elapsed().as_secs() < 600);
+    failures.push((std::time::Instant::now(), home.to_path_buf()));
+}
+/// Homes whose host probe failed since `since`.
+pub(super) fn probe_failures(since: std::time::Instant) -> Vec<PathBuf> {
+    let failures = PROBE_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    failures
+        .iter()
+        .filter(|(at, _)| *at >= since)
+        .map(|(_, h)| h.clone())
+        .collect()
+}
+
 pub(super) fn instances(paths: &Paths) -> Result<Vec<Instance>> {
     instances_with_state(paths, crate::terminal::state_at)
 }
@@ -221,8 +240,13 @@ fn instances_with_state(
         } else {
             receipt_socket(paths, &record.target, Some(&b.thread))?
         };
-        let Ok((false, pid)) = state(&record.target, socket.as_deref()) else {
-            continue;
+        let pid = match state(&record.target, socket.as_deref()) {
+            Ok((false, pid)) => pid,
+            Ok(_) => continue,
+            Err(_) => {
+                probe_failed(&b.home);
+                continue;
+            }
         };
         let Ok(info) = process_info(pid) else {
             continue;

@@ -305,3 +305,51 @@ fn claude_steer_journal_is_pinned() {
     );
     pins.finish("claude-steer.txt");
 }
+
+/// SR-1 T34: a hosted row's process is the host's child, with or without a registry pid; a
+/// starting host has none (the run table opens an identity_unknown gap).
+#[test]
+fn t34_a_hosted_row_carries_the_child_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: dir.path().join("state"),
+        runtime: dir.path().join("run"),
+    };
+    let c = "11111111-2222-4333-8444-555555555555";
+    let host_dir = paths.root.join(crate::layout::CLAUDE_HOSTED).join(c);
+    std::fs::create_dir_all(&host_dir).unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let (pid, start) = (
+        child.id(),
+        crate::external::process_start_time(child.id()).unwrap(),
+    );
+    let now = crate::daemon::now();
+    let host = |state: &str, child: Option<(u32, u64)>| {
+        json!({"schema_version":1,"conversation_id":c,"session_id":"h1","account":"x","directory":"/",
+            "origin":"new","permission_mode":"default","effective_permission_mode":null,"epoch":1,
+            "state":state,"reason":null,"worker_pid":null,"worker_start":null,
+            "child_pid":child.map(|c| c.0),"child_start":child.map(|c| c.1),"busy":false,
+            "pending_permissions":[],"created_at":now,"updated_at":now,"started_at":now,"stopped_at":null})
+    };
+    let row = |registry: Value| {
+        let mut v = json!({"conversation_id":c,"availability":"running","pid":registry,
+            "process_start":registry,"active_since":null,"capabilities":{},"capability_reasons":{}});
+        apply_session_input(&paths, &mut v, None);
+        (v["pid"].clone(), v["process_start"].clone())
+    };
+    crate::record::store(
+        &host_dir.join("host.json"),
+        &host("running", Some((pid, start))),
+    )
+    .unwrap();
+    for registry in [Value::Null, json!(4242)] {
+        assert_eq!(row(registry), (json!(pid), json!(start)));
+    }
+    crate::record::store(&host_dir.join("host.json"), &host("starting", None)).unwrap();
+    assert_eq!(row(json!(4242)), (Value::Null, Value::Null));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
