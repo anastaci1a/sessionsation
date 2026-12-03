@@ -441,7 +441,7 @@ impl Receipt {
 /// reserver saves its receipt before letting go: such a holder was killed or failed to save.
 pub(crate) fn free_orphans(paths: &Paths, space: Option<&str>, name: &str) -> Result<()> {
     for held in catalog::reservation_holders(paths, space, name) {
-        if location(paths, &held).is_ok_and(|f| !f.exists()) {
+        if location(paths, &held).is_ok_and(|f| f.try_exists().is_ok_and(|e| !e)) {
             catalog::release_reservation(paths, &held)?;
         }
     }
