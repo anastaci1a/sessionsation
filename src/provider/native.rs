@@ -333,10 +333,18 @@ pub async fn exec_resume_session(paths: &Paths, id: &str, generation: &str) -> R
 /// Observations for every native provider, keyed by catalog session id. A
 /// provider whose scan fails contributes nothing, as a single provider did before.
 pub fn reconcile(paths: &Paths) -> Result<BTreeMap<String, (Observation, PathBuf)>> {
-    let mut all = claude::reconcile(paths).unwrap_or_default();
-    all.extend(gemini::reconcile(paths).unwrap_or_default());
-    all.extend(antigravity::reconcile(paths).unwrap_or_default());
-    Ok(all)
+    Ok(reconcile_scopes(paths).0)
+}
+/// [`reconcile`], and the providers whose scan failed (SR-1 failed scopes).
+pub fn reconcile_scopes(
+    paths: &Paths,
+) -> (BTreeMap<String, (Observation, PathBuf)>, Vec<ProviderId>) {
+    let (mut all, mut failed) = (BTreeMap::new(), vec![]);
+    for provider in NATIVE {
+        let scan = native_member!(provider, reconcile(paths));
+        scan.map_or_else(|_| failed.push(provider), |o| all.extend(o));
+    }
+    (all, failed)
 }
 
 /// Create a private (0700) home under its already private parent, or accept an existing

@@ -234,3 +234,40 @@ fn live_pid_still_requires_current_host_confirmation() {
     assert_eq!(calls, 1);
     assert!(found.is_empty());
 }
+/// SR-1 (CODE-REVIEW-1 item 11): HERDR answering `pane_not_found` is a dead pane, not a failed
+/// probe; any other error fails the (codex, account) scope.
+#[test]
+fn a_missing_pane_is_not_a_probe_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: dir.path().join("state"),
+        runtime: dir.path().join("runtime"),
+    };
+    let pid = std::process::id();
+    let home = paths
+        .root
+        .join(crate::layout::ACCOUNTS)
+        .join("codex")
+        .join("a");
+    fs::create_dir_all(&home).unwrap();
+    let binding = Binding {
+        pid,
+        start_time: process_info(pid).unwrap().start_time,
+        home,
+        thread: "11111111-1111-4111-8111-111111111111".into(),
+    };
+    bind(&paths, "herdr/named/w1:p1", binding).unwrap();
+    let since = std::time::Instant::now();
+    let missing = |_: &str, _: Option<&Path>| -> Result<(bool, u32)> {
+        Err(crate::terminal::HostRejection("pane_not_found".into()).into())
+    };
+    assert!(instances_with_state(&paths, missing).unwrap().is_empty());
+    // Other tests may record their own homes meanwhile: look at this account only.
+    let mine = || probe_failures(&paths, since).contains(&"codex:a".to_string());
+    assert!(!mine());
+    let refused = |_: &str, _: Option<&Path>| -> Result<(bool, u32)> {
+        Err(crate::terminal::HostRejection("server_unavailable".into()).into())
+    };
+    assert!(instances_with_state(&paths, refused).unwrap().is_empty());
+    assert!(mine());
+}

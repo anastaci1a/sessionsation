@@ -12,6 +12,7 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, process::CommandExt},
@@ -381,14 +382,7 @@ async fn enrich_native(paths: &Paths, result: &mut [Instance]) {
             if let Some(cwd) = thread["cwd"].as_str() {
                 source.cwd = cwd.into();
             }
-            let state = if thread["status"]["type"] == "systemError" {
-                control
-                    .thread_for_state(id)
-                    .await
-                    .unwrap_or_else(|_| thread.clone())
-            } else {
-                thread.clone()
-            };
+            let state = control.state_of(id, thread.clone()).await;
             source.activity = match state["status"]["type"].as_str() {
                 Some("idle") => Activity::Idle,
                 Some("active") => Activity::Busy,
@@ -2358,64 +2352,61 @@ fn pane_state(paths: &Paths, pane: &str) -> Result<(bool, u32)> {
 }
 /// SR-1 held read (REVIEW-3 #1, #5): per Codex account in `wanted`, the server answering its
 /// control socket and whether each selected loaded conversation still works. No socket file or
-/// a refused connection is "no server" (left out); a timeout, handshake or RPC error fails it.
+/// a refused connection is "no server" (left out); an error, or not finishing within the 5 s
+/// budget, fails it.
 pub(crate) async fn owners(
     paths: &Paths,
-    wanted: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
-) -> std::collections::BTreeMap<String, crate::provider::events::Owner> {
-    let mut out = std::collections::BTreeMap::new();
-    for (name, home) in crate::layout::codex_homes(&paths.root) {
-        let account = format!("{}:{name}", crate::provider::ProviderId::Codex.as_str());
-        let Some(selected) = wanted
-            .get(&account)
-            .filter(|_| crate::control::available(&home))
-        else {
-            continue;
-        };
-        let mut owner = crate::provider::events::Owner::default();
-        let refused = |e: &anyhow::Error| {
-            e.chain()
-                .filter_map(|c| c.downcast_ref::<std::io::Error>())
-                .any(|io| {
-                    matches!(
-                        io.kind(),
-                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                    )
-                })
-        };
-        match crate::control::Control::connect(&home).await {
-            Err(e) if refused(&e) => continue,
-            Err(_) => owner.failed = true,
-            Ok(mut control) => {
-                owner.server = control.server();
-                let threads = control.loaded_matching(Some(selected)).await;
-                owner.failed = threads.is_err();
-                for thread in threads.unwrap_or_default() {
-                    let id = thread["id"].as_str().unwrap_or_default().to_owned();
-                    let state = match thread["status"]["type"] == "systemError" {
-                        true => control.thread_for_state(&id).await.unwrap_or(thread),
-                        false => thread,
-                    };
-                    let quiet = crate::control::confirmed_quiescent(&state, true);
-                    owner.busy.insert(id, !quiet);
-                }
-            }
-        }
-        out.insert(account, owner);
-    }
-    out
-}
-/// Accounts (`codex:<name>`) whose host probe failed since `since` (SR-1 failed scopes).
-pub(crate) fn host_probe_failures(paths: &Paths, since: std::time::Instant) -> Vec<String> {
-    let codex = crate::provider::ProviderId::Codex.as_str();
-    let homes = hosting::probe_failures(since);
-    homes
+    wanted: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeMap<String, crate::provider::events::Owner> {
+    use crate::provider::events::Owner;
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let find = |name: &str| wanted.get_key_value(&format!("codex:{name}"));
+    let homes = crate::layout::codex_homes(&paths.root).into_iter();
+    let homes: Vec<_> = homes.filter_map(|(n, h)| Some((find(&n)?, h))).collect();
+    let failed = Owner {
+        failed: true,
+        ..Default::default()
+    };
+    let unread = homes
         .iter()
-        .map(|h| format!("{codex}:{}", account_for_home(paths, h)))
-        .collect()
+        .map(|((a, _), _)| ((*a).clone(), failed.clone()));
+    let mut out: BTreeMap<_, _> = unread.collect();
+    let read = async {
+        for ((account, selected), home) in &homes {
+            let mut control = match crate::control::Control::connect(home).await {
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| matches!(e.kind(), ConnectionRefused | NotFound)) =>
+                {
+                    out.remove(*account);
+                    continue;
+                }
+                Err(_) => continue,
+                Ok(control) => control,
+            };
+            let Ok(threads) = control.loaded_matching(Some(selected)).await else {
+                continue;
+            };
+            let mut owner = Owner {
+                server: control.server(),
+                ..Default::default()
+            };
+            for thread in threads {
+                let id = thread["id"].as_str().unwrap_or_default().to_owned();
+                let state = control.state_of(&id, thread).await;
+                let quiet = crate::control::confirmed_quiescent(&state, true);
+                owner.busy.insert(id, !quiet);
+            }
+            out.insert((*account).clone(), owner);
+        }
+    };
+    let budget = crate::timing::budget(Duration::from_secs(5));
+    let _ = tokio::time::timeout(budget, read).await;
+    out
 }
 #[cfg(test)]
 pub(crate) use crate::proc::identity::start_time as process_start_time;
+pub(crate) use hosting::probe_failures as host_probe_failures;
 pub(crate) fn attachment_definitely_gone(pid: u32, start: u64) -> bool {
     match process_info(pid) {
         Ok(info) => info.start_time != start || matches!(info.state, 'Z' | 'X'),

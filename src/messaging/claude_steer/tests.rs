@@ -306,10 +306,10 @@ fn claude_steer_journal_is_pinned() {
     pins.finish("claude-steer.txt");
 }
 
-/// SR-1 T34: a hosted row's process is the host's child, with or without a registry pid; a
-/// starting host has none (the run table opens an identity_unknown gap).
+/// SR-1 (CODE-REVIEW-1 item 10): a hosted row keeps its public `pid` (1.74.0); the run fold
+/// alone takes the host's child, and only while /proc does not prove it gone.
 #[test]
-fn t34_a_hosted_row_carries_the_child_identity() {
+fn t34_a_hosted_row_keeps_its_public_pid_and_the_fold_sees_the_live_child() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths {
         root: dir.path().join("state"),
@@ -327,29 +327,23 @@ fn t34_a_hosted_row_carries_the_child_identity() {
         crate::external::process_start_time(child.id()).unwrap(),
     );
     let now = crate::daemon::now();
-    let host = |state: &str, child: Option<(u32, u64)>| {
-        json!({"schema_version":1,"conversation_id":c,"session_id":"h1","account":"x","directory":"/",
-            "origin":"new","permission_mode":"default","effective_permission_mode":null,"epoch":1,
-            "state":state,"reason":null,"worker_pid":null,"worker_start":null,
-            "child_pid":child.map(|c| c.0),"child_start":child.map(|c| c.1),"busy":false,
-            "pending_permissions":[],"created_at":now,"updated_at":now,"started_at":now,"stopped_at":null})
-    };
-    let row = |registry: Value| {
+    let host = json!({"schema_version":1,"conversation_id":c,"session_id":"h1","account":"x","directory":"/",
+        "origin":"new","permission_mode":"default","effective_permission_mode":null,"epoch":1,
+        "state":"running","reason":null,"worker_pid":null,"worker_start":null,
+        "child_pid":pid,"child_start":start,"busy":false,
+        "pending_permissions":[],"created_at":now,"updated_at":now,"started_at":now,"stopped_at":null});
+    crate::record::store(&host_dir.join("host.json"), &host).unwrap();
+    for registry in [Value::Null, json!(4242)] {
         let mut v = json!({"conversation_id":c,"availability":"running","pid":registry,
             "process_start":registry,"active_since":null,"capabilities":{},"capability_reasons":{}});
         apply_session_input(&paths, &mut v, None);
-        (v["pid"].clone(), v["process_start"].clone())
-    };
-    crate::record::store(
-        &host_dir.join("host.json"),
-        &host("running", Some((pid, start))),
-    )
-    .unwrap();
-    for registry in [Value::Null, json!(4242)] {
-        assert_eq!(row(registry), (json!(pid), json!(start)));
+        assert_eq!((&v["pid"], &v["process_start"]), (&registry, &registry));
     }
-    crate::record::store(&host_dir.join("host.json"), &host("starting", None)).unwrap();
-    assert_eq!(row(json!(4242)), (Value::Null, Value::Null));
+    assert_eq!(
+        crate::provider::claude::hosted::live_child(&paths, c),
+        Some((pid, start))
+    );
     child.kill().unwrap();
     child.wait().unwrap();
+    assert_eq!(crate::provider::claude::hosted::live_child(&paths, c), None);
 }

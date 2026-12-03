@@ -152,13 +152,6 @@ pub enum Command {
         cached: bool,
         #[arg(long, default_value_t=2, value_parser=clap::value_parser!(u64).range(1..=3600))]
         interval: u64,
-        /// Contract 1.75.0 (SR-1): add the session run table at this result's cut.
-        #[arg(long)]
-        runs: bool,
-        #[arg(long = "session")]
-        sessions: Vec<String>,
-        #[arg(long)]
-        since: Option<i64>,
     },
     /// Resolve public session details against its current catalog generation,
     /// or run a session action (`session add-to-herdr ...`).
@@ -2114,7 +2107,6 @@ pub fn capabilities() -> Value {
         "batch":"api observations stays Codex-only"});
     // Contract 1.64.0 (SM5, SM6): session events and hook installation for every provider.
     value["session_events"] = provider::events::capability();
-    value["runs"] = provider::events::runs_capability();
     value["hooks"] = provider::hooks::capability();
     value["stop_result"] = json!({"since_contract":"1.63.0","keys":crate::provider::stop_shape::KEYS,
         "both_session_ids_until":"1.64.0","unknown":"null",
@@ -2743,19 +2735,6 @@ fn pending_operations(jobs: &[external::Job], thread: &str) -> Value {
             .collect::<Vec<_>>()
     )
 }
-/// Contract 1.75.0 (SR-1): drop the snapshot-only open runs and, with `--runs`, add the run table
-/// at the result's cut.
-fn state_runs(
-    paths: &Paths,
-    mut value: Value,
-    q: Option<&provider::events::RunQuery>,
-) -> Result<Value> {
-    let open = value.as_object_mut().and_then(|v| v.remove("runs_open"));
-    if let Some(q) = q {
-        value["runs"] = provider::events::runs_view(paths, &value, open, q)?;
-    }
-    Ok(value)
-}
 pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Value> {
     let mut sample = provider::events::Observation::sample(); // SR-1: B and the boot at O
     let started = std::time::Instant::now();
@@ -2805,7 +2784,8 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
     let accounts = project_accounts(paths, accounts)?;
     let clock = boot_clock();
     let now = daemon::now();
-    let observed = native::reconcile(paths).unwrap_or_default();
+    let (observed, failed) = native::reconcile_scopes(paths);
+    failed.into_iter().for_each(|p| sample.fail(p, "")); // SR-1: a whole provider's scan
     let catalog_sessions = catalog::list(paths)?;
     let placements = catalog::placement::project(paths, &catalog_sessions)?;
     let archives = external::archiving::metadata(paths)?;
@@ -2824,7 +2804,9 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
             external::archiving::native::apply_session(paths, provider, &mut value, observed.get(&id).map(|(_, h)| h.as_path()), archives.get(&id));
             let running = value["availability"] == "running";
             if running {
-                sample.see(&value, provider, None, None); // SR-1: the final row's identity
+                // SR-1: the final row's identity; a hosted row's is its live provider child.
+                let child = value["conversation_id"].as_str().filter(|_| value["hosted"].is_object()).and_then(|c| claude::hosted::live_child(paths, c));
+                sample.see(&value, provider, child, None);
             }
             if observed.get(&id).and_then(|(o, _)| o.detail.as_deref()).is_some_and(|d| d.starts_with("PROBE_FAILED")) {
                 sample.fail(provider, value["account_id"].as_str().unwrap_or_default());
@@ -2894,8 +2876,7 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         value["input_delivery"] = json!({"health":crate::messaging::input_health::public(paths,value["conversation_id"].as_str().unwrap_or_default())});
         value
     }).filter(|s|match filter { ArchiveFilter::All=>true, ArchiveFilter::Archived=>s["archived"]==true, ArchiveFilter::Active=>s["archived"]!=true }).collect::<Vec<_>>();
-    // SR-1: failed host probes and the held read (open runs the roster no longer shows), then
-    // one fold of hooks, turns and runs.
+    // SR-1: failed host probes and the held read, then one fold of hooks, turns and runs.
     for account in external::host_probe_failures(paths, started) {
         sample.fail(provider::ProviderId::Codex, &account);
     }
@@ -2988,10 +2969,9 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         "snapshot":{"observed_at":observed_at,"fresh":true,"cached":false},
         "timing":{"inventory_ms":inventory_ms,"account_status_ms":account_status_ms,"total_ms":started.elapsed().as_millis()},
         "capabilities":capabilities()});
-    // SR-1: the cut this roster was folded at, and (for the snapshot) its open runs.
-    if let Ok(folded) = runs {
-        (value["cut"], value["runs_open"]) = (folded.cut, folded.open);
-        if folded.stale {
+    if let Ok((cut, stale)) = runs {
+        value["cut"] = cut; // SR-1: the cut this roster was folded at
+        if stale {
             value["cut_stale"] = json!(true);
         }
     }
@@ -3488,28 +3468,12 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
             interval,
             archive_filter,
             cached,
-            runs,
-            sessions,
-            since,
         } => loop {
-            ensure!(
-                runs || (sessions.is_empty() && since.is_none()),
-                "INVALID_ARGUMENT: --session and --since need --runs"
-            );
-            ensure!(
-                sessions.len() <= provider::events::MAX_SESSIONS,
-                "INVALID_ARGUMENT: at most 256 --session values"
-            );
-            let value = if cached {
+            print(if cached {
                 state_cached(paths, archive_filter).await?
             } else {
                 state_or_cached(paths, archive_filter).await?
-            };
-            let q = provider::events::RunQuery {
-                sessions: &sessions,
-                since,
-            };
-            print(state_runs(paths, value, runs.then_some(&q))?)?;
+            })?;
             if !watch {
                 return Ok(());
             }

@@ -2025,112 +2025,6 @@
     "state_field": "pending_questions",
     "version": 1
   },
-  "runs": {
-    "args": [
-      "--runs",
-      "--session",
-      "--since"
-    ],
-    "command": "state",
-    "cut": [
-      "epoch",
-      "seq",
-      "obs",
-      "observed_at"
-    ],
-    "end_reasons": [
-      "exited",
-      "replaced",
-      "reassigned",
-      "reboot",
-      "released"
-    ],
-    "end_rule": "process proof or a held release only; hooks and stop results never end a run",
-    "gap_keys": [
-      "session_id",
-      "provider",
-      "account_id",
-      "from",
-      "to",
-      "reason",
-      "covered_by",
-      "end_obs"
-    ],
-    "gap_reasons": [
-      "before_history",
-      "retention",
-      "observer_down",
-      "probe_failed",
-      "clock_step",
-      "identity_unknown",
-      "unobserved_start",
-      "clock_ahead"
-    ],
-    "held": "true, false or null (unknown)",
-    "identity": [
-      "boot_id",
-      "pid",
-      "process_start",
-      "account_id"
-    ],
-    "journal": "registry/runs.jsonl",
-    "max_sessions": 256,
-    "providers": {
-      "antigravity": {
-        "held": false,
-        "idle": true,
-        "supported": true,
-        "witness": null
-      },
-      "claude": {
-        "held": false,
-        "idle": true,
-        "supported": true,
-        "witness": "hooks"
-      },
-      "codex": {
-        "held": true,
-        "held_bound": "unbounded while control is unreachable",
-        "idle": true,
-        "supported": true,
-        "witness": null
-      },
-      "gemini": {
-        "held": false,
-        "idle": false,
-        "supported": true,
-        "witness": null
-      }
-    },
-    "resolution_seconds": 60,
-    "retention": {
-      "consequence": "a window older than retained_from is never complete",
-      "days": 30,
-      "max_rows": 20000,
-      "per_sid_gaps": 64
-    },
-    "row_keys": [
-      "session_id",
-      "provider",
-      "account_id",
-      "conversation_id",
-      "boot_id",
-      "pid",
-      "process_start",
-      "start",
-      "start_latest",
-      "end",
-      "end_earliest",
-      "end_reason",
-      "held",
-      "idle_since",
-      "start_obs",
-      "end_obs",
-      "last_seen",
-      "server"
-    ],
-    "time_base": "BOOTTIME plus per-boot offset; re-anchored with a clock_step gap"
-  },
   "send_request": {
     "automatic_replay": false,
     "command": "send",
@@ -2427,8 +2321,8 @@
     ],
     "command": "events",
     "cursor": "pass the returned cursor as the next --after",
+    "cut": "beside cursor (and on a full api state): the epoch, the retained history and the last fold",
     "default_limit": 500,
-    "epoch": "beside cursor: a new epoch means the run table (capabilities.runs) restarted",
     "gap": "true when events after --after were already dropped (the journal keeps the newest events)",
     "journal": "registry/events.jsonl",
     "kept_after_trim": 5000,
@@ -2452,7 +2346,10 @@
       "compacted",
       "idle",
       "session_started",
-      "session_ended"
+      "session_ended",
+      "run_started",
+      "run_ended",
+      "run_gap"
     ],
     "max_events": 10000,
     "max_limit": 2000,
@@ -2469,20 +2366,15 @@
         "account_id"
       ],
       "providers": [
-        "claude",
         "codex",
-        "antigravity",
-        "gemini"
+        "antigravity"
       ],
       "reasons": [
         "exited",
-        "replaced",
-        "reassigned",
-        "reboot",
-        "released"
+        "replaced"
       ],
-      "session_ended_at": "the run end: the proof instant, after detail.last_seen_at",
-      "session_started_at": "the run start (capabilities.runs)"
+      "session_ended_at": "exited: the observation, after detail.last_seen_at; replaced: at most the new start",
+      "session_started_at": "/proc start when after the previous observation began, else when this one began"
     },
     "providers": {
       "antigravity": {
@@ -2528,6 +2420,75 @@
         "reason": "Gemini CLI no longer supports individual accounts (migrate to Antigravity)",
         "supported": false
       }
+    },
+    "runs": {
+      "cut": [
+        "epoch",
+        "epoch_at",
+        "seq",
+        "oldest",
+        "dropped",
+        "observed_at"
+      ],
+      "dropped_run_at_kinds": [
+        "run_ended",
+        "run_gap",
+        "session_started (hook)"
+      ],
+      "end_reasons": [
+        "exited",
+        "replaced",
+        "reassigned",
+        "reboot",
+        "released"
+      ],
+      "ended_adds": [
+        "end_earliest",
+        "reason"
+      ],
+      "gap_keys": [
+        "session_id",
+        "provider",
+        "account_id",
+        "from",
+        "to",
+        "reason",
+        "covered_by"
+      ],
+      "gap_reasons": [
+        "observer_down",
+        "probe_failed",
+        "clock_step",
+        "identity_unknown"
+      ],
+      "identity": [
+        "boot_id",
+        "pid",
+        "process_start",
+        "account_id"
+      ],
+      "kinds": [
+        "run_started",
+        "run_ended",
+        "run_gap"
+      ],
+      "providers": [
+        "codex",
+        "claude",
+        "gemini",
+        "antigravity"
+      ],
+      "resolution_seconds": 60,
+      "source": "supervisor",
+      "started_keys": [
+        "account_id",
+        "boot_id",
+        "pid",
+        "process_start",
+        "start",
+        "start_latest",
+        "server"
+      ]
     },
     "sources": {
       "antigravity": "supervisor",

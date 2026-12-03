@@ -197,6 +197,13 @@ impl Control {
             .clone())
     }
 
+    /// `thread` itself, or for a `systemError` thread its [`Self::thread_for_state`] (else `thread`).
+    pub async fn state_of(&mut self, id: &str, thread: Value) -> Value {
+        match thread["status"]["type"] == "systemError" {
+            true => self.thread_for_state(id).await.unwrap_or(thread),
+            false => thread,
+        }
+    }
     pub async fn thread_for_state(&mut self, id: &str) -> Result<Value> {
         let mut thread = self.thread(id, false).await?;
         if thread["status"]["type"] == "systemError" {

@@ -162,22 +162,15 @@ pub(super) fn bind(paths: &Paths, pane: &str, binding: Binding) -> Result<()> {
     )
 }
 
-/// SR-1: homes whose live host probe failed (an error, not a dead pane), with when; `api state`
-/// turns them into failed (codex, account) scopes.
-static PROBE_FAILURES: std::sync::Mutex<Vec<(std::time::Instant, PathBuf)>> =
-    std::sync::Mutex::new(Vec::new());
-fn probe_failed(home: &Path) {
-    let mut failures = PROBE_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
-    failures.retain(|(at, _)| at.elapsed().as_secs() < 600);
-    failures.push((std::time::Instant::now(), home.to_path_buf()));
-}
-/// Homes whose host probe failed since `since`.
-pub(super) fn probe_failures(since: std::time::Instant) -> Vec<PathBuf> {
+/// SR-1: home → when its live host probe last failed (an error, not a missing pane).
+static PROBE_FAILURES: std::sync::Mutex<BTreeMap<PathBuf, std::time::Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+/// Accounts (`codex:<name>`) whose host probe failed since `since`: failed (codex, account) scopes.
+pub(crate) fn probe_failures(paths: &Paths, since: std::time::Instant) -> Vec<String> {
     let failures = PROBE_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
-    failures
-        .iter()
-        .filter(|(at, _)| *at >= since)
-        .map(|(_, h)| h.clone())
+    let failed = failures.iter().filter(|(_, at)| **at >= since);
+    failed
+        .map(|(h, _)| format!("codex:{}", account_for_home(paths, h)))
         .collect()
 }
 
@@ -242,11 +235,12 @@ fn instances_with_state(
         };
         let pid = match state(&record.target, socket.as_deref()) {
             Ok((false, pid)) => pid,
-            Ok(_) => continue,
-            Err(_) => {
-                probe_failed(&b.home);
+            Err(e) if !crate::terminal::pane_missing(&e) => {
+                let mut failures = PROBE_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+                failures.insert(b.home.clone(), std::time::Instant::now());
                 continue;
             }
+            _ => continue,
         };
         let Ok(info) = process_info(pid) else {
             continue;

@@ -115,16 +115,12 @@ pub(crate) fn state_at(key: &str, socket: Option<&Path>) -> Result<(bool, u32)> 
 /// the shell, one shell process). Returns `(closed, reason)`; every refusal is
 /// a reason, never an error, and nothing is closed when the state is uncertain.
 pub(crate) fn close_idle_pane(key: &str, socket: Option<&Path>) -> (bool, Option<String>) {
-    let missing = |e: &anyhow::Error| {
-        e.downcast_ref::<HostRejection>()
-            .is_some_and(|r| r.0 == "pane_not_found")
-    };
     let Ok((session, pane)) = target(key) else {
         return (false, Some("PANE_TARGET_INVALID".into()));
     };
     let info = match call_at(session, &["pane", "process-info", "--pane", pane], socket) {
         Ok(v) => v,
-        Err(e) if missing(&e) => return (false, Some("PANE_MISSING".into())),
+        Err(e) if pane_missing(&e) => return (false, Some("PANE_MISSING".into())),
         Err(_) => return (false, Some("PANE_STATE_UNVERIFIED".into())),
     };
     let info = &info["process_info"];
@@ -139,7 +135,7 @@ pub(crate) fn close_idle_pane(key: &str, socket: Option<&Path>) -> (bool, Option
     }
     match raw_at(session, &["pane", "close", pane], socket) {
         Ok(_) => (true, None),
-        Err(e) if missing(&e) => (false, Some("PANE_MISSING".into())),
+        Err(e) if pane_missing(&e) => (false, Some("PANE_MISSING".into())),
         Err(_) => (false, Some("PANE_CLOSE_FAILED".into())),
     }
 }
@@ -252,8 +248,13 @@ pub(crate) fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// HERDR answered that the pane does not exist (a definite answer, not a probe failure).
+pub(crate) fn pane_missing(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<HostRejection>()
+        .is_some_and(|r| r.0 == "pane_not_found")
+}
 #[derive(Debug)]
-struct HostRejection(String);
+pub(crate) struct HostRejection(pub(crate) String);
 impl std::fmt::Display for HostRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "HERDR rejected request: {}", self.0)

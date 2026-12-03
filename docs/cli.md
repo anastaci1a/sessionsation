@@ -159,7 +159,6 @@ sessionsation api version
 sessionsation api capabilities
 sessionsation api state [--archive-filter active|archived|all]
 sessionsation api state --cached
-sessionsation api state --runs [--session ID]... [--since UNIX]
 sessionsation api state --watch --interval 2
 sessionsation api session --session ID --expected-generation G
 sessionsation api session resolve --session localica:LEAD [--expected-generation G]

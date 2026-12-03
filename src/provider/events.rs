@@ -14,8 +14,9 @@
 //!   previous one ([`observe`]) and emits turn starts and ends. A Codex turn end is
 //!   identified by its rollout timestamp, so a turn shorter than the refresh is still
 //!   reported once; agy turns are seen as transitions only. Source `supervisor`.
-//! - Every provider (1.75.0, SR-1): the same observations fold the run table ([`runs`]) and
-//!   publish each run's `session_started` / `session_ended`. Source `supervisor`.
+//!   Contract 1.73.11: the same observations publish each observed process's
+//!   `session_started` / `session_ended` ([`runs`]).
+//! - Every provider (1.75.0, SR-1): `run_started`, `run_ended`, `run_gap` ([`runs`]).
 //! - Compactions Sessionsation ran itself ([`record`]). Source `operation`.
 //! - Gemini: none (its CLI no longer signs in individual accounts).
 //!
@@ -38,7 +39,7 @@ use std::{
 };
 
 /// Every event kind, in documentation order.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 13] = [
     "turn_started",
     "turn_completed",
     "subagent_started",
@@ -49,6 +50,9 @@ pub const KINDS: [&str; 10] = [
     "idle",
     "session_started",
     "session_ended",
+    "run_started",
+    "run_ended",
+    "run_gap",
 ];
 /// Events kept; when the journal grows past this the oldest are dropped down to [`KEEP`].
 pub const MAX_EVENTS: usize = 10_000;
@@ -140,7 +144,7 @@ struct State {
     /// Hook file → Unix seconds of the newest ingested line.
     #[serde(default)]
     last_hook_at: BTreeMap<String, i64>,
-    /// The run table (SR-1).
+    /// The open runs and the epoch (SR-1).
     #[serde(default)]
     runs: runs::Runs,
 }
@@ -154,7 +158,7 @@ fn state_file(paths: &Paths) -> PathBuf {
 fn load(paths: &Paths) -> State {
     crate::record::load(&state_file(paths)).unwrap_or_default()
 }
-/// The state for a write: missing is a new state (and run epoch); unparsable is quarantined as
+/// The state for a write: missing is a new state (and epoch); unparsable is quarantined as
 /// `.corrupt-<ts>` and starts over; any other read error fails the write.
 fn load_strict(paths: &Paths) -> Result<State> {
     let file = state_file(paths);
@@ -176,11 +180,10 @@ fn with_state<R>(
     let _lock = crate::record::lock_exclusive(&paths.root.join(crate::layout::EVENTS_LOCK))?;
     let mut state = load_strict(paths)?;
     let before = serde_json::to_vec(&state)?;
+    state.runs.mint();
     let mut fresh = Vec::new();
     let out = f(&mut state, &mut fresh)?;
-    if !fresh.is_empty() {
-        append(paths, &mut state, fresh)?;
-    }
+    append(paths, &mut state, fresh)?;
     state.schema_version = 1;
     let after = serde_json::to_vec(&state)?;
     if before != after {
@@ -189,40 +192,55 @@ fn with_state<R>(
     Ok(out)
 }
 /// Number the new events, append them, and trim the journal past [`MAX_EVENTS`].
-fn append(paths: &Paths, state: &mut State, fresh: Vec<Event>) -> Result<()> {
+fn append(paths: &Paths, state: &mut State, mut fresh: Vec<Event>) -> Result<()> {
     // A crash between the journal append and the state write leaves numbered lines the state
     // does not know: continue after them, never reuse a number.
     state.latest_seq = state.latest_seq.max(last_seq(paths));
-    let mut text = String::new();
-    for mut event in fresh {
-        state.runs.idle(&event);
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    for event in &mut fresh {
         state.latest_seq += 1;
         event.seq = state.latest_seq;
         if state.oldest_seq == 0 {
-            state.oldest_seq = event.seq;
+            (state.oldest_seq, state.runs.oldest_at) = (event.seq, event.at);
         }
-        text.push_str(&serde_json::to_string(&event)?);
-        text.push('\n');
-        state.kept += 1;
     }
+    state.kept += fresh.len();
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(journal(paths))?;
-    file.write_all(text.as_bytes())?;
+    file.write_all(jsonl(&fresh)?.as_bytes())?;
     if state.kept > MAX_EVENTS {
-        let all = read_all(paths);
-        let keep = &all[all.len().saturating_sub(KEEP)..];
-        let mut out = String::new();
-        for e in keep {
-            out.push_str(&serde_json::to_string(e)?);
-            out.push('\n');
-        }
-        atomic_write(&journal(paths), out.as_bytes())?;
-        state.kept = keep.len();
-        state.oldest_seq = keep.first().map_or(0, |e| e.seq);
+        atomic_write(&journal(paths), trim(paths, state)?.as_bytes())?;
     }
     Ok(())
+}
+/// The newest [`KEEP`] events as journal text, after saving the state that records the trim
+/// (`oldest`, `dropped`): a crash before the rewrite only over-reports what was dropped.
+fn trim(paths: &Paths, state: &mut State) -> Result<String> {
+    let all = read_all(paths);
+    let (gone, keep) = all.split_at(all.len().saturating_sub(KEEP));
+    let r = &mut state.runs;
+    state.kept = keep.len();
+    (state.oldest_seq, r.oldest_at) = keep.first().map_or((0, 0), |e| (e.seq, e.at));
+    r.dropped_through = gone.last().map_or(r.dropped_through, |e| e.seq);
+    let fold = |e: &&Event| {
+        matches!(e.kind.as_str(), "run_ended" | "run_gap")
+            || e.kind == "session_started" && e.source == "hook"
+    };
+    r.dropped_run_at = r
+        .dropped_run_at
+        .max(gone.iter().filter(fold).map(|e| e.at).max());
+    atomic_write(&state_file(paths), &serde_json::to_vec(state)?)?;
+    jsonl(keep)
+}
+fn jsonl(events: &[Event]) -> Result<String> {
+    events
+        .iter()
+        .map(|e| Ok(serde_json::to_string(e)? + "\n"))
+        .collect()
 }
 /// The sequence number of the journal's last line (0 when there is none).
 fn last_seq(paths: &Paths) -> u64 {
@@ -443,12 +461,6 @@ fn ingest_file(
                 crate::catalog::id_for_conversation(paths, ProviderId::Claude, &conversation)
             })
             .clone();
-        if let Some(sid) = session.as_deref()
-            && kind == "session_started"
-            && detail["source"] != "compact"
-        {
-            state.runs.witness(sid, at);
-        }
         fresh.push(event(
             ProviderId::Claude,
             session,
@@ -609,14 +621,16 @@ fn compare(state: &mut State, rounds: &[Turns], now: i64) -> Vec<Event> {
     out
 }
 
-/// One full roster observation (contract 1.75.0, SR-1): new Claude hook lines, the turn
-/// comparison and the run fold in one `with_state`, so the cut covers all three.
-pub fn observe(paths: &Paths, rounds: &[Turns], obs: Observation) -> Result<Folded> {
+/// One full roster observation (SR-1): hook lines, turns and runs in one `with_state`; returns
+/// the cut after them and whether the observation was stale (folded nothing).
+pub fn observe(paths: &Paths, rounds: &[Turns], obs: Observation) -> Result<(Value, bool)> {
     let homes = claude_homes(paths);
     with_state(paths, |state, fresh| {
         ingest_homes(paths, state, &homes, fresh);
         fresh.extend(compare(state, rounds, crate::daemon::now()));
-        runs::fold(paths, state, obs, fresh)
+        let stale = runs::fold(&mut state.runs, obs, fresh);
+        append(paths, state, std::mem::take(fresh))?;
+        Ok((runs::cut(state), stale))
     })
 }
 /// Conversations of open runs the roster no longer shows, by account: what the held read
@@ -624,10 +638,10 @@ pub fn observe(paths: &Paths, rounds: &[Turns], obs: Observation) -> Result<Fold
 pub fn held_candidates(paths: &Paths, obs: &Observation) -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for run in load(paths).runs.open {
-        let shown = |p: &Process| p.session_id == run.session_id && p.pid == run.pid;
+        let shown = |p: &Process| p.session_id == run.p.session_id && p.pid == run.p.pid;
         if !obs.running.iter().any(shown) {
-            let account = out.entry(run.account_id).or_default();
-            account.insert(run.conversation_id);
+            let account = out.entry(run.p.account_id).or_default();
+            account.insert(run.p.conversation_id);
         }
     }
     out
@@ -666,7 +680,7 @@ pub async fn read(paths: &Paths, q: Query<'_>) -> Result<Value> {
     let deadline = std::time::Instant::now() + Duration::from_secs(q.wait);
     loop {
         let _ = ingest(paths);
-        let state = load(paths);
+        let state = with_state(paths, |s, _| Ok(s.clone()))?; // mints a missing epoch
         let latest = state.latest_seq;
         let gap = state.oldest_seq > 0 && q.after + 1 < state.oldest_seq && latest > q.after;
         let mut events = vec![];
@@ -691,7 +705,7 @@ pub async fn read(paths: &Paths, q: Query<'_>) -> Result<Value> {
         }
         if !events.is_empty() || std::time::Instant::now() >= deadline {
             return Ok(
-                json!({"events":events,"cursor":cursor,"epoch":state.runs.epoch,"gap":gap,
+                json!({"events":events,"cursor":cursor,"gap":gap,"cut":runs::cut(&state),
                 "oldest_seq":if state.oldest_seq == 0 {Value::Null} else {json!(state.oldest_seq)},
                 "latest_seq":latest,"more":more,"waited":q.wait > 0}),
             );
@@ -731,15 +745,12 @@ pub fn capability() -> Value {
             "gemini":{"supported":false,"reason":super::conversation::GEMINI_UNSUPPORTED}},
         "never_included":["prompt text","reply text","tool input or output"],
         "turn_events":"api turn-events stays the Codex turn-notify journal",
-        "epoch":"beside cursor: a new epoch means the run table (capabilities.runs) restarted",
-        "process_boundaries":{"since_contract":"1.73.11","providers":["claude","codex","antigravity","gemini"],"identity":["pid","process_start","account_id"],
-            "session_started_at":"the run start (capabilities.runs)","session_ended_at":"the run end: the proof instant, after detail.last_seen_at","reasons":["exited","replaced","reassigned","reboot","released"]}})
+        "cut":"beside cursor (and on a full api state): the epoch, the retained history and the last fold","runs":runs::capability(),
+        "process_boundaries":{"since_contract":"1.73.11","providers":["codex","antigravity"],"identity":["pid","process_start","account_id"],
+            "session_started_at":"/proc start when after the previous observation began, else when this one began","session_ended_at":"exited: the observation, after detail.last_seen_at; replaced: at most the new start","reasons":["exited","replaced"]}})
 }
 
 mod runs;
-pub use runs::{
-    Folded, MAX_SESSIONS, Observation, Owner, Process, RunQuery, capability as runs_capability,
-    view as runs_view,
-};
+pub use runs::{Observation, Owner, Process};
 #[cfg(test)]
 mod tests;

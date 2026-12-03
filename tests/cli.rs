@@ -972,33 +972,3 @@ fn an_autostarted_supervisor_does_not_hold_the_clients_flock() {
     assert!(running_after, "the client did not autostart the supervisor");
     assert!(free, "the supervisor still holds the client's flock");
 }
-
-/// Contract 1.75.0 (SR-1): `api state --runs` returns the run table at the result's cut; its
-/// filters need `--runs` and at most 256 sessions.
-#[test]
-fn state_runs_reads_the_run_table_and_refuses_filters_without_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("state");
-    sessionsation::paths::Paths::new(Some(root.clone())).unwrap();
-    for args in [
-        &["state", "--session", "s1"][..],
-        &["state", "--since", "1"],
-    ] {
-        let e = api_error(&root, args);
-        assert_eq!(e["error"]["code"], "INVALID_ARGUMENT", "{e}");
-    }
-    let mut many = vec!["state", "--runs"];
-    many.extend(std::iter::repeat_n(["--session", "s"], 257).flatten());
-    assert_eq!(api_error(&root, &many)["error"]["code"], "INVALID_ARGUMENT");
-    let out = Command::new(binary())
-        .arg("--data-dir")
-        .arg(&root)
-        .args(["api", "state", "--runs", "--session", "s1"])
-        .output()
-        .unwrap();
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let runs = &v["result"]["runs"];
-    assert_eq!(runs["cut"], v["result"]["cut"], "{v}");
-    assert_eq!(runs["completeness"][0]["session_id"], "s1");
-    assert!(v["result"].get("runs_open").is_none());
-}

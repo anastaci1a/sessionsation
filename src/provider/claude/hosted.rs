@@ -180,6 +180,12 @@ pub fn reconcile(paths: &Paths, c: &str) -> Result<Option<Host>> {
     crate::messaging::claude_steer::hosted_exited(paths, c, epoch, "HOST_WORKER_EXITED")?;
     Ok(Some(h))
 }
+/// SR-1: the hosted provider child's identity while /proc does not prove it gone.
+pub fn live_child(paths: &Paths, c: &str) -> Option<(u32, u64)> {
+    let h = read(paths, c).ok()??;
+    let child = h.child_pid.zip(h.child_start);
+    child.filter(|(p, s)| !crate::external::attachment_definitely_gone(*p, *s))
+}
 /// A writer (worker or its provider process) may exist for this conversation.
 pub fn live(paths: &Paths, c: &str) -> bool {
     reconcile(paths, c)
