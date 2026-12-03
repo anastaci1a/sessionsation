@@ -524,3 +524,48 @@ async fn a_previous_release_launch_receipt_is_read_by_todays_runner() {
         "sessionsation launch failed: LAUNCH_ALREADY_DISPATCHED"
     );
 }
+
+/// Receipt 11 (contract 1.76.0): a reader from before 1.76.0 parses a 1.76.0 receipt.
+/// `expires_at` is a top-level receipt field, whose struct never denied unknown fields, and
+/// never part of the frozen `Request`, which does.
+#[test]
+fn a_pre_1_76_reader_parses_a_1_76_receipt() {
+    #[derive(Deserialize)]
+    struct Pre176 {
+        request: Request,
+        phase: String,
+        created_at: Option<i64>,
+    }
+    let mut r = pinned_launch_receipt(PIN_ID, "admitted", 1);
+    r.expires_at = Some(601);
+    let mut v = serde_json::to_value(&r).unwrap();
+    assert_eq!(
+        (v["expires_at"].as_i64(), v["request"].get("expires_at")),
+        (Some(601), None)
+    );
+    let old: Pre176 = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!((old.phase.as_str(), old.created_at), ("admitted", Some(1)));
+    assert_eq!(old.request, r.request);
+    v["a_later_field"] = json!(true);
+    assert_eq!(
+        serde_json::from_value::<Receipt>(v).unwrap().expires_at,
+        Some(601)
+    );
+}
+/// Gate (c) (contract 1.76.0): reaching `creating_terminal` expired settles `failed` with
+/// `LAUNCH_EXPIRED` in the same save and frees the name.
+#[test]
+fn the_terminal_gate_settles_an_expired_launch_and_frees_its_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let id = fixture_named(&paths, "preparing", "gated");
+    let r = change(&paths, &id, |r| {
+        r.expires_at = Some(1);
+        r.phase = "creating_terminal".into();
+        r.gate(&paths, "creating_terminal")
+    })
+    .unwrap();
+    assert_eq!(status(&paths, &id).unwrap().phase, "failed");
+    assert!(r.detail.unwrap().starts_with("LAUNCH_EXPIRED"));
+    catalog::reserve_name(&paths, None, "gated", "other").unwrap();
+}

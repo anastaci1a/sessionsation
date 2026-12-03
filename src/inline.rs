@@ -166,6 +166,7 @@ pub fn begin_new(
         updated_at: now,
         inline: Some(info),
         space_label: space.map(str::to_owned),
+        expires_at: None,
     };
     launch::save(paths, &mut receipt)?;
     Ok(id)

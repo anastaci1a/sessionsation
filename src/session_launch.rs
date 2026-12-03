@@ -121,6 +121,34 @@ pub fn exists(paths: &Paths, id: &str) -> bool {
 fn update(paths: &Paths, id: &str, edit: impl FnOnce(&mut Record) -> bool) -> Result<Record> {
     Record::change(paths, id, |r| Ok(edit(r)))
 }
+/// 1.76.0: under the record lock, `admitted` becomes `launching` once the launch receipt (the
+/// commit) exists, so `admitted` always means no receipt and nothing claimed.
+fn promote(paths: &Paths, id: &str) -> Result<Record> {
+    let receipt = launch::location(paths, id)?;
+    Record::change(paths, id, |r| {
+        let committed = r.phase == "admitted" && receipt.try_exists()?;
+        if committed {
+            r.phase = "launching".into();
+        }
+        Ok(committed)
+    })
+}
+/// `admit` failed. Nothing committed (no receipt) or another request's receipt: the refusal
+/// is the answer, and the record and brief go. A launch this call committed keeps both (1.76.0).
+fn refused(paths: &Paths, id: &str, e: anyhow::Error) -> Result<()> {
+    let conflict = e.to_string().starts_with("REQUEST_ID_CONFLICT");
+    if conflict || !launch::location(paths, id)?.try_exists()? {
+        let _ = fs::remove_file(brief_file(paths, id)?);
+        let _ = fs::remove_file(Record::file(paths, id)?);
+        return Err(e);
+    }
+    Ok(())
+}
+/// 1.76.0: `admit`'s `(admit_by, expires_at)` for a record.
+fn bounds(r: &Record) -> Option<(i64, i64)> {
+    let expires = r.deadline_at.min(r.created_at + launch::EXPIRY_SECONDS);
+    Some((r.created_at + ADMIT_GRACE_SECONDS, expires))
+}
 fn end(paths: &Paths, id: &str, phase: &str, reason: &str, detail: Option<String>) {
     let _ = update(paths, id, |r| {
         if r.terminal() {
@@ -142,6 +170,8 @@ fn end(paths: &Paths, id: &str, phase: &str, reason: &str, detail: Option<String
 }
 
 fn public(paths: &Paths, r: &Record) -> Value {
+    let promoted = promote(paths, &r.id).ok();
+    let r = promoted.as_ref().unwrap_or(r);
     let session = r
         .session_id
         .as_deref()
@@ -346,7 +376,7 @@ pub async fn launch(paths: &Paths, args: Args) -> Result<Value> {
     let digest = sha(&bytes);
     let request = request(&args, &id)?;
     if args.dry_run {
-        let mut v = launch::admit(paths, request, true).await?;
+        let mut v = launch::admit(paths, request, None).await?;
         v["brief"] = json!({"delivery":delivery,"requested_delivery":requested,"bytes":bytes.len(),"sha256":digest});
         v["model"] = json!({"requested":args.model});
         v["effort"] = json!({"requested":args.effort});
@@ -362,20 +392,10 @@ pub async fn launch(paths: &Paths, args: Args) -> Result<Value> {
             );
             // A record admitted by a launcher that died before `launch::admit` wrote its receipt
             // is retried here; `admit` is idempotent under its lock and location check.
-            let r = if r.phase == "admitted" && launch::status(paths, &id).is_err() {
-                launch::admit(paths, request, false).await?;
-                let _ = update(paths, &id, |r| {
-                    if r.phase != "admitted" {
-                        return false;
-                    }
-                    r.phase = "launching".into();
-                    true
-                });
-                Record::read(paths, &id)?
-            } else {
-                r
-            };
-            let mut v = public(paths, &r);
+            if r.phase == "admitted" && !launch::location(paths, &id)?.try_exists()? {
+                launch::admit(paths, request, bounds(&r)).await?;
+            }
+            let mut v = public(paths, &promote(paths, &id)?);
             v["existing"] = json!(true);
             return finish_wait(paths, &id, v, wait).await;
         }
@@ -427,21 +447,11 @@ pub async fn launch(paths: &Paths, args: Args) -> Result<Value> {
             .open(&brief)
             .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))?;
         r.write(paths)?;
-        if let Err(e) = launch::admit(paths, request, false).await {
-            // Nothing was created: the refusal is the answer.
-            let _ = fs::remove_file(&brief);
-            let _ = fs::remove_file(Record::file(paths, &id)?);
-            return Err(e);
+        if let Err(e) = launch::admit(paths, request, bounds(&r)).await {
+            refused(paths, &id, e)?;
         }
-        let _ = update(paths, &id, |r| {
-            if r.phase != "admitted" {
-                return false;
-            }
-            r.phase = "launching".into();
-            true
-        });
     }
-    let mut v = public(paths, &Record::read(paths, &id)?);
+    let mut v = public(paths, &promote(paths, &id)?);
     v["existing"] = json!(false);
     finish_wait(paths, &id, v, wait).await
 }
@@ -600,16 +610,14 @@ async fn advance(paths: &Paths, id: &str) {
         return end(paths, id, "failed", reason, None);
     }
     match r.phase.as_str() {
+        "admitted" if now - r.created_at <= ADMIT_GRACE_SECONDS => drop(promote(paths, id)),
         "admitted" => {
-            if launch::status(paths, id).is_ok() {
-                let _ = update(paths, id, |r| {
-                    r.phase = "launching".into();
-                    true
-                });
-            } else if now - r.created_at > ADMIT_GRACE_SECONDS {
-                // `launch::admit` runs in the admitting process and writes the receipt
-                // before dispatching anything; no receipt this long after admission means it
-                // never got that far (same bound as the launch ack).
+            // No receipt this long after admission: `admit` refuses from its admit-by on, and
+            // under its lock any commit that came first is seen.
+            let Ok(_lock) = launch::lock(paths) else {
+                return;
+            };
+            if promote(paths, id).is_ok_and(|r| r.phase == "admitted") {
                 end(
                     paths,
                     id,

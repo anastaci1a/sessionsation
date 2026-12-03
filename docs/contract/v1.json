@@ -2156,6 +2156,10 @@
             "null"
           ],
           "description": "Immutable Unix admission time for new records; absent/null means legacy creation time is unknown. Do not substitute updated_at."
+        },
+        "expires_at": {
+          "type": "integer",
+          "description": "1.76.0: no first start at or after this Unix time (LAUNCH_EXPIRED); absent: created_at + 600."
         }
       }
     },

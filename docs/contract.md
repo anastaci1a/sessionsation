@@ -505,7 +505,9 @@ without side effects and fills `availability`, `activity`, `pid` and
 `live_activity` from the last cached snapshot (`active`, then `all`), adding
 `snapshot: {"observed_at","age_seconds","fresh","cached":true,"source":"state_snapshot"}`
 (`fresh`: at most 30 s old); a session in no snapshot has those fields null and
-`snapshot: null`.
+`snapshot: null`. Resolve reports catalog sessions only: the name of a launch that is
+committed but not yet cataloged reads `SESSION_NOT_FOUND`. A launch in flight is visible
+only through `api launch status` and `session launch-status`, the authoritative reconcile.
 
 ### Live activity and pending operations
 
@@ -691,10 +693,28 @@ socket argv. It never replays commands or changes focus. The receipt's `worker`
 (`{pid, start}`) is the spawned `launch-worker`, whose stderr goes to
 `<request_id>.worker.log` next to the receipt (restarted above 64 KiB); while that
 exact process runs the launch is never judged dead. An `admitted` receipt without
-`worker`, more than 10 s old and under 60 s since admission, had its starter killed
+`worker`, more than 10 s old and not expired, had its starter killed
 before any step: status dispatches it once more. No credentials are in
 requests or receipts. Launch timing, waits and abandonment:
 [launch acknowledgement](#launch-acknowledgement-and-abandoning-uncertain-operations).
+
+Admission (1.76.0, `capabilities.launch.admission`): saving the receipt is the commit.
+Start and validate first settle a dead holder of the name, then, under the admission
+lock, free a reservation no receipt explains (its starter died before the commit);
+rename, move and automatic names keep refusing that name until then. A request id that
+has a receipt is answered with that receipt reconciled as `launch status` does, never a
+second start (validate: `{valid:true, existing:<receipt>}`); different input is
+`REQUEST_ID_CONFLICT`. The receipt's `expires_at` (`api launch start`: 600 s;
+`session launch`: its deadline, at most 600 s after the record) bounds the first start:
+a launch that reaches its worker claim, directory creation or terminal creation at or
+after it (or is reconciled there before its worker claimed it) ends `failed` with
+`LAUNCH_EXPIRED` and its name released; a started launch keeps its name. A request past
+its admit-by time (`session launch`: 120 s after the record) is refused with
+`LAUNCH_EXPIRED`, reserving nothing. Rollout: a release before 1.76.0 has no expiry gate
+on its redo, and a receipt it rewrites loses `expires_at`, which then falls back to
+`created_at` + 600.
+`SESSION_NAME_EXISTS` names the owner (`used by session <id>` or `held by launch
+<request_id>`).
 
 `api account list` also reports `prefill: {eligible, reason, observed_at,
 valid_until}`, a conservative preference respecting usage freshness, account
@@ -813,7 +833,8 @@ launch`) and, before the admission lock, when `api launch start` checks a name s
 launch holds, so a retry right after succeeds; the settle itself requires the phase
 still `uncertain` and an unchanged `updated_at`. Anything less certain stays `uncertain` and
 keeps the name; its `SESSION_NAME_EXISTS` names the holding launch and the
-`abandon-operation` to run. A retry with the same request id is replayed unchanged.
+`abandon-operation` to run. A retry with the same request id returns its reconciled
+receipt.
 
 `api abandon-operation --operation ID --confirm ID` (`capabilities.abandon_operation`,
 `applies_to:["resume_launch","launch","conversation"]`, `launch_phases:["uncertain"]`) releases an

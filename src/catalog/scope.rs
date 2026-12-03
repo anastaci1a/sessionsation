@@ -158,35 +158,41 @@ pub(super) fn reservation_claims(key: &str, space: Option<&str>, name: &str) -> 
         key == name
     }
 }
-/// `name` is taken in `space` by another entry or by another request's reservation.
-pub(super) fn taken(
+/// Who takes `name` in `space` besides `except` and `request`'s own reservation:
+/// `used by session <id>` or `held by launch <request>` (1.76.0); None when it is free.
+pub(super) fn owner(
     c: &Catalog,
     space: Option<&str>,
     name: &str,
     except: Option<&str>,
     request: Option<&str>,
-) -> bool {
+) -> Option<String> {
     let folded = fold(name);
-    c.sessions.values().any(|s| {
+    let session = c.sessions.values().find(|s| {
         Some(s.id.as_str()) != except
             && same_space(s.space.as_deref(), space)
             && fold(&s.name) == folded
-    }) || c
-        .reservations
-        .iter()
-        .any(|(key, r)| Some(r.as_str()) != request && reservation_claims(key, space, name))
+    });
+    let mut held = c.reservations.iter();
+    let launch =
+        held.find(|(k, r)| Some(r.as_str()) != request && reservation_claims(k, space, name));
+    (session.map(|s| format!("used by session {}", s.id)))
+        .or_else(|| launch.map(|(_, r)| format!("held by launch {r}")))
 }
 
 /// Whether any entry (in any Space) or reservation uses `name`: automatic
 /// names for a row whose Space is not yet known avoid every Space it could land in.
 pub(super) fn taken_anywhere(c: &Catalog, name: &str) -> bool {
     let folded = fold(name);
-    c.sessions.values().any(|s| fold(&s.name) == folded) || taken(c, None, name, None, None)
+    c.sessions.values().any(|s| fold(&s.name) == folded)
+        || owner(c, None, name, None, None).is_some()
 }
 
 /// Whether `name` is used by another entry (or reserved) in `space`.
 pub fn space_taken(paths: &Paths, space: Option<&str>, name: &str, except: &str) -> Result<bool> {
-    super::read_catalog(paths, |c| Ok(taken(c, space, name, Some(except), None)))
+    super::read_catalog(paths, |c| {
+        Ok(owner(c, space, name, Some(except), None).is_some())
+    })
 }
 
 /// A parsed `--name`/`name`: a bare name, or `<space>:<name>`.
@@ -344,7 +350,7 @@ pub fn set_space(
         }
         let name = current.name.clone();
         ensure!(
-            !taken(c, space, &name, Some(id), None),
+            owner(c, space, &name, Some(id), None).is_none(),
             "SESSION_NAME_EXISTS: \"{name}\" is already used in this Space"
         );
         let s = c.sessions.get_mut(id).context("SESSION_NOT_FOUND")?;

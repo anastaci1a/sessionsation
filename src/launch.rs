@@ -115,6 +115,9 @@ pub struct Receipt {
     /// Contract 1.68.1: the spawned `launch-worker` (pid, start time); absent before 1.68.1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<crate::background::Worker>,
+    /// Contract 1.76.0: no first start at or after this time; written once, at the commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 fn validate_id(id: &str) -> Result<()> {
     ensure!(uuid::Uuid::parse_str(id).is_ok(), "INVALID_REQUEST_ID");
@@ -341,6 +344,10 @@ pub(crate) fn reconcile_status(paths: &Paths, id: &str) -> Result<Receipt> {
         return status(paths, id);
     }
     let now = daemon::now();
+    // 1.76.0: never started and expired. The worker's claim runs under the same lock: one wins.
+    if r.phase == "admitted" && r.expiry().is_none_or(|at| now >= at) {
+        return change(paths, id, |c| c.gate(paths, &r.phase));
+    }
     if now - r.updated_at > 10
         && r.worker
             .is_none_or(|w| crate::proc::identity::gone(w.pid, w.start))
@@ -349,7 +356,7 @@ pub(crate) fn reconcile_status(paths: &Paths, id: &str) -> Result<Receipt> {
     {
         // 1.68.1: a running recorded worker is only slow. `admitted` with none recorded: its
         // starter was killed before the worker ran (nothing was done); dispatch it once more.
-        let redo = r.phase == "admitted" && r.worker.is_none() && r.created_at > Some(now - 60);
+        let redo = r.phase == "admitted" && r.worker.is_none();
         return change(paths, id, |current| {
             if current.phase == r.phase && current.updated_at == r.updated_at {
                 if redo && spawn_worker(paths, current) {
@@ -436,7 +443,23 @@ impl Receipt {
         self.detail = Some(detail);
         Ok(())
     }
+    /// 1.76.0: `expires_at`, else (an older writer) `created_at` + 600; with neither, expired.
+    fn expiry(&self) -> Option<i64> {
+        self.expires_at
+            .or(self.created_at.map(|c| c + EXPIRY_SECONDS))
+    }
+    /// 1.76.0, the gate before a first start: still `phase` and expired settles `failed` with
+    /// `LAUNCH_EXPIRED` (the name is freed) and reads Ok, so the caller's save persists it.
+    fn gate(&mut self, paths: &Paths, phase: &str) -> Result<()> {
+        if self.phase == phase && self.expiry().is_none_or(|at| daemon::now() >= at) {
+            self.settle(paths, true, LAUNCH_EXPIRED.into())?;
+        }
+        Ok(())
+    }
 }
+/// Contract 1.76.0: a launch not started this long after its commit never starts.
+pub const EXPIRY_SECONDS: i64 = 600;
+pub const LAUNCH_EXPIRED: &str = "LAUNCH_EXPIRED: the launch expired before it started; nothing was started and its name is not held";
 /// Free reservations of `name` no receipt holds. Callers hold [`lock`], under which every
 /// reserver saves its receipt before letting go: such a holder was killed or failed to save.
 pub(crate) fn free_orphans(paths: &Paths, space: Option<&str>, name: &str) -> Result<()> {
@@ -584,36 +607,42 @@ pub async fn api(paths: &Paths, command: Command) -> Result<Value> {
     let bytes = crate::api::stdin_take(65537)?;
     ensure!(bytes.len() <= 65536, "REQUEST_TOO_LARGE");
     let r: Request = serde_json::from_slice(&bytes).context("INVALID_LAUNCH_REQUEST")?;
-    let validate_only = matches!(command, Command::Validate);
-    Ok(serde_json::to_value(admit(paths, r, validate_only).await?)?)
+    let at = daemon::now() + EXPIRY_SECONDS;
+    let by = (!matches!(command, Command::Validate)).then_some((at, at));
+    admit(paths, r, by).await
 }
-/// Admit (or with `validate_only`, only validate) a parsed request: the `api launch start`
-/// path, shared by the one-pass `session launch` (contract 1.49.0). Returns the receipt, or
-/// `{"valid":true,...}` when validating.
-pub(crate) async fn admit(paths: &Paths, mut r: Request, validate_only: bool) -> Result<Value> {
+/// Admit a parsed request by `(admit_by, expires_at)` (1.76.0; the receipt save commits), or with
+/// None only validate it: the `api launch start` path, shared by the one-pass `session launch`
+/// (contract 1.49.0). Returns the receipt, or `{"valid":true,...}` when validating.
+pub(crate) async fn admit(paths: &Paths, mut r: Request, by: Option<(i64, i64)>) -> Result<Value> {
     normalize_directory(&mut r.directory);
     shape(&r)?;
     let label = resolve_space(&r.host, &mut r.space).await?;
     let known = label.is_some();
     bare_request_name(&mut r.name, label.as_deref(), known)?;
-    // 1.73.1: a provably dead uncertain launch holding the name settles first.
+    // 1.73.1: a provably dead uncertain launch holding the name settles first (before the lock).
     for held in catalog::reservation_holders(paths, label.as_deref(), &r.name) {
-        if held != r.request_id && !validate_only {
+        if held != r.request_id {
             let _ = reconcile_status(paths, &held);
         }
     }
-    if validate_only {
-        validate(paths, &r, label.as_deref()).await?;
-        return Ok(json!({"valid":true,"request_id":r.request_id}));
-    }
     // The same request is never dispatched twice, even after a timeout.
-    let _lock = lock(paths)?;
-    if location(paths, &r.request_id)?.exists() {
+    let lock = lock(paths)?;
+    if location(paths, &r.request_id)?.try_exists()? {
         let existing = status(paths, &r.request_id)?;
         ensure!(existing.request == r, "REQUEST_ID_CONFLICT");
-        return Ok(serde_json::to_value(existing)?);
+        drop(lock);
+        let existing = serde_json::to_value(reconcile_status(paths, &r.request_id)?)?;
+        let valid = json!({"valid":true,"request_id":r.request_id,"existing":existing});
+        return Ok(if by.is_none() { valid } else { existing });
     }
     free_orphans(paths, label.as_deref(), &r.name)?;
+    let Some((admit_by, expires_at)) = by else {
+        drop(lock);
+        validate(paths, &r, label.as_deref()).await?;
+        return Ok(json!({"valid":true,"request_id":r.request_id}));
+    };
+    ensure!(daemon::now() < admit_by, "{LAUNCH_EXPIRED}");
     validate(paths, &r, label.as_deref()).await?;
     catalog::reserve_name(paths, label.as_deref(), &r.name, &r.request_id)?;
     let mut receipt = Receipt {
@@ -634,6 +663,7 @@ pub(crate) async fn admit(paths: &Paths, mut r: Request, validate_only: bool) ->
         space_label: label,
         pane_reused: false,
         worker: None,
+        expires_at: Some(expires_at),
     };
     save(paths, &mut receipt)?;
     if !spawn_worker(paths, &mut receipt) {
@@ -661,8 +691,11 @@ pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
     let receipt = change(paths, id, |r| {
         ensure!(r.phase == "admitted", "LAUNCH_ALREADY_DISPATCHED");
         r.phase = "preparing".into();
-        Ok(())
+        r.gate(paths, "preparing")
     })?;
+    if receipt.phase != "preparing" {
+        return Ok(());
+    }
     if let Err(error) = prepare(paths, &receipt).await {
         change(paths, id, |r| {
             if !matches!(r.phase.as_str(), "running" | "complete" | "failed") {
@@ -678,6 +711,9 @@ async fn prepare(paths: &Paths, receipt: &Receipt) -> Result<()> {
     let r = &receipt.request;
     let id = &r.request_id;
     validate(paths, r, receipt.space_label.as_deref()).await?;
+    if change(paths, id, |r| r.gate(paths, "preparing"))?.phase != "preparing" {
+        return Ok(());
+    }
     create_directories(&r.directory, |p| {
         change(paths, id, |r| {
             r.created_directories.push(p.to_path_buf());
@@ -686,10 +722,13 @@ async fn prepare(paths: &Paths, receipt: &Receipt) -> Result<()> {
         Ok(())
     })?;
     // Record uncertainty before the first external mutation: a lost reply is not rejection.
-    change(paths, id, |r| {
+    let creating = change(paths, id, |r| {
         r.phase = "creating_terminal".into();
-        Ok(())
+        r.gate(paths, "creating_terminal")
     })?;
+    if creating.phase == "failed" {
+        return Ok(());
+    }
     // Contract 1.52.0: a same-named idle tab in the Space before a new one.
     let terminal = open_terminal(
         paths,

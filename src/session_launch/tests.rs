@@ -283,11 +283,45 @@ async fn an_admitted_record_waits_for_the_launch_ack_window() {
     r.created_at = crate::daemon::now() - ADMIT_GRACE_SECONDS - 1;
     save(&paths, &r).unwrap();
     advance(&paths, &id).await;
-    let r = read(&paths, &id).unwrap();
+    let mut r = read(&paths, &id).unwrap();
     assert_eq!(
         (r.phase.as_str(), r.reason.as_deref()),
         ("failed", Some("launch_failed"))
     );
+    // 1.76.0: a receipt committed late (before admit-by) is seen under the lock: followed.
+    let (id, _) = sending(&paths, 300);
+    r.id = id.clone();
+    r.phase = "admitted".into();
+    save(&paths, &r).unwrap();
+    commit(&paths, &id);
+    advance(&paths, &id).await;
+    assert_eq!(read(&paths, &id).unwrap().phase, "launching");
+}
+/// A launch receipt for `id`, as `admit` commits it.
+fn commit(paths: &Paths, id: &str) {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../../docs/contract/fixtures.json")).unwrap();
+    let mut receipt: launch::Receipt =
+        serde_json::from_value(fixtures["launch_receipt"].clone()).unwrap();
+    receipt.request.request_id = id.to_owned();
+    launch::save(paths, &mut receipt).unwrap();
+}
+
+/// Receipt 8 (contract 1.76.0): `admit` failing once its receipt is saved keeps the record and
+/// brief; with no receipt, or another request's under the same id, the refusal removes both.
+#[test]
+fn a_refused_admission_keeps_a_committed_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let kept =
+        |id: &str| file(&paths, id).unwrap().exists() && brief_file(&paths, id).unwrap().exists();
+    let refuse = |id: &str, code: &str| refused(&paths, id, anyhow::anyhow!("{code}"));
+    let (id, _) = sending(&paths, 300);
+    commit(&paths, &id);
+    assert!(refuse(&id, "CATALOG_WRITE_FAILED").is_ok() && kept(&id));
+    assert!(refuse(&id, "REQUEST_ID_CONFLICT").is_err() && !kept(&id));
+    let (id, _) = sending(&paths, 300);
+    assert!(refuse(&id, "SESSION_NAME_EXISTS").is_err() && !kept(&id));
 }
 
 // --------------------------------------------------------- pinned journal (session-launches)

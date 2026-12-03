@@ -1032,7 +1032,7 @@ pub fn rename(paths: &Paths, id: &str, generation: &str, name: &str) -> Result<S
             return Ok(current.clone());
         }
         ensure!(
-            !scope::taken(c, space.as_deref(), parsed.name, Some(id), None),
+            scope::owner(c, space.as_deref(), parsed.name, Some(id), None).is_none(),
             "SESSION_NAME_EXISTS: \"{}\" is already used in this Space",
             parsed.name
         );
@@ -1082,7 +1082,7 @@ pub(crate) fn rename_checked(
         }
         let check = unique_in.or(space.as_deref());
         ensure!(
-            !scope::taken(c, check, name, Some(id), None),
+            scope::owner(c, check, name, Some(id), None).is_none(),
             "SESSION_NAME_EXISTS: \"{name}\" is already used in this Space"
         );
         let s = c.sessions.get_mut(id).context("SESSION_NOT_FOUND")?;
@@ -1140,13 +1140,14 @@ mod tests;
 /// or reserved by this request.
 pub fn check_name(paths: &Paths, space: Option<&str>, name: &str, request: &str) -> Result<()> {
     validate_name(name)?;
-    transaction(paths, |c| {
-        ensure!(
-            !scope::taken(c, space, name, None, Some(request)),
-            "SESSION_NAME_EXISTS: \"{name}\" is already used in this Space"
-        );
-        Ok(())
-    })
+    transaction(paths, |c| name_free(c, space, name, request))
+}
+/// 1.76.0: `SESSION_NAME_EXISTS` names the durable owner (a session or a launch).
+fn name_free(c: &Catalog, space: Option<&str>, name: &str, request: &str) -> Result<()> {
+    if let Some(o) = scope::owner(c, space, name, None, Some(request)) {
+        anyhow::bail!("SESSION_NAME_EXISTS: \"{name}\" is already used in this Space ({o})")
+    }
+    Ok(())
 }
 /// Contract 1.73.1: the requests whose reservations claim `name` in `space`.
 pub(crate) fn reservation_holders(paths: &Paths, space: Option<&str>, name: &str) -> Vec<String> {
@@ -1160,10 +1161,7 @@ pub(crate) fn reservation_holders(paths: &Paths, space: Option<&str>, name: &str
 pub fn reserve_name(paths: &Paths, space: Option<&str>, name: &str, request: &str) -> Result<()> {
     validate_name(name)?;
     transaction(paths, |c| {
-        ensure!(
-            !scope::taken(c, space, name, None, Some(request)),
-            "SESSION_NAME_EXISTS: \"{name}\" is already used in this Space"
-        );
+        name_free(c, space, name, request)?;
         c.reservations.retain(|_, r| r != request);
         c.reservations
             .insert(scope::scope_key(space, name), request.into());
@@ -1188,7 +1186,7 @@ pub fn complete_reserved(
             "NAME_RESERVATION_LOST"
         );
         ensure!(
-            !scope::taken(c, space, name, None, Some(request))
+            scope::owner(c, space, name, None, Some(request)).is_none()
                 && !c
                     .sessions
                     .values()
@@ -1241,7 +1239,9 @@ fn unique_name(label: &str, taken: impl Fn(&str) -> bool) -> String {
 /// launches record).
 pub fn free_name(paths: &Paths, space: Option<&str>, label: &str) -> Result<String> {
     transaction(paths, |c| {
-        let name = unique_name(label, |name| scope::taken(c, space, name, None, None));
+        let name = unique_name(label, |name| {
+            scope::owner(c, space, name, None, None).is_some()
+        });
         Ok(name)
     })
 }
