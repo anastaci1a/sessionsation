@@ -217,10 +217,9 @@ fn append(paths: &Paths, state: &mut State, mut fresh: Vec<Event>) -> Result<()>
     }
     Ok(())
 }
-/// The newest [`KEEP`] events as journal text, after saving the state that records the trim
-/// (`oldest`, `dropped`): a crash before the rewrite only over-reports what was dropped.
+/// The newest [`KEEP`] events as text, after saving the trim's `oldest`/`dropped` (crash-safe).
 fn trim(paths: &Paths, state: &mut State) -> Result<String> {
-    let all = read_all(paths);
+    let all = read_all(paths)?;
     let (gone, keep) = all.split_at(all.len().saturating_sub(KEEP));
     let r = &mut state.runs;
     state.kept = keep.len();
@@ -252,12 +251,15 @@ fn last_seq(paths: &Paths) -> u64 {
         })
         .unwrap_or(0)
 }
-fn read_all(paths: &Paths) -> Vec<Event> {
-    fs::read_to_string(journal(paths))
-        .unwrap_or_default()
+fn read_all(paths: &Paths) -> Result<Vec<Event>> {
+    let text = match fs::read_to_string(journal(paths)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    Ok(text
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+        .collect())
 }
 
 fn event(
@@ -633,8 +635,7 @@ pub fn observe(paths: &Paths, rounds: &[Turns], obs: Observation) -> Result<(Val
         Ok((runs::cut(state), stale))
     })
 }
-/// Conversations of open runs the roster no longer shows, by account: what the held read
-/// selects (REVIEW-3 #5).
+/// Conversations of open runs the roster no longer shows, by account (REVIEW-3 #5).
 pub fn held_candidates(paths: &Paths, obs: &Observation) -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for run in load(paths).runs.open {
@@ -680,7 +681,14 @@ pub async fn read(paths: &Paths, q: Query<'_>) -> Result<Value> {
     let deadline = std::time::Instant::now() + Duration::from_secs(q.wait);
     loop {
         let _ = ingest(paths);
-        let state = with_state(paths, |s, _| Ok(s.clone()))?; // mints a missing epoch
+        let (state, all) = with_state(paths, |s, _| {
+            let all = if s.latest_seq > q.after {
+                read_all(paths)?
+            } else {
+                vec![]
+            };
+            Ok((s.clone(), all))
+        })?;
         let latest = state.latest_seq;
         let gap = state.oldest_seq > 0 && q.after + 1 < state.oldest_seq && latest > q.after;
         let mut events = vec![];
@@ -688,7 +696,7 @@ pub async fn read(paths: &Paths, q: Query<'_>) -> Result<Value> {
         let mut more = false;
         if latest > q.after {
             cursor = latest;
-            for e in read_all(paths).into_iter().filter(|e| e.seq > q.after) {
+            for e in all.into_iter().filter(|e| e.seq > q.after) {
                 if q.session
                     .is_some_and(|s| e.session_id.as_deref() != Some(s))
                     || q.kind.is_some_and(|k| e.kind != k)

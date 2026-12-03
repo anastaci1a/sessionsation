@@ -31,9 +31,8 @@ pub struct Process {
 impl Process {
     /// The process of a public session row; None without an identity (pid or start 0).
     pub fn of(row: &Value, provider: ProviderId, pid: u32, process_start: u64) -> Option<Self> {
-        let row = json!({"session_id":row["id"],"conversation_id":row["conversation_id"],
-            "account_id":row["account_id"],"provider":provider,"pid":pid,"process_start":process_start,
-            "attached":row["attachment"].is_object()});
+        let row = json!({"session_id":row["id"],"conversation_id":row["conversation_id"],"account_id":row["account_id"],
+            "provider":provider,"pid":pid,"process_start":process_start,"attached":row["attachment"].is_object()});
         serde_json::from_value(row)
             .ok()
             .filter(|p: &Self| p.pid > 0 && p.process_start > 0)
@@ -44,7 +43,6 @@ impl Process {
 #[derive(Clone, Debug, Default)]
 pub struct Owner {
     pub server: Option<(u32, u64)>,
-    /// An error or no answer in time: `held` is unknown.
     pub failed: bool,
     pub busy: BTreeMap<String, bool>,
 }
@@ -197,10 +195,8 @@ impl Runs {
 /// bounded since 1.73.11 also its `session_*` at `legacy` (None: the epoch's unannounced baseline).
 fn boundary(run: &Run, end: Option<(i64, &str)>, legacy: Option<i64>, fresh: &mut Vec<Event>) {
     let p = &run.p;
-    let mut detail = json!({"account_id":p.account_id,"boot_id":run.boot_id,"pid":p.pid,
-        "process_start":p.process_start,"start":run.start,"start_latest":run.start_latest,"server":p.server});
-    let mut old = json!({"account_id":p.account_id,"pid":p.pid,
-        "process_start":p.process_start,"started_at":run.started_at});
+    let mut detail = json!({"account_id":p.account_id,"boot_id":run.boot_id,"pid":p.pid,"process_start":p.process_start,"start":run.start,"start_latest":run.start_latest,"server":p.server});
+    let mut old = json!({"account_id":p.account_id,"pid":p.pid,"process_start":p.process_start,"started_at":run.started_at});
     let (kind, at) = match end {
         Some((end, reason)) => {
             detail["end_earliest"] = json!(run.last_seen.max(run.start));
@@ -247,11 +243,11 @@ fn held(run: &Run, owners: &BTreeMap<String, Owner>) -> Option<bool> {
 /// The cut: the epoch, the journal's last seq and retained history, and the last fold's time.
 pub(super) fn cut(s: &State) -> Value {
     let r = &s.runs;
-    let oldest = (s.oldest_seq > 0).then(|| json!({"seq":s.oldest_seq,"at":r.oldest_at}));
+    let oldest = (s.oldest_seq > 0)
+        .then(|| json!({"seq":s.oldest_seq,"at":(r.oldest_at > 0).then_some(r.oldest_at)}));
     let dropped = (r.dropped_through > 0)
         .then(|| json!({"through_seq":r.dropped_through,"run_at":r.dropped_run_at}));
-    json!({"epoch":r.epoch,"epoch_at":r.epoch_at,"seq":s.latest_seq,"oldest":oldest,
-        "dropped":dropped,"observed_at":r.observed_at})
+    json!({"epoch":r.epoch,"epoch_at":r.epoch_at,"seq":s.latest_seq,"oldest":oldest,"dropped":dropped,"observed_at":r.observed_at,"open_gaps":r.gaps})
 }
 
 /// Fold one roster observation into run events; true when it was stale (an older B on the same
@@ -277,9 +273,10 @@ pub(super) fn fold(r: &mut Runs, mut obs: Observation, fresh: &mut Vec<Event>) -
     let anchor = obs.wall - obs.b;
     let step = (anchor - r.offset).abs() > STEP;
     if !same {
-        // A new boot: every open run ended no later than its origin.
+        // A new boot: every open run ended by its origin, never before it was last seen.
         for run in std::mem::take(&mut r.open) {
-            closed.push((run, anchor as i64, "reboot"));
+            let end = (anchor as i64).max(run.last_seen);
+            closed.push((run, end, "reboot"));
         }
     } else if step {
         let (old, new) = ((obs.b + r.offset) as i64, obs.wall as i64);
@@ -339,8 +336,7 @@ pub(super) fn fold(r: &mut Runs, mut obs: Observation, fresh: &mut Vec<Event>) -
             closed.push((r.open.remove(i), now, reason));
         }
     }
-    // Coverage per scope: observations over M apart (or after the epoch began) and failing
-    // probes are gaps.
+    // Coverage: observations over M apart (or after the epoch began), failing probes.
     let observed = r.last_t.unwrap_or(r.epoch_at);
     if at - observed > M {
         closing.push(Gap::new(None, None, observed, "observer_down").closed(at));
@@ -370,7 +366,7 @@ pub(super) fn fold(r: &mut Runs, mut obs: Observation, fresh: &mut Vec<Event>) -
         let (mut start, start_latest) = match good(scope) {
             Some(prev) if born > prev => (born, born),
             Some(prev) => (prev, at),
-            None => (at, at),
+            None => (born, at),
         };
         // N4: a run after its sid's identity_unknown gap starts no later than the gap or its
         // process start, and covers the gap.
@@ -382,8 +378,7 @@ pub(super) fn fold(r: &mut Runs, mut obs: Observation, fresh: &mut Vec<Event>) -
             g.covered_by.push(p.session_id.clone());
             closing.push(g.closed(at));
         }
-        // 1.73.11: the legacy start is the process start when after the previous observation, so
-        // a replaced run's legacy end (no later than it) keeps its instant too.
+        // 1.73.11: the process start when after the previous observation (also bounds `replaced`).
         let after = r.last_t.is_some_and(|p| born > p);
         let legacy = if after { born } else { at };
         started.push(Run {
@@ -412,7 +407,7 @@ pub(super) fn fold(r: &mut Runs, mut obs: Observation, fresh: &mut Vec<Event>) -
     closing.extend(r.drain_gaps(stopped).into_iter().map(|g| g.closed(at)));
     for (run, end, reason) in &closed {
         let next = started.iter().find(|n| n.p.session_id == run.p.session_id);
-        let legacy = next.map_or(run.gone_at.unwrap_or(*end), |n| n.legacy.min(*end));
+        let legacy = next.map_or(run.gone_at.unwrap_or(now), |n| n.legacy.min(now));
         boundary(run, Some((*end, reason)), Some(legacy), fresh);
     }
     let baseline = r.last_t.is_none();
@@ -426,9 +421,7 @@ pub(super) fn fold(r: &mut Runs, mut obs: Observation, fresh: &mut Vec<Event>) -
 }
 
 pub(super) fn capability() -> Value {
-    json!({"since_contract":"1.75.0","kinds":["run_started","run_ended","run_gap"],"providers":ProviderId::ALL,"source":"supervisor",
-        "identity":["boot_id","pid","process_start","account_id"],"started_keys":["account_id","boot_id","pid","process_start","start","start_latest","server"],
-        "ended_adds":["end_earliest","reason"],"end_reasons":["exited","replaced","reassigned","reboot","released"],"resolution_seconds":M,
-        "gap_keys":["session_id","provider","account_id","from","to","reason","covered_by"],"gap_reasons":["observer_down","probe_failed","clock_step","identity_unknown"],
-        "cut":["epoch","epoch_at","seq","oldest","dropped","observed_at"],"dropped_run_at_kinds":["run_ended","run_gap","session_started (hook)"]})
+    json!({"since_contract":"1.75.0","kinds":["run_started","run_ended","run_gap"],"providers":ProviderId::ALL,"source":"supervisor","resolution_seconds":M,
+        "identity":["boot_id","pid","process_start","account_id"],"started_keys":["account_id","boot_id","pid","process_start","start","start_latest","server"],"ended_adds":["end_earliest","reason"],"end_reasons":["exited","replaced","reassigned","reboot","released"],
+        "gap_keys":["session_id","provider","account_id","from","to","reason","covered_by"],"gap_reasons":["observer_down","probe_failed","clock_step","identity_unknown"],"cut":["epoch","epoch_at","seq","oldest","dropped","observed_at","open_gaps"],"dropped_run_at_kinds":["run_ended","run_gap","session_started (hook)"]})
 }

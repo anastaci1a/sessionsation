@@ -66,7 +66,10 @@ fn fold(paths: &Paths, o: Observation) -> Value {
 }
 /// Journal events of `kind` (and of `sid` unless empty).
 fn events(paths: &Paths, kind: &str, sid: &str) -> Vec<Event> {
-    let all = read_all(paths).into_iter().filter(|e| e.kind == kind);
+    let all = read_all(paths)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == kind);
     all.filter(|e| sid.is_empty() || e.session_id.as_deref() == Some(sid))
         .collect()
 }
@@ -99,15 +102,17 @@ fn start_of(paths: &Paths, sid: &str) -> (i64, i64) {
 fn t1_the_epochs_first_observation_is_a_legacy_baseline() {
     let (_d, paths) = root();
     let (p, q) = (spawn(), spawn());
-    let cut = fold(&paths, at(100, vec![proc("s1", &p)]));
-    assert_eq!(start_of(&paths, "s1"), (W + 100, W + 100));
+    // CODE-REVIEW-2 leftover: a baseline run starts no later than its process start.
+    let s1 = born(proc("s1", &p), 90);
+    let cut = fold(&paths, at(100, vec![s1.clone()]));
+    assert_eq!(start_of(&paths, "s1"), (W + 90, W + 100));
     let e = &events(&paths, "run_started", "s1")[0];
-    assert_eq!((e.at, e.source.as_str()), (W + 100, "supervisor"));
+    assert_eq!((e.at, e.source.as_str()), (W + 90, "supervisor"));
     assert_eq!(e.detail["boot_id"], "boot-1");
     assert_eq!(cut["epoch_at"], W + 100);
     // 1.73.11: the first observation only records; a later process is announced.
     assert!(events(&paths, "session_started", "").is_empty());
-    fold(&paths, at(120, vec![proc("s1", &p), proc("s2", &q)]));
+    fold(&paths, at(120, vec![s1, proc("s2", &q)]));
     let legacy = events(&paths, "session_started", "");
     assert_eq!(legacy.len(), 1);
     assert_eq!(legacy[0].session_id.as_deref(), Some("s2"));
@@ -146,7 +151,7 @@ fn the_legacy_start_keeps_the_1_73_11_instant_after_an_observer_gap() {
     let p = spawn();
     // 200 s unobserved: the run starts at O, the legacy start stays the /proc start.
     fold(&paths, at(300, vec![born(proc("s1", &p), 250)]));
-    assert_eq!(start_of(&paths, "s1"), (W + 300, W + 300));
+    assert_eq!(start_of(&paths, "s1"), (W + 250, W + 300));
     assert_eq!(events(&paths, "session_started", "s1")[0].at, W + 250);
     kill(p);
 }
@@ -262,11 +267,30 @@ fn t9_a_reboot_ends_at_the_new_boot_origin_and_starts_a_new_run() {
     assert_eq!(events(&paths, "run_ended", "s1")[0].at, W + 10_000);
     let started = events(&paths, "run_started", "s1");
     assert_eq!(started[1].detail["boot_id"], "boot-2");
+    // The legacy end is the observation (1.73.11 "exited: the observation"), not the origin.
+    let legacy = &events(&paths, "session_ended", "s1")[0];
     assert_eq!(
-        events(&paths, "session_ended", "s1")[0].detail["reason"],
-        "exited"
+        (legacy.at, &legacy.detail["reason"]),
+        (W + 10_005, &json!("exited"))
     );
     kill(p);
+}
+
+#[test]
+fn a_reboot_end_is_never_before_last_seen_and_its_legacy_end_is_the_observation() {
+    let (_d, paths) = root();
+    fold(&paths, at(100, vec![]));
+    let p = spawn();
+    fold(&paths, at(120, vec![proc("s1", &p)]));
+    kill(p);
+    // The new boot's first fold runs before NTP: the wall clock is behind the last fold.
+    let mut o = at(5, vec![]);
+    (o.boot, o.b, o.wall, o.now_b) = (Some("boot-2".into()), 5.0, (W + 50) as f64, Some(6.0));
+    fold(&paths, o);
+    let end = &events(&paths, "run_ended", "s1")[0];
+    assert_eq!((end.at, &end.detail["reason"]), (W + 120, &json!("reboot")));
+    assert_eq!(end.detail["end_earliest"], W + 120);
+    assert_eq!(events(&paths, "session_ended", "s1")[0].at, W + 51);
 }
 
 #[test]
@@ -277,12 +301,26 @@ fn t10_t23_a_probe_failure_keeps_the_run_open_and_its_gap_uncovered() {
     fold(&paths, at(120, vec![proc("s1", &p)]));
     let mut o = at(140, vec![]);
     o.fail(ProviderId::Codex, ACCOUNT);
-    fold(&paths, o);
+    let cut = fold(&paths, o);
     assert!(events(&paths, "run_ended", "s1").is_empty());
     assert!(gaps(&paths).is_empty(), "an open gap has no event yet");
+    // CODE-REVIEW-2 item 1: but the cut shows it open.
+    let open = &cut["open_gaps"];
+    assert_eq!(
+        (open[0]["reason"].as_str(), &open[0]["account_id"]),
+        (Some("probe_failed"), &json!(ACCOUNT))
+    );
+    assert_eq!(
+        (&open[0]["from"], &open[0]["to"]),
+        (&json!(W + 120), &Value::Null)
+    );
     // Healed: one run_gap for the scope; no cover (a restart or failure leaves its gap).
     let q = spawn();
-    fold(&paths, at(160, vec![proc("s1", &p), proc("s2", &q)]));
+    let cut = fold(
+        &paths,
+        at(160, vec![proc("s1", &p), born(proc("s2", &q), 150)]),
+    );
+    assert_eq!(cut["open_gaps"], json!([]));
     let g = events(&paths, "run_gap", "");
     assert_eq!(
         (g.len(), g[0].provider.as_str(), g[0].at),
@@ -293,8 +331,9 @@ fn t10_t23_a_probe_failure_keeps_the_run_open_and_its_gap_uncovered() {
         json!({"session_id":null,"provider":"codex","account_id":ACCOUNT,"from":W + 120,
             "to":W + 160,"reason":"probe_failed","covered_by":[]})
     );
-    // T23: s2, first seen at the heal, starts there (the gap says it may have run inside).
-    assert_eq!(start_of(&paths, "s2"), (W + 160, W + 160));
+    // T23: s2, first seen at the heal, starts at its process start (the gap says it may have run
+    // inside).
+    assert_eq!(start_of(&paths, "s2"), (W + 150, W + 160));
     kill(p);
     kill(q);
 }
@@ -474,7 +513,7 @@ fn a_trim_saves_the_state_before_rewriting_the_journal() {
     assert_eq!(fs::read(journal(&paths)).unwrap(), before);
     let saved = load(&paths);
     let cut = runs::cut(&saved);
-    let first = read_all(&paths)[0].seq;
+    let first = read_all(&paths).unwrap()[0].seq;
     assert_eq!(
         cut["oldest"]["seq"],
         first + 3 + 1,
@@ -502,7 +541,7 @@ fn a_trim_saves_the_state_before_rewriting_the_journal() {
     })
     .unwrap();
     let cut = runs::cut(&load(&paths));
-    assert_eq!(cut["oldest"]["seq"], read_all(&paths)[0].seq);
+    assert_eq!(cut["oldest"]["seq"], read_all(&paths).unwrap()[0].seq);
     assert_eq!(cut["dropped"]["run_at"], W + 121);
 }
 
@@ -827,4 +866,78 @@ async fn the_held_read_has_an_overall_deadline_and_unfinished_accounts_fail() {
         "{owners:?}"
     );
     hold.abort();
+}
+
+#[test]
+fn an_unknown_oldest_at_is_null_not_zero() {
+    let (_d, paths) = root();
+    fold(&paths, at(100, vec![]));
+    let filler = event(
+        ProviderId::Codex,
+        None,
+        None,
+        "idle",
+        W,
+        "supervisor",
+        json!({}),
+    );
+    with_state(&paths, |_, fresh| {
+        fresh.push(filler);
+        Ok(())
+    })
+    .unwrap();
+    with_state(&paths, |s, _| {
+        s.runs.oldest_at = 0; // a journal from before 1.75.0
+        Ok(())
+    })
+    .unwrap();
+    let cut = runs::cut(&load(&paths));
+    assert!(cut["oldest"]["seq"].is_u64());
+    assert_eq!(cut["oldest"]["at"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_journal_read_error_never_reads_as_empty_history() {
+    let (_d, paths) = root();
+    let filler = event(
+        ProviderId::Codex,
+        None,
+        None,
+        "idle",
+        W,
+        "supervisor",
+        json!({}),
+    );
+    let fill = |n: usize| {
+        with_state(&paths, |_, fresh| {
+            fresh.extend(std::iter::repeat_n(filler.clone(), n));
+            Ok(())
+        })
+    };
+    fill(MAX_EVENTS).unwrap();
+    // A torn multibyte write: invalid UTF-8 in the journal.
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(journal(&paths))
+        .unwrap();
+    file.write_all(b"\xff\n").unwrap();
+    let before = fs::metadata(journal(&paths)).unwrap().len();
+    // The trim fails closed: no rewrite and no state saying the history was kept.
+    assert!(fill(1).is_err());
+    assert!(
+        fs::metadata(journal(&paths)).unwrap().len() > before,
+        "never rewritten"
+    );
+    assert_eq!(runs::cut(&load(&paths))["dropped"], Value::Null);
+    let q = Query {
+        after: 0,
+        wait: 0,
+        session: None,
+        kind: None,
+        limit: None,
+    };
+    assert!(
+        read(&paths, q).await.is_err(),
+        "api events errors instead of skipping"
+    );
 }

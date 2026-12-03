@@ -2428,7 +2428,8 @@
         "seq",
         "oldest",
         "dropped",
-        "observed_at"
+        "observed_at",
+        "open_gaps"
       ],
       "dropped_run_at_kinds": [
         "run_ended",

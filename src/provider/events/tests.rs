@@ -213,7 +213,7 @@ async fn dropped_events_are_flagged_as_a_gap() {
     assert_eq!(state.kept, KEEP);
     assert_eq!(state.latest_seq, MAX_EVENTS as u64 + 1);
     assert_eq!(state.oldest_seq, state.latest_seq - KEEP as u64 + 1);
-    assert_eq!(read_all(&paths).len(), KEEP);
+    assert_eq!(read_all(&paths).unwrap().len(), KEEP);
     let q = |after| Query {
         after,
         wait: 0,
@@ -287,7 +287,7 @@ fn a_crash_after_the_journal_append_never_reuses_a_number() {
     // The state write after the append was lost.
     fs::remove_file(state_file(&paths)).unwrap();
     record(&paths, ProviderId::Codex, "s", "c", "compacted", json!({})).unwrap();
-    let seqs: Vec<u64> = read_all(&paths).iter().map(|e| e.seq).collect();
+    let seqs: Vec<u64> = read_all(&paths).unwrap().iter().map(|e| e.seq).collect();
     assert_eq!(seqs, [1, 2]);
 }
 

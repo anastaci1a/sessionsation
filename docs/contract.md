@@ -2155,7 +2155,7 @@ without an event (session boundaries: below).
 | Codex | `supervisor`: each full state observation of a running session's turn facts (a turn end is identified by its rollout timestamp; `task_complete` is `completed` or
 `failed`, `turn_aborted` `interrupted`) | `turn_started`, `turn_completed`; `compacted` (`source:"operation"`) when a Sessionsation compaction completes; `session_started`, `session_ended` (process boundaries, below) |
 | Antigravity | `supervisor`: the agy step log, as transitions between observations (a very short turn can be missed) | `turn_started`, `turn_completed`, `session_started`, `session_ended` |
-| Gemini | none (`supported:false`) | |
+| Gemini | none (`supported:false`; only `run_*`, below) | |
 
 **Process boundaries** (1.73.11, Codex and Antigravity, `source:"supervisor"`,
 `capabilities.session_events.process_boundaries`). Each full state observation (the
@@ -2180,11 +2180,12 @@ event, and one that starts and ends while the supervisor is down is never seen. 
 end's `at` is when the end was observed, not when it happened: normally at most one refresh
 late, but after supervisor downtime or a reboot it can be much later than the real end.
 Consumers charging time must bound an `exited` process by `detail.last_seen_at` plus the
-refresh interval, not by `at`. The last identity per session and its ended identities live
-in the event state, so a supervisor restart or a repeated observation never repeats a start
-or an end. Since 1.75.0 these events come from the run fold below, with the same instants: a
-`reassigned` run ends `replaced`, a `reboot` or `released` one `exited`, and a Codex end
-waits while its thread is held, keeping `at` at the first /proc proof.
+refresh interval, not by `at`. Open runs live in the event state, so a supervisor restart or
+a repeated observation never repeats a start or an end; a switch back to an earlier process
+starts a new run. Since 1.75.0 these events come from the run fold below, with the same
+instants: a `reassigned` run ends `replaced`; a `reboot` or `released` one ends `exited` at
+the observation (a reboot with a new process of the same session too); a Codex end waits
+while its thread is held, keeping `at` at the first /proc proof.
 
 **Session runs** (1.75.0, every provider, `source:"supervisor"`,
 `capabilities.session_events.runs`). The same observations fold each session's process
@@ -2194,7 +2195,8 @@ hook `session_*` and gets no supervisor ones. `run_started` (`at` = `start`) has
 in [`start`, `start_latest`]. `run_ended` (`at` = the proof instant) repeats those keys plus
 `end_earliest` (the last observation that saw it) and `reason`: `exited` (/proc proves it
 gone), `replaced` (the session shows another process or account), `reassigned` (the process
-shows under another session), `reboot` (`at` = the new boot's origin) or `released` (a held
+shows under another session), `reboot` (`at` = the new boot's origin, never before
+`end_earliest`) or `released` (a held
 Codex run's thread let go). Only process proof ends a run: a Codex run whose app-server thread
 is still working, or whose server cannot be read (5 s budget), stays open; a free answer
 counts only from the run's own server or once it is gone. Time is CLOCK_BOOTTIME plus a
@@ -2204,17 +2206,22 @@ account_id, from, to, reason, covered_by}` (null key = all): `observer_down` (ob
 over 60 s apart, or the epoch's first one late; a supervisor restart is never covered),
 `probe_failed` (a scope's probe, a provider's whole scan, an unknown hold or the boot id
 failed), `clock_step` and `identity_unknown` (a running row without a process identity; a run
-of that session starting after it covers it). A gap is published when it closes.
+of that session starting after it covers it). A gap is published when it closes; until then
+it is in `cut.open_gaps` (`to` null).
 
 **Cut.** `api events` (beside `cursor`) and every full `api state` (top level; `cut_stale:true`
 when an older observation folded nothing) return `cut: {epoch, epoch_at, seq, oldest,
-dropped, observed_at}`. `epoch` is a uuid minted with `epoch_at` when the events state is
+dropped, observed_at, open_gaps}`. `epoch` is a uuid minted with `epoch_at` when the events state is
 missing or unparsable, never empty. `oldest` is the oldest kept event's `{seq, at}` (null when
-empty); `dropped` (null until a trim) is `{through_seq, run_at}`, the last trimmed seq and
+empty; `at` null when unknown, as after an upgrade); `dropped` (null until a trim) is `{through_seq, run_at}`, the last trimmed seq and
 the newest `at` of a trimmed `run_ended`, `run_gap` or hook `session_started`. History before
-a grant at `g` is incomplete when the epoch differs, `g < epoch_at` or `dropped.run_at >= g`;
+a grant at `g` is incomplete when the epoch differs, `g < epoch_at` or `dropped.run_at >= g`,
+and from `from` on while an open gap matches its scope (also from `observed_at` when that is
+over 60 s old);
 `oldest.at` alone is no bound (a `run_started` `at` can precede older events). The trim saves
-the state before rewriting the journal, so a crash only over-reports `dropped`.
+the state before rewriting the journal, so a crash only over-reports `dropped`; a journal
+read error fails the trim and `api events` rather than reading as empty. `api events` reads
+the state, cut and events under one lock, so it needs a writable data root.
 
 **Hooks** (`capabilities.hooks`). Every Claude launch (and `api hooks install
 [--account ID]`) puts one async command hook per needed event (`SessionStart`,

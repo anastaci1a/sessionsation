@@ -2876,7 +2876,6 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         value["input_delivery"] = json!({"health":crate::messaging::input_health::public(paths,value["conversation_id"].as_str().unwrap_or_default())});
         value
     }).filter(|s|match filter { ArchiveFilter::All=>true, ArchiveFilter::Archived=>s["archived"]==true, ArchiveFilter::Active=>s["archived"]!=true }).collect::<Vec<_>>();
-    // SR-1: failed host probes and the held read, then one fold of hooks, turns and runs.
     for account in external::host_probe_failures(paths, started) {
         sample.fail(provider::ProviderId::Codex, &account);
     }
