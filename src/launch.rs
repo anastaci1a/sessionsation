@@ -355,11 +355,7 @@ pub(crate) fn reconcile_status(paths: &Paths, id: &str) -> Result<Receipt> {
                 if redo && spawn_worker(paths, current) {
                     return Ok(());
                 }
-                if phase == "failed" {
-                    catalog::release_reservation(paths, id)?;
-                }
-                current.phase = phase.into();
-                current.detail = Some(detail.into());
+                current.settle(paths, phase == "failed", detail.into())?;
             }
             Ok(())
         });
@@ -367,8 +363,7 @@ pub(crate) fn reconcile_status(paths: &Paths, id: &str) -> Result<Receipt> {
     if provably_dead(paths, &r) {
         return change(paths, id, |c| {
             if c.phase == "uncertain" && c.updated_at == r.updated_at {
-                catalog::release_reservation(paths, id)?;
-                (c.phase, c.detail) = ("failed".into(), Some(SETTLED_DEAD.into()));
+                c.settle(paths, true, SETTLED_DEAD.into())?;
             }
             Ok(())
         });
@@ -390,8 +385,7 @@ pub(crate) fn reconcile_status(paths: &Paths, id: &str) -> Result<Receipt> {
             if matches!(current.phase.as_str(), "attached" | "uncertain")
                 && current.generation == r.generation
             {
-                current.phase = "failed".into();
-                current.detail = Some(PROVIDER_EXITED.into());
+                current.settle(paths, true, PROVIDER_EXITED.into())?;
             }
             Ok(())
         });
@@ -431,6 +425,27 @@ fn provably_dead(paths: &Paths, r: &Receipt) -> bool {
         && worker_stopped(paths, id).unwrap_or(false)
         && catalog::list(paths).is_ok_and(|l| !l.iter().any(|s| s.id == *id))
         && crate::proc::carries_session(id) == Some(false)
+}
+impl Receipt {
+    /// Every launch failure ends here: `failed` frees the reserved name, `uncertain` keeps it.
+    pub(crate) fn settle(&mut self, paths: &Paths, failed: bool, detail: String) -> Result<()> {
+        if failed {
+            catalog::release_reservation(paths, &self.request.request_id)?;
+        }
+        self.phase = if failed { "failed" } else { "uncertain" }.into();
+        self.detail = Some(detail);
+        Ok(())
+    }
+}
+/// Free reservations of `name` no receipt holds. Callers hold [`lock`], under which every
+/// reserver saves its receipt before letting go: such a holder was killed or failed to save.
+pub(crate) fn free_orphans(paths: &Paths, space: Option<&str>, name: &str) -> Result<()> {
+    for held in catalog::reservation_holders(paths, space, name) {
+        if location(paths, &held).is_ok_and(|f| !f.exists()) {
+            catalog::release_reservation(paths, &held)?;
+        }
+    }
+    Ok(())
 }
 pub(crate) fn change(
     paths: &Paths,
@@ -598,6 +613,7 @@ pub(crate) async fn admit(paths: &Paths, mut r: Request, validate_only: bool) ->
         ensure!(existing.request == r, "REQUEST_ID_CONFLICT");
         return Ok(serde_json::to_value(existing)?);
     }
+    free_orphans(paths, label.as_deref(), &r.name)?;
     validate(paths, &r, label.as_deref()).await?;
     catalog::reserve_name(paths, label.as_deref(), &r.name, &r.request_id)?;
     let mut receipt = Receipt {
@@ -621,9 +637,8 @@ pub(crate) async fn admit(paths: &Paths, mut r: Request, validate_only: bool) ->
     };
     save(paths, &mut receipt)?;
     if !spawn_worker(paths, &mut receipt) {
-        catalog::release_reservation(paths, &receipt.request.request_id)?;
-        receipt.phase = "failed".into();
-        receipt.detail = Some("Worker could not start; no resources created".into());
+        let detail = "Worker could not start; no resources created";
+        receipt.settle(paths, true, detail.into())?;
     }
     save(paths, &mut receipt)?;
     Ok(serde_json::to_value(receipt)?)
@@ -651,13 +666,7 @@ pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
     if let Err(error) = prepare(paths, &receipt).await {
         change(paths, id, |r| {
             if !matches!(r.phase.as_str(), "running" | "complete" | "failed") {
-                if r.phase == "preparing" {
-                    catalog::release_reservation(paths, id)?;
-                    r.phase = "failed".into();
-                } else {
-                    r.phase = "uncertain".into();
-                }
-                r.detail = Some(format!("{error:#}"));
+                r.settle(paths, r.phase == "preparing", format!("{error:#}"))?;
             }
             Ok(())
         })?;
@@ -836,6 +845,7 @@ async fn watch_launch_window(paths: &Paths, id: &str) -> Result<()> {
 }
 /// Wait (100 ms ticks) for launch-run to acknowledge: 120 s, tolerant of a loaded host.
 const ACK_WAIT_TICKS: u32 = 1200;
+const NEVER_STARTED: &str = "LAUNCH_RUN_NEVER_STARTED: provider was not started";
 /// The ack wait ran out, decided atomically against `run()`'s claim. While the phase is still
 /// `dispatching`, launch-run never claimed it and (it requires `dispatching`) can never start
 /// the provider: certain failure, name released. Otherwise the outcome stays uncertain.
@@ -843,15 +853,13 @@ fn expire_ack(paths: &Paths, id: &str) -> Result<()> {
     let mut never_started = false;
     change(paths, id, |r| {
         if r.phase == "dispatching" {
-            catalog::release_reservation(paths, id)?;
-            r.phase = "failed".into();
-            r.detail = Some("LAUNCH_RUN_NEVER_STARTED: provider was not started".into());
+            r.settle(paths, true, NEVER_STARTED.into())?;
             never_started = true;
         }
         Ok(())
     })?;
     if never_started {
-        anyhow::bail!("LAUNCH_RUN_NEVER_STARTED: provider was not started");
+        anyhow::bail!("{NEVER_STARTED}");
     }
     anyhow::bail!("LAUNCH_ACK_UNCERTAIN")
 }
@@ -906,14 +914,8 @@ fn settle_run_failure(
         ) {
             return Ok(());
         }
-        if !may_have_started && r.phase == "starting_provider" && r.session_id.is_none() {
-            catalog::release_reservation(paths, id)?;
-            r.phase = "failed".into();
-        } else {
-            r.phase = "uncertain".into();
-        }
-        r.detail = Some(format!("{error:#}"));
-        Ok(())
+        let failed = !may_have_started && r.phase == "starting_provider" && r.session_id.is_none();
+        r.settle(paths, failed, format!("{error:#}"))
     })?;
     Ok(())
 }
@@ -1053,12 +1055,10 @@ pub async fn abandon(paths: &Paths, id: &str, confirm: &str) -> Result<Value> {
     }
     let done = change(paths, id, |c| {
         ensure!(c.phase == "uncertain", "OPERATION_NOT_STUCK");
-        catalog::release_reservation(paths, id)?;
+        let detail =
+            "Abandoned by the operator from 'uncertain'. Nothing was started or sent by this step.";
+        c.settle(paths, true, detail.into())?;
         c.phase = "abandoned".into();
-        c.detail = Some(
-            "Abandoned by the operator from 'uncertain'. Nothing was started or sent by this step."
-                .into(),
-        );
         Ok(())
     })?;
     let mut v = serde_json::to_value(done)?;

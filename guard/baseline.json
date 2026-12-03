@@ -106,7 +106,7 @@
     "spawn_sites": { "value": 48 },
     "sqlite_allow_markers": { "value": 0 },
     "sqlite_opens": { "value": 9 },
-    "src_lines": { "value": 83966 },
+    "src_lines": { "value": 83958 },
     "stale_target_literals": { "value": 62 },
     "state_view_allow_markers": { "value": 0 },
     "tmux_allow_markers": { "value": 0 },
@@ -132,7 +132,7 @@
     "doc_bytes_total": { "value": 339039 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "inline_test_lines": { "value": 0 },
-    "src_lines": { "value": 83966 }
+    "src_lines": { "value": 83958 }
   },
   "ledger": [
     {
@@ -3178,7 +3178,9 @@
     {"counter":"doc_bytes_total","by":4015,"reason":"SR-1: contract and changelog above","considered":"n/a","step":"SR-1"},
     {"counter":"cap:doc_bytes:docs/contract.md","by":3356,"reason":"SR-1: session runs and cut","considered":"the run table, runs.jsonl, retention and --runs text of the first build was not written; the 1.73.11 paragraphs are kept (their events are unchanged)","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":659,"reason":"SR-1: the 1.75.0 line with the 1.73.11 consumer notes","considered":"one changelog line; no other line trimmed","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}},
-    {"counter":"cap:doc_bytes_total","by":4015,"reason":"SR-1: contract and changelog above","considered":"the superseded first-build text above","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}}
+    {"counter":"cap:doc_bytes_total","by":4015,"reason":"SR-1: contract and changelog above","considered":"the superseded first-build text above","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}},
+    {"counter":"src_lines","by":-8,"reason":"launch name reservations: every launch failure settles through Receipt::settle (failed frees the name, uncertain keeps it; nine sites in launch.rs and inline.rs), and admission (api launch, session launch, inline) first frees a reservation no receipt holds under the admission lock (free_orphans), which also covers the inline save-error release it replaces","considered":"n/a","step":"hotfix:launch-name"},
+    {"counter":"cap:src_lines","by":-8,"reason":"launch name reservations: the cap follows the counter down","considered":"n/a","step":"hotfix:launch-name"}
   ],
   "enforced": { "identity": "1.66.0", "ledger": "1.66.1", "oauth": "S0", "provider-ops": "1.65.0", "typing": "1.67.0" },
   "steps": {

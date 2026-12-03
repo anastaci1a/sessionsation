@@ -294,6 +294,21 @@ fn a_dead_uncertain_launch_settles_on_the_reconcile_and_frees_its_name() {
     assert_eq!(f.status()["phase"], "failed");
 }
 
+/// The live defect (2026-12-03): the admitting process was killed after reserving the name
+/// and before saving its receipt, so the session launch ended "never admitted" and a retry of
+/// the name was refused. Admission frees a reservation that no receipt holds.
+#[test]
+fn a_reservation_no_receipt_holds_is_freed_by_the_next_admission() {
+    let f = Fixture::admitted(|r| r["space_label"] = json!("fixture"));
+    let paths = sessionsation::paths::Paths::new(Some(f.root.clone())).unwrap();
+    let orphan = uuid::Uuid::new_v4().to_string();
+    sessionsation::catalog::reserve_name(&paths, Some("fixture"), "probe", &orphan).unwrap();
+    let (ok, text) = start(&f, &retry(&f));
+    // The fixture account is absent: validation goes past the name and refuses the account.
+    assert!(!ok && !text.contains("SESSION_NAME_EXISTS"), "{text}");
+    sessionsation::catalog::reserve_name(&paths, Some("fixture"), "probe", "retry").unwrap();
+}
+
 /// Anything less certain keeps the name: no recorded worker, or a live process carrying the
 /// session id (a provider's session env, or a `launch-run` argument). The refusal names the
 /// uncertain launch and its abandon.

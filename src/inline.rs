@@ -127,6 +127,7 @@ pub fn begin_new(
     let id = uuid::Uuid::new_v4().to_string();
     let info = info()?;
     let _lock = launch::lock(paths)?;
+    launch::free_orphans(paths, space, name)?;
     catalog::reserve_name(paths, space, name, &id)?;
     let now = daemon::now();
     let mut receipt = launch::Receipt {
@@ -166,10 +167,7 @@ pub fn begin_new(
         inline: Some(info),
         space_label: space.map(str::to_owned),
     };
-    if let Err(error) = launch::save(paths, &mut receipt) {
-        let _ = catalog::release_reservation(paths, &id);
-        return Err(error);
-    }
+    launch::save(paths, &mut receipt)?;
     Ok(id)
 }
 
@@ -278,13 +276,7 @@ pub(crate) fn mark_attached(paths: &Paths) {
 pub fn fail_new(paths: &Paths, id: &str, error: &anyhow::Error) {
     let _ = launch::change(paths, id, |r| {
         if !terminal(&r.phase) && r.phase != "uncertain" {
-            if r.phase == "starting_provider" {
-                catalog::release_reservation(paths, id)?;
-                r.phase = "failed".into();
-            } else {
-                r.phase = "uncertain".into();
-            }
-            r.detail = Some(format!("{error:#}"));
+            r.settle(paths, r.phase == "starting_provider", format!("{error:#}"))?;
         }
         Ok(())
     });
