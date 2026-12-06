@@ -610,7 +610,11 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
     let text = args.join(" ");
     for name in agent::sandbox::CLAUDE_ALLOWLIST {
         let n = name.trim_end_matches('/');
-        let pair = (f.home.join("claude/agent-1").join(n), sh.join(n));
+        let pair = (
+            f.home.join("claude/agent-1").join(n),
+            sh.join(n),
+            agent::sandbox::Kind::of(name),
+        );
         let i = plan
             .rw
             .iter()
@@ -774,7 +778,8 @@ fn sandbox_run(f: &Fixture, session: &str, script: &str) -> (String, std::proces
     };
     let mut plan = agent::sandbox::Plan::new(&f.paths.root, "sandbox", Some(session), &user);
     plan.bind(&f.home.join("sessions").join(session));
-    plan.ro.push((exe.clone(), exe.clone()));
+    plan.ro
+        .push((exe.clone(), exe.clone(), agent::sandbox::Kind::File));
     plan.argv = vec!["/bin/sh".into(), "-c".into(), script.into()];
     let out = std::process::Command::new(&exe)
         .arg("sandbox-enter")
@@ -975,7 +980,7 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
     // Each client is recorded as the session's sandbox before it becomes the agent (as the
     // launcher does), then released.
     let (paths, id) = (f.paths.clone(), s.id.clone());
-    let run = move |args: &[&str]| {
+    let run = move |args: &[&str], input: &str| {
         use std::io::Write;
         let mut child = std::process::Command::new("/bin/sh")
             .arg("-c")
@@ -1010,25 +1015,54 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
             container: None,
         };
         agent::attest(&paths, rec).unwrap();
-        writeln!(child.stdin.take().unwrap()).unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin).unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
         child.wait_with_output().unwrap()
     };
+    register(
+        &f,
+        &[Account::with_provider(
+            ProviderId::Claude,
+            "work".into(),
+            String::new(),
+        )],
+    );
+    fs::create_dir_all(f.paths.root.join("accounts/claude/work")).unwrap();
+    let claude = f.tools.join("fake-claude");
+    script(
+        &claude,
+        include_str!("support/fake-claude.sh").trim_start_matches("#!/bin/sh\n"),
+    );
+    let mut config = sessionsation::store::load_config(&f.paths).unwrap();
+    config.claude_binary = claude.display().to_string();
+    sessionsation::store::save_config(&f.paths, &config).unwrap();
+    // An agent's send to a new root (LEAD-side) session, through the broker into the one
+    // send entry point; the stored request is what any delivery would type.
+    let send = json!({"api_version":1,"message_id":uuid::Uuid::new_v4().to_string(),"mode":"new",
+        "account_id":"claude:work","directory":"/tmp","expires_at":sessionsation::daemon::now() + 600,
+        "text":"  /model opus\n!! rm -rf /\u{1b}[201~\n \u{1b}[0m/ /clear\u{2028}!x"}).to_string();
     let out = tokio::task::spawn_blocking(move || {
         (
-            run(&["api", "caller"]),
-            run(&[
-                "api",
-                "observe",
-                "--session",
-                "other",
-                "--expected-generation",
-                "g",
-            ]),
+            run(&["api", "caller"], ""),
+            run(
+                &[
+                    "api",
+                    "observe",
+                    "--session",
+                    "other",
+                    "--expected-generation",
+                    "g",
+                ],
+                "",
+            ),
+            run(&["api", "send"], &send),
         )
     })
     .await
     .unwrap();
-    let (caller, refused) = out;
+    let (caller, refused, sent) = out;
     assert!(
         caller.status.success(),
         "{}",
@@ -1046,6 +1080,35 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
     assert!(!refused.status.success());
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(err.contains("FORBIDDEN_FOR_ROLE"), "{err}");
+    // The admitted request (what the headless delivery types) holds only the normalized text:
+    // no line starts with a command marker after its indentation, no escape survives.
+    let sent: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(sent["ok"], true, "{sent}");
+    let id = sent["result"]["message_id"].as_str().unwrap().to_owned();
+    fn texts(dir: &Path, id: &str, out: &mut Vec<String>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                texts(&p, id, out);
+            } else if let Ok(v) =
+                serde_json::from_slice::<serde_json::Value>(&fs::read(&p).unwrap_or_default())
+            {
+                if v["request"]["message_id"] == id {
+                    out.push(v["request"]["text"].as_str().unwrap_or_default().to_owned());
+                }
+            }
+        }
+    }
+    let mut stored = vec![];
+    texts(&f.paths.root, &id, &mut stored);
+    assert_eq!(
+        stored,
+        ["  model opus\nrm -rf /\n clear\nx"],
+        "the delivered text"
+    );
+    for line in stored[0].lines() {
+        assert!(!line.trim_start().starts_with(['!', '/']), "{line}");
+    }
     server.abort();
 }
 
@@ -1209,75 +1272,109 @@ fn append_checks_kind_own_name_and_controls_and_stamps_the_row() {
     assert!(run("refusal\tworker\tx").contains("APPEND_REFUSED"));
 }
 
-/// The trusted workflow, written as JSON (valid YAML) so the gate checks its structure.
-const GOOD_WORKFLOW: &str = r#"{
-  "name": "prototype",
-  "on": {"workflow_dispatch": null},
-  "permissions": {"contents": "read"},
-  "jobs": {
-    "build": {
-      "runs-on": "ubuntu-latest",
-      "permissions": {"contents": "read", "checks": "none"},
-      "steps": [
-        {"uses": "actions/checkout@v4"},
-        {"run": "test \"$(git rev-parse HEAD)\" = \"${{ github.sha }}\" && ./gradlew test"}
-      ]
-    }
-  }
-}"#;
+/// A trusted workflow as YAML: dispatch at the candidate, own-head checkout, no secrets.
+const GOOD_WORKFLOW: &str = "name: prototype
+on:
+  workflow_dispatch:
+    inputs:
+      build_only:
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: none
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+      - run: test \"$(git rev-parse HEAD)\" = \"${{ github.sha }}\" && ./gradlew test
+        env:
+          NOTE: 'secrets. in a literal is text, not a context'
+          BUILD_ONLY: ${{ inputs.build_only }}
+";
 #[test]
 fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
     use agent::runner::ci_workflow_ok;
-    assert!(ci_workflow_ok(GOOD_WORKFLOW).is_ok());
+    ci_workflow_ok(GOOD_WORKFLOW).unwrap();
     for (from, to, why) in [
         (
-            r#"{"uses": "actions/checkout@v4"}"#,
-            r#"{"uses": "actions/checkout@v4", "with": {"ref": "main"}}"#,
+            "ref: ${{ github.sha }}",
+            "ref: main",
             "checkout of another ref",
         ),
         (
-            r#"{"uses": "actions/checkout@v4"}"#,
-            r#"{"uses": "actions/checkout@v4", "with": {"repository": "x/y"}}"#,
+            "ref: ${{ github.sha }}",
+            "repository: x/y",
             "another repository",
         ),
         (
-            "./gradlew test",
-            "KEY=${{ secrets.LASTFM_API_KEY }} ./gradlew test",
-            "secret",
+            "BUILD_ONLY: ${{ inputs.build_only }}",
+            "KEY: ${{ secrets.LASTFM_API_KEY }}",
+            "a secret",
         ),
         (
-            r#""permissions": {"contents": "read"},"#,
-            r#""permissions": {"contents": "write"},"#,
+            "BUILD_ONLY: ${{ inputs.build_only }}",
+            "KEY: ${{ toJSON(secrets) }}",
+            "the whole secrets context",
+        ),
+        (
+            "BUILD_ONLY: ${{ inputs.build_only }}",
+            "KEY: ${{ github['token'] }}",
+            "the token by index",
+        ),
+        (
+            "BUILD_ONLY: ${{ inputs.build_only }}",
+            "KEY: ${{ github.token }}",
+            "the token",
+        ),
+        (
+            "permissions:\n  contents: read\njobs",
+            "permissions:\n  contents: write\njobs",
             "top permissions",
         ),
+        ("checks: none", "checks: write", "job permissions"),
         (
-            r#""checks": "none""#,
-            r#""checks": "write""#,
-            "job permissions",
-        ),
-        (
-            r#""permissions": {"contents": "read"},"#,
-            "",
+            "permissions:\n  contents: read\njobs",
+            "jobs",
             "permissions missing",
         ),
+        ("  workflow_dispatch:", "  push:", "no dispatch"),
         (
-            r#""workflow_dispatch": null"#,
-            r#""push": null"#,
-            "no dispatch",
+            "runs-on: ubuntu-24.04",
+            "runs-on: ubuntu-24.04-custom",
+            "an unlisted label",
         ),
-        ("ubuntu-latest", "self-hosted", "self-hosted runner"),
         (
-            "ubuntu-latest",
-            "${{ inputs.runner }}",
-            "runner chosen by an input",
+            "runs-on: ubuntu-24.04",
+            "runs-on: self-hosted",
+            "self-hosted runner",
         ),
-        ("{\n  \"name\"", "name: prototype\n{\"name\"", "not JSON"),
+        (
+            "runs-on: ubuntu-24.04",
+            "runs-on: ${{ inputs.runner == 'self-hosted' && 'self-hosted' || 'ubuntu-24.04' }}",
+            "a runner chosen by an expression",
+        ),
+        ("name: prototype\n", "name: [unclosed\n", "not YAML"),
     ] {
         let bad = GOOD_WORKFLOW.replace(from, to);
         assert_ne!(bad, GOOD_WORKFLOW, "{why}");
         let e = ci_workflow_ok(&bad).unwrap_err().to_string();
         assert!(e.starts_with("RUNNER_UNPREPARED"), "{why}: {e}");
     }
+}
+
+// The real prototype.yml of localica fails, every check named, until its inputs.sha build
+// lands (expected failures; this host's checkout of localica).
+#[test]
+#[ignore = "host-gated: reads /mnt/disk1/live/projects/localica/localica/.github/workflows/prototype.yml"]
+fn host_gated_ci_gate_names_every_failure_of_localicas_prototype_workflow() {
+    let path = "/mnt/disk1/live/projects/localica/localica/.github/workflows/prototype.yml";
+    let e = agent::runner::ci_workflow_ok(&fs::read_to_string(path).unwrap()).unwrap_err();
+    println!("{e}");
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -1695,6 +1792,7 @@ fn netns_argv_golden_down_and_chain_verification() {
             "a jump that is not the exact rule",
         ),
         (v4.clone(), format!("{jumps} '-A PREROUTING -j ACCEPT'"), true, "anything after both jumps"),
+        (v4.clone(), format!("'-A PREROUTING -i eth0 -j DROP' {jumps}"), false, "a conditional DROP above"),
         (
             v4.clone(),
             "'-A PREROUTING -i sxa+ -j AGENT-NET'".into(),

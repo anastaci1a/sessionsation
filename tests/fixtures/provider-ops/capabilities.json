@@ -216,11 +216,11 @@
       "socket": "<runtime>/agent/socket/control.sock"
     },
     "ci_gate": [
-      "json_workflow",
+      "yaml_workflow",
       "dispatch_tag",
       "own_head_checkout",
-      "hosted",
-      "no_secrets",
+      "hosted_labels",
+      "no_secret_or_token_expressions",
       "read_only",
       "blob_pinned",
       "receipt"

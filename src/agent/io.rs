@@ -4,7 +4,7 @@
 //! environment), opening its path with `O_NOFOLLOW`. The kernel decides access as the agent;
 //! the parent bounds the bytes and the wall time.
 use super::ConfinedHome;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::OsString,
     io::{Read as _, Write as _},
@@ -95,7 +95,8 @@ pub(crate) fn call(
         home.session.as_deref(),
         &home.user,
     );
-    plan.ro.push((exe.clone(), exe.clone()));
+    plan.ro
+        .push((exe.clone(), exe.clone(), super::sandbox::Kind::File));
     plan.home(home);
     let name = OPS
         .iter()
@@ -123,7 +124,15 @@ pub(crate) fn call(
     drop(command);
     // One deadline covers the input, the output, the error text and the exit; past it the
     // child is killed through its pidfd (never a reused pid) and the call fails.
-    let pidfd = crate::proc::identity::Pidfd::open(child.id()).context("AGENT_IO_FAILED: pidfd")?;
+    let pidfd = match crate::proc::identity::Pidfd::open(child.id()) {
+        Ok(fd) => fd,
+        Err(e) => {
+            // Still our unreaped child, so its pid cannot have been reused.
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("AGENT_IO_FAILED: pidfd: {e}");
+        }
+    };
     let deadline = Instant::now() + crate::timing::budget(TIMEOUT);
     let done = (|| -> Result<Vec<u8>> {
         if let (Some(bytes), Some(stdin)) = (input, child.stdin.take()) {
@@ -166,6 +175,10 @@ pub(crate) fn pass_test_env(command: &mut Command) {
 }
 fn wait_ready(fd: i32, events: libc::c_short, deadline: Instant) -> Result<()> {
     let left = deadline.saturating_duration_since(Instant::now());
+    ensure!(
+        !left.is_zero(),
+        "AGENT_IO_TIMEOUT: the agent read did not finish in time"
+    );
     let mut poll = libc::pollfd {
         fd,
         events,
@@ -182,7 +195,8 @@ fn wait_ready(fd: i32, events: libc::c_short, deadline: Instant) -> Result<()> {
 /// Write all of `bytes` without blocking past the deadline.
 fn write_bounded(fd: OwnedFd, mut bytes: &[u8], deadline: Instant) -> Result<()> {
     // SAFETY: fcntl on an owned descriptor.
-    unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let set = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    ensure!(set == 0, "AGENT_IO_FAILED: descriptor setup");
     let mut file = std::fs::File::from(fd);
     while !bytes.is_empty() {
         wait_ready(file.as_raw_fd(), libc::POLLOUT, deadline)?;
@@ -233,7 +247,8 @@ pub fn child(op: &str, path: &Path, cap: u64) -> Result<()> {
             std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(len.saturating_sub(cap)))?;
             // Opened without blocking (a FIFO); reads block again, bounded by the parent.
             // SAFETY: fcntl on an owned descriptor.
-            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, 0) };
+            let set = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, 0) };
+            ensure!(set == 0, "AGENT_IO_FAILED: descriptor setup");
             std::io::copy(&mut file.take(cap + 1), &mut out)?;
         }
         Op::Find => {

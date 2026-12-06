@@ -20,6 +20,8 @@ tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.28"
 uuid = { version = "1", features = ["v4", "serde"] }
+# Contract 1.77.0 CI gate: the trusted workflow is parsed, not scanned (custody-yaml-0555).
+yaml-rust2 = { version = "=0.13.2", default-features = false }
 
 [profile.release]
 lto = "thin"

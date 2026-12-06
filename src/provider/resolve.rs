@@ -58,8 +58,9 @@ pub fn session_home(paths: &Paths, session: &str, account: &Account) -> Result<C
     let extra = allowlist(account.provider)
         .iter()
         .map(|n| {
+            let kind = agent::sandbox::Kind::of(n);
             let n = n.trim_end_matches('/');
-            (account_home.join(n), base.join(n))
+            (account_home.join(n), base.join(n), kind)
         })
         .collect();
     Ok(ConfinedHome::new(paths, RecordedPath::new(base), user).session(session, extra))

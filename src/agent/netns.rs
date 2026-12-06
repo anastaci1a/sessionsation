@@ -57,7 +57,7 @@ pub const AGENT_NET: [(&str, &[&str]); 2] = [
     ("ip6tables", &["-N AGENT-NET", "-A AGENT-NET -j DROP"]),
 ];
 /// In both families the chain is exactly [`AGENT_NET`], and `raw PREROUTING` holds the two
-/// exact jumps to it (session veths, gated bridge) before any rule but a plain DROP.
+/// exact jumps to it (session veths, gated bridge) before any rule but `-A PREROUTING -j DROP`.
 pub fn rules_ok() -> Result<()> {
     for (family, chain) in AGENT_NET {
         let rules = run(family, &["-t", "raw", "-S", "AGENT-NET"])?;
@@ -67,8 +67,9 @@ pub fn rules_ok() -> Result<()> {
             found == chain.iter().map(|l| words(l)).collect::<Vec<_>>(),
             "RUN_AS_UNPREPARED: {family} raw AGENT-NET is not the expected chain (H8)"
         );
-        // Before both exact ingress jumps, PREROUTING may only DROP: any other verdict, jump
-        // or goto is an unverified control transfer.
+        // Before both exact ingress jumps, PREROUTING may only hold the unconditional
+        // `-A PREROUTING -j DROP`: any other rule (a match, a verdict, a jump or a goto) is an
+        // unverified control transfer.
         let mut want: Vec<String> = ["-i sxa+", "-i br-gated"]
             .map(|i| format!("-A PREROUTING {i} -j AGENT-NET"))
             .to_vec();
@@ -84,7 +85,7 @@ pub fn rules_ok() -> Result<()> {
             match want.iter().position(|w| *w == r) {
                 Some(i) => drop(want.remove(i)),
                 None => ensure!(
-                    r.ends_with(" -j DROP") && !r.contains(" -g "),
+                    r == "-A PREROUTING -j DROP",
                     "RUN_AS_UNPREPARED: {family} raw PREROUTING transfers control before AGENT-NET: {r}"
                 ),
             }

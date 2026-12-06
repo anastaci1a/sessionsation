@@ -195,7 +195,7 @@ pub struct ConfinedHome {
     paths: Paths,
     /// A session home: its id and the account allowlist bound into it.
     session: Option<String>,
-    extra: Vec<(PathBuf, PathBuf)>,
+    extra: Vec<sandbox::Bind>,
 }
 impl PartialEq for ConfinedHome {
     fn eq(&self, other: &Self) -> bool {
@@ -213,7 +213,7 @@ impl ConfinedHome {
         }
     }
     /// The home of a tagged session: `base` plus the account allowlist bound into it.
-    pub(crate) fn session(mut self, id: &str, extra: Vec<(PathBuf, PathBuf)>) -> Self {
+    pub(crate) fn session(mut self, id: &str, extra: Vec<sandbox::Bind>) -> Self {
         self.session = Some(id.to_owned());
         self.extra = extra;
         self
@@ -680,7 +680,7 @@ pub fn capability() -> Value {
         "hook_ingest":{"transport":"per_session_pipe","line_max":HOOK_LINE_MAX,"pending_max":HOOK_PENDING_MAX},
         "broker":{"socket":"<runtime>/agent/socket/control.sock","env":"SESSIONSATION_AGENT_SOCKET","fd_passing":true,
             "allowed":["capabilities","version","state --cached","caller","send","exec","append","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
-        "lead_rebind":["session","reserve"],"ci_gate":["json_workflow","dispatch_tag","own_head_checkout","hosted","no_secrets","read_only","blob_pinned","receipt"],
+        "lead_rebind":["session","reserve"],"ci_gate":["yaml_workflow","dispatch_tag","own_head_checkout","hosted_labels","no_secret_or_token_expressions","read_only","blob_pinned","receipt"],
         "errors":["RUN_AS_UNPREPARED","RUN_AS_MISMATCH","RUN_AS_REQUIRED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",
             "TAGGED_HOME_CONFINED","AGENT_IO_TIMEOUT","AGENT_IO_CAP","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
             "RUNNER_UNPREPARED","RUNNER_REFUSED","APPEND_UNKNOWN_TARGET","APPEND_REFUSED","CI_RECEIPT_REFUSED","PROVIDER_INSTALL_UNLISTED",
@@ -706,7 +706,19 @@ pub fn sanitize_send(paths: &Paths, request: &mut Value) {
         request["text"] = json!(sanitize(text));
     }
 }
+/// Repeated until stable, so the output holds the invariant: no line, after its leading
+/// whitespace, starts with `!` or `/`, and no control or escape is left.
 pub fn sanitize(text: &str) -> String {
+    let mut text = text.to_owned();
+    loop {
+        let next = sanitize_once(&text);
+        if next == text {
+            return next;
+        }
+        text = next;
+    }
+}
+fn sanitize_once(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -724,18 +736,20 @@ pub fn sanitize(text: &str) -> String {
                 }
                 _ => {}
             },
-            '\n' | '\t' => out.push(c),
+            '\n' | '\u{2028}' | '\u{2029}' => out.push('\n'),
+            '\t' => out.push(c),
             c if c.is_control() => {}
             c => out.push(c),
         }
     }
+    let marker = |c: char| c == '!' || c == '/' || c.is_whitespace();
     out.split('\n')
         .map(|l| {
             let body = l.trim_start();
             format!(
                 "{}{}",
                 &l[..l.len() - body.len()],
-                body.trim_start_matches(['!', '/'])
+                body.trim_start_matches(marker)
             )
         })
         .collect::<Vec<_>>()

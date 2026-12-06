@@ -297,57 +297,181 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
         _ => bail!("RUNNER_REFUSED: ci revalidate | <sha> | receipt <run> <sha>"),
     }
 }
-/// G-CI, checked on the parsed workflow (written as JSON, which is YAML): a manual dispatch
-/// trigger; read-only permissions at the top and in every job; every job on a GitHub-hosted
-/// image; every checkout of the run's own head (no other `ref` or `repository`); no secret
-/// referenced anywhere. The tested HEAD is then the run's `head_sha`, which the receipt reads.
+/// The GitHub-hosted runner labels a gated workflow may name (a literal `runs-on`, never an
+/// expression or a list that could select a self-hosted runner).
+pub const HOSTED_LABELS: [&str; 22] = [
+    "ubuntu-latest",
+    "ubuntu-24.04",
+    "ubuntu-22.04",
+    "ubuntu-24.04-arm",
+    "ubuntu-22.04-arm",
+    "windows-latest",
+    "windows-2025",
+    "windows-2022",
+    "windows-11-arm",
+    "macos-latest",
+    "macos-15",
+    "macos-14",
+    "macos-13",
+    "macos-15-intel",
+    "macos-latest-large",
+    "macos-15-large",
+    "macos-14-large",
+    "macos-13-large",
+    "macos-latest-xlarge",
+    "macos-15-xlarge",
+    "macos-14-xlarge",
+    "macos-13-xlarge",
+];
+/// The context paths an expression reads (`${{ … }}` bodies; string literals skipped, index
+/// syntax `a['b']` read as `a.b`), e.g. `secrets.KEY`, `github.token`.
+fn expression_refs(text: &str) -> Vec<String> {
+    let mut refs = vec![];
+    for body in text
+        .split("${{")
+        .skip(1)
+        .filter_map(|r| r.split_once("}}").map(|(b, _)| b))
+    {
+        let (mut path, mut last, mut quoted) = (String::new(), ' ', None::<String>);
+        let flush = |path: &mut String, refs: &mut Vec<String>| {
+            if !path.is_empty() {
+                refs.push(std::mem::take(path));
+            }
+        };
+        for c in body.chars() {
+            match (&mut quoted, c) {
+                (Some(q), '\'') => {
+                    // A literal right after `[` is an index: `a['b']` is `a.b`.
+                    if last == '[' && !path.is_empty() {
+                        path.push('.');
+                        path.push_str(q);
+                    }
+                    quoted = None;
+                }
+                (Some(q), c) => q.push(c),
+                (None, '\'') => quoted = Some(String::new()),
+                (None, c) if c.is_ascii_alphanumeric() || c == '_' || c == '-' => {
+                    if last == '.'
+                        || path.is_empty()
+                        || last.is_ascii_alphanumeric()
+                        || last == '_'
+                        || last == '-'
+                    {
+                        path.push(c);
+                    } else {
+                        flush(&mut path, &mut refs);
+                        path.push(c);
+                    }
+                }
+                (None, '.') if !path.is_empty() => path.push('.'),
+                (None, '[' | ']') => {}
+                (None, _) => flush(&mut path, &mut refs),
+            }
+            if quoted.is_none() && !c.is_whitespace() {
+                last = c;
+            }
+        }
+        flush(&mut path, &mut refs);
+    }
+    refs
+}
+/// G-CI, checked on the parsed workflow (YAML): a manual dispatch trigger; read-only
+/// permissions at the top and in every job; every job on a listed GitHub-hosted runner; every
+/// checkout of the run's own head (no `ref` but `${{ github.sha }}`, no `repository`); no
+/// expression reading the `secrets` context or `github.token`. The tested HEAD is then the
+/// run's `head_sha`, which the receipt reads. Every failing check is named.
 pub fn ci_workflow_ok(text: &str) -> Result<()> {
-    let refuse = |why: &str| anyhow::anyhow!("RUNNER_UNPREPARED: prototype workflow: {why}");
-    let w: Value = serde_json::from_str(text).map_err(|_| refuse("not JSON-form YAML"))?;
+    let refuse = |why: String| anyhow::anyhow!("RUNNER_UNPREPARED: prototype workflow: {why}");
+    let docs = yaml_rust2::YamlLoader::load_from_str(text)
+        .map_err(|e| refuse(format!("not YAML: {e}")))?;
+    let [doc] = docs.as_slice() else {
+        return Err(refuse("not one YAML document".into()));
+    };
+    let w = json(doc);
     let read_only = |p: &Value| match p {
         Value::String(s) => s == "read-all",
         Value::Object(m) => m.values().all(|v| v == "read" || v == "none"),
         _ => false,
     };
-    ensure!(
-        w["on"].get("workflow_dispatch").is_some(),
-        refuse("no workflow_dispatch")
-    );
-    ensure!(
-        read_only(&w["permissions"]),
-        refuse("permissions must be read-only")
-    );
-    let jobs = w["jobs"]
-        .as_object()
-        .filter(|j| !j.is_empty())
-        .ok_or_else(|| refuse("no jobs"))?;
-    for (name, job) in jobs {
-        let image = job["runs-on"].as_str().unwrap_or_default();
-        let hosted = ["ubuntu-", "windows-", "macos-"]
-            .iter()
-            .any(|p| image.starts_with(p));
-        ensure!(
-            hosted,
-            refuse(&format!("job {name} not on a GitHub-hosted image"))
-        );
-        let perms = job.get("permissions").is_none_or(read_only);
-        ensure!(
-            perms,
-            refuse(&format!("job {name} permissions must be read-only"))
-        );
+    let mut bad = vec![];
+    if w["on"].get("workflow_dispatch").is_none() {
+        bad.push("no workflow_dispatch".to_owned());
+    }
+    if !read_only(&w["permissions"]) {
+        bad.push("permissions must be read-only".to_owned());
+    }
+    let jobs = w["jobs"].as_object().cloned().unwrap_or_default();
+    if jobs.is_empty() {
+        bad.push("no jobs".to_owned());
+    }
+    for (name, job) in &jobs {
+        if !job["runs-on"]
+            .as_str()
+            .is_some_and(|l| HOSTED_LABELS.contains(&l))
+        {
+            bad.push(format!("job {name} not on a listed GitHub-hosted runner"));
+        }
+        if !job.get("permissions").is_none_or(read_only) {
+            bad.push(format!("job {name} permissions must be read-only"));
+        }
+        let own = |r: &Value| {
+            r.is_null()
+                || r.as_str()
+                    .is_some_and(|r| r.split_whitespace().collect::<String>() == "${{github.sha}}")
+        };
         for step in job["steps"].as_array().into_iter().flatten() {
             let checkout = step["uses"]
                 .as_str()
                 .is_some_and(|u| u.starts_with("actions/checkout@"));
-            let own_head = step["with"]["ref"].is_null() && step["with"]["repository"].is_null();
-            ensure!(
-                !checkout || own_head,
-                refuse(&format!("job {name} checks out another ref"))
-            );
+            if checkout && !(own(&step["with"]["ref"]) && step["with"]["repository"].is_null()) {
+                bad.push(format!("job {name} checks out another ref"));
+            }
+        }
+        if let Some(r) = forbidden(&job.to_string()) {
+            bad.push(format!("job {name} reads {r}"));
         }
     }
-    ensure!(!text.contains("secrets."), refuse("a secret is referenced"));
+    let rest = w
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| *k != "jobs");
+    if let Some(r) = rest.filter_map(|(_, v)| forbidden(&v.to_string())).next() {
+        bad.push(format!("the workflow reads {r}"));
+    }
+    bad.dedup();
+    ensure!(bad.is_empty(), refuse(bad.join("; ")));
     Ok(())
+}
+/// The first `secrets` or `github.token` read by an expression in `text`.
+fn forbidden(text: &str) -> Option<String> {
+    expression_refs(text).into_iter().find(|r| {
+        r == "secrets"
+            || r.starts_with("secrets.")
+            || r == "github.token"
+            || r.starts_with("github.token.")
+    })
+}
+/// The parsed YAML as JSON values (keys as text), for the structural checks.
+fn json(y: &yaml_rust2::Yaml) -> Value {
+    use yaml_rust2::Yaml;
+    match y {
+        Yaml::Hash(h) => Value::Object(
+            h.iter()
+                .map(|(k, v)| {
+                    (
+                        k.as_str().map_or_else(|| format!("{k:?}"), str::to_owned),
+                        json(v),
+                    )
+                })
+                .collect(),
+        ),
+        Yaml::Array(a) => Value::Array(a.iter().map(json).collect()),
+        Yaml::String(s) | Yaml::Real(s) => json!(s),
+        Yaml::Integer(i) => json!(i),
+        Yaml::Boolean(b) => json!(b),
+        _ => Value::Null,
+    }
 }
 fn gh(args: &[&str]) -> Result<String> {
     let out = std::process::Command::new(super::io::tool("gh"))

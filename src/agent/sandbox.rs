@@ -43,8 +43,8 @@ pub struct Plan {
     pub uid: u32,
     pub gid: u32,
     /// `(source, destination)` read-write and read-only binds, in order.
-    pub rw: Vec<(PathBuf, PathBuf)>,
-    pub ro: Vec<(PathBuf, PathBuf)>,
+    pub rw: Vec<Bind>,
+    pub ro: Vec<Bind>,
     /// Hidden inside a bound input (a directory gets a tmpfs, a file `/dev/null`).
     pub masks: Vec<PathBuf>,
     /// `/run/netns/<name>` to join; None: no network at all (`--unshare-net`).
@@ -54,6 +54,26 @@ pub struct Plan {
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
     pub argv: Vec<PathBuf>,
+}
+/// One bind: source, destination and the type its pinned descriptor must have.
+pub type Bind = (PathBuf, PathBuf, Kind);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Dir,
+    File,
+    /// Root's hook FIFO of this plan's session, at exactly its spool path.
+    Fifo,
+    /// A table input: a root-owned directory or regular file.
+    Input,
+}
+impl Kind {
+    /// From an allowlist name (`dir/` or `file`).
+    pub fn of(name: &str) -> Self {
+        match name.ends_with('/') {
+            true => Kind::Dir,
+            false => Kind::File,
+        }
+    }
 }
 impl Plan {
     /// A plan for `user` with the system trees; the caller adds binds and the command.
@@ -76,7 +96,8 @@ impl Plan {
         }
     }
     pub fn bind(&mut self, path: &Path) {
-        self.rw.push((path.to_path_buf(), path.to_path_buf()));
+        self.rw
+            .push((path.to_path_buf(), path.to_path_buf(), Kind::Dir));
     }
     /// A confined home and (for a session) the account allowlist bound into it.
     pub(crate) fn home(&mut self, home: &super::ConfinedHome) {
@@ -87,10 +108,15 @@ impl Plan {
     fn session(&mut self, table: &super::Table, home: &super::ConfinedHome, writable: &[PathBuf]) {
         self.home(home);
         for w in writable {
-            self.bind(w);
+            let kind = if w.is_file() { Kind::File } else { Kind::Dir };
+            self.rw.push((w.clone(), w.clone(), kind));
         }
-        self.ro
-            .extend(table.inputs.iter().map(|p| (p.clone(), p.clone())));
+        self.ro.extend(
+            table
+                .inputs
+                .iter()
+                .map(|p| (p.clone(), p.clone(), Kind::Input)),
+        );
         self.masks = table.masks.clone();
     }
     /// `<exe> sandbox-enter` carrying this plan: the one launcher, run as root.
@@ -157,14 +183,14 @@ impl Plan {
             .iter()
             .map(|b| ("--ro-bind-fd", b))
             .chain(self.rw.iter().map(|b| ("--bind-fd", b)));
-        for ((kind, (_, dest)), fd) in binds.zip(sources) {
+        for ((kind, (_, dest, _)), fd) in binds.zip(sources) {
             if let Some(fd) = fd {
                 parents(dest, &mut a);
                 a.extend([kind.into(), fd.to_string().into(), dest.into()]);
             }
         }
         for mask in &self.masks {
-            match self.ro.iter().any(|(s, _)| s == mask) || mask.extension().is_some() {
+            match self.ro.iter().any(|(s, _, _)| s == mask) || mask.extension().is_some() {
                 true => a.extend(["--ro-bind".into(), "/dev/null".into(), mask.into()]),
                 false => a.extend(["--tmpfs".into(), mask.into()]),
             }
@@ -270,9 +296,11 @@ fn seccomp_memfd() -> Result<OwnedFd> {
 fn stand_ins() -> bool {
     std::env::var_os("SESSIONSATION_AGENT_TOOLS").is_some()
 }
-fn inheritable(fd: &OwnedFd) {
+fn inheritable(fd: &OwnedFd) -> Result<()> {
     // SAFETY: clears FD_CLOEXEC on an owned descriptor.
-    unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) };
+    let done = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) };
+    ensure!(done == 0, "SANDBOX_FAILED: descriptor setup");
+    Ok(())
 }
 /// Open, check and hash a pinned provider file; the returned descriptor is what gets bound.
 fn pin(path: &Path, sha256: &str) -> Result<OwnedFd> {
@@ -295,14 +323,15 @@ fn pin(path: &Path, sha256: &str) -> Result<OwnedFd> {
         path.display()
     );
     let fd = OwnedFd::from(file);
-    inheritable(&fd);
+    inheritable(&fd)?;
     Ok(fd)
 }
 
 /// Pin a bind source: resolved once, with no symlink in any component and no `..`, to the
 /// descriptor bwrap then binds (never the path again). A writable source must be the agent's
 /// and not group/other-writable (root's hook FIFO excepted). Absent: None (the bind is skipped).
-fn source(path: &Path, writer: Option<u32>) -> Result<Option<OwnedFd>> {
+fn source(bind: &Bind, writer: Option<u32>, hook: Option<&Path>) -> Result<Option<OwnedFd>> {
+    let (path, kind) = (bind.0.as_path(), bind.2);
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
     let refused = || {
         format!(
@@ -343,15 +372,28 @@ fn source(path: &Path, writer: Option<u32>) -> Result<Option<OwnedFd>> {
     // SAFETY: the kernel returned a new descriptor nobody else owns.
     let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
     let m = std::fs::File::from(fd.try_clone()?).metadata()?;
+    let t = m.file_type();
+    // raw-path: the hook endpoint is spelled from the same root as the plan's own entry
+    let hook_ok = kind == Kind::Fifo && t.is_fifo() && m.uid() == 0 && Some(path) == hook;
+    let typed = match kind {
+        Kind::Dir => t.is_dir(),
+        Kind::File => t.is_file(),
+        Kind::Fifo => hook_ok,
+        Kind::Input => (t.is_dir() || t.is_file()) && m.uid() == 0,
+    };
+    ensure!(
+        typed,
+        "SANDBOX_FAILED: bind source {} is not the expected {kind:?}",
+        path.display()
+    );
     if let Some(uid) = writer {
-        let fifo = m.file_type().is_fifo() && m.uid() == 0;
         ensure!(
-            fifo || (m.uid() == uid && m.mode() & 0o022 == 0),
+            hook_ok || (m.uid() == uid && m.mode() & 0o022 == 0),
             "SANDBOX_FAILED: writable bind source {} is not the agent's",
             path.display()
         );
     }
-    inheritable(&fd);
+    inheritable(&fd)?;
     Ok(Some(fd))
 }
 
@@ -385,15 +427,22 @@ pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
     drop(helper.spawn().context("SANDBOX_FAILED: attest helper")?);
     drop((info_r, block_w));
     for fd in [&seccomp, &info_w, &block_r] {
-        inheritable(fd);
+        inheritable(fd)?;
     }
     let fds = (seccomp.as_raw_fd(), info_w.as_raw_fd(), block_r.as_raw_fd());
     let pinned_raw: Vec<_> = pinned
         .iter()
         .map(|(f, p)| (f.as_raw_fd(), p.clone()))
         .collect();
-    let ro = plan.ro.iter().map(|(src, _)| source(src, None));
-    let rw = plan.rw.iter().map(|(src, _)| source(src, Some(plan.uid)));
+    let hook = crate::paths::runtime_for(&plan.root)
+        .join("agent")
+        .join("spool");
+    let hook = plan.session.as_ref().map(|s| hook.join(s).join("hooks"));
+    let ro = plan.ro.iter().map(|b| source(b, None, None));
+    let rw = plan
+        .rw
+        .iter()
+        .map(|b| source(b, Some(plan.uid), hook.as_deref()));
     let sources: Vec<Option<OwnedFd>> = ro.chain(rw).collect::<Result<_>>()?;
     let raw: Vec<_> = sources
         .iter()
@@ -580,15 +629,15 @@ pub fn session_plan(
     let mut plan = Plan::new(&paths.root, "sandbox", Some(id), &user);
     plan.session(&table, &home, writable);
     let exe = super::io::exe()?;
-    plan.ro.push((exe.clone(), exe.clone()));
+    plan.ro.push((exe.clone(), exe.clone(), Kind::File));
     // The launcher (later the bwrap monitor) holds a receiver for the session's lifetime.
     let (pipe, receiver) = super::hook_pipe(paths, id)?;
     let receiver = OwnedFd::from(receiver);
-    inheritable(&receiver);
+    inheritable(&receiver)?;
     std::mem::forget(receiver);
-    plan.rw.push((pipe, HOOK_PIPE.into()));
+    plan.rw.push((pipe, HOOK_PIPE.into(), Kind::Fifo));
     let broker = super::broker::dir(paths);
-    plan.ro.push((broker.clone(), broker));
+    plan.ro.push((broker.clone(), broker, Kind::Dir));
     plan.pinned
         .push((install.binary.clone(), install.sha256.clone()));
     // Last: nothing after it can fail and leave the namespace allocated.
@@ -624,7 +673,7 @@ pub fn session_plan(
     let mut argv: Vec<PathBuf> = vec![exe.clone(), "launch-prep".into(), "--home".into(), sh];
     if resolve::tagged_sessions(account.provider) {
         let template = paths.root.join(super::TEMPLATE);
-        plan.ro.push((template, TEMPLATE_IN.into()));
+        plan.ro.push((template, TEMPLATE_IN.into(), Kind::File));
         let hooks = crate::provider::claude::hooks::command(&exe);
         argv.extend(["--template", TEMPLATE_IN, "--hooks", &hooks, "--trust"].map(PathBuf::from));
         argv.push(plan.cwd.clone());

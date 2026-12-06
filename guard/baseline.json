@@ -18,9 +18,9 @@
     "doc_bytes:docs/architecture.md": { "value": 7740 },
     "doc_bytes:docs/changelog.md": { "value": 22116 },
     "doc_bytes:docs/cli.md": { "value": 19151 },
-    "doc_bytes:docs/contract.md": { "value": 258178 },
+    "doc_bytes:docs/contract.md": { "value": 258221 },
     "doc_bytes:docs/operations.md": { "value": 23928 },
-    "doc_bytes_total": { "value": 344837 },
+    "doc_bytes_total": { "value": 344880 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "duration_literals": { "value": 190 },
     "env_scrub_sites": { "value": 42 },
@@ -34,7 +34,7 @@
     "herdr_cli_callers": { "value": 41 },
     "identity_allow_markers": { "value": 0 },
     "inline_test_lines": { "value": 0 },
-    "json_parse_sites": { "value": 111 },
+    "json_parse_sites": { "value": 110 },
     "ledger_allow_markers": { "value": 2 },
     "ledger_opens": { "value": 0 },
     "locks_allow_markers": { "value": 0 },
@@ -106,7 +106,7 @@
     "spawn_sites": { "value": 61 },
     "sqlite_allow_markers": { "value": 0 },
     "sqlite_opens": { "value": 9 },
-    "src_lines": { "value": 87269 },
+    "src_lines": { "value": 87473 },
     "stale_target_literals": { "value": 62 },
     "state_view_allow_markers": { "value": 0 },
     "tmux_allow_markers": { "value": 0 },
@@ -127,12 +127,12 @@
     "doc_bytes:docs/architecture.md": { "value": 8000 },
     "doc_bytes:docs/changelog.md": { "value": 22116 },
     "doc_bytes:docs/cli.md": { "value": 20000 },
-    "doc_bytes:docs/contract.md": { "value": 258178 },
+    "doc_bytes:docs/contract.md": { "value": 258221 },
     "doc_bytes:docs/operations.md": { "value": 24200 },
-    "doc_bytes_total": { "value": 344837 },
+    "doc_bytes_total": { "value": 344880 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "inline_test_lines": { "value": 0 },
-    "src_lines": { "value": 87269 }
+    "src_lines": { "value": 87473 }
   },
   "ledger": [
     {
@@ -3436,6 +3436,71 @@
       "agreed_by": {
         "who": "lead",
         "ref": "custody-slim-cuts-2350"
+      }
+    },
+    {
+      "counter": "doc_bytes:docs/contract.md",
+      "by": 43,
+      "reason": "contract 1.77.0: the CI paragraph now names the YAML policy",
+      "considered": "n/a",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "cap:doc_bytes:docs/contract.md",
+      "by": 43,
+      "reason": "contract 1.77.0: the CI paragraph now names the YAML policy",
+      "considered": "the CI paragraph was rewritten, not extended",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-yaml-0555"
+      }
+    },
+    {
+      "counter": "doc_bytes_total",
+      "by": 43,
+      "reason": "contract 1.77.0: the CI paragraph now names the YAML policy",
+      "considered": "n/a",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "cap:doc_bytes_total",
+      "by": 43,
+      "reason": "contract 1.77.0: the CI paragraph now names the YAML policy",
+      "considered": "the CI paragraph was rewritten, not extended",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-yaml-0555"
+      }
+    },
+    {
+      "counter": "json_parse_sites",
+      "by": -1,
+      "reason": "the CI gate parses the workflow as YAML (one serde_json parse of the JSON form removed)",
+      "considered": "n/a",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "src_lines",
+      "by": 204,
+      "reason": "one signed raise at the measured floor: the YAML workflow parser (yaml-rust2, custody-yaml-0555) and the custody 11 review fixes (typed descriptors, exact ingress DROP, sanitiser fixed point, helper deadline checks)",
+      "considered": "expression-context and label checks are one small parser each; nothing else grew",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-yaml-0555"
+      }
+    },
+    {
+      "counter": "cap:src_lines",
+      "by": 204,
+      "reason": "one signed raise at the measured floor: the YAML workflow parser (yaml-rust2, custody-yaml-0555) and the custody 11 review fixes (typed descriptors, exact ingress DROP, sanitiser fixed point, helper deadline checks)",
+      "considered": "expression-context and label checks are one small parser each; nothing else grew",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-yaml-0555"
       }
     }
   ],
