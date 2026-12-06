@@ -30,10 +30,7 @@ pub(crate) fn live_process_socket(pid: u32, start_time: u64) -> Option<PathBuf> 
         .and_then(process_socket)
 }
 fn process_socket(pid: u32) -> Option<PathBuf> {
-    if !crate::proc::own_process(pid) {
-        return None;
-    }
-    let bytes = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let bytes = crate::proc::own_environ(pid).ok()?;
     bytes
         .split(|b| *b == 0)
         .find_map(|v| v.strip_prefix(b"HERDR_SOCKET_PATH="))

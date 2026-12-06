@@ -4,7 +4,7 @@
 use super::{Enrolled, Observation};
 use crate::{
     catalog,
-    config::Config,
+    config::{Config, LaunchPermissions},
     paths::Paths,
     provider::{ProviderId, claude},
 };
@@ -94,6 +94,15 @@ pub fn resume_directory(session: &catalog::Session, observation: &Observation) -
     Ok(directory)
 }
 
+/// Launch settings; an untagged home also accepts inbound peer messages (never a tagged one).
+fn settings_for(config: &Config, mode: LaunchPermissions, home: Option<&Path>) -> Result<String> {
+    let exe = crate::provider::claude::hooks::executable()?;
+    let settings = claude::launch_settings(&exe, mode, config.claude_statusline_refresh_seconds);
+    Ok(home.map_or_else(
+        || settings.clone(),
+        |h| claude::native_peer::with_inbound_accept(&settings, h),
+    ))
+}
 fn exec(p: &Paths, home: &Path, cwd: &Path, argv: &[String], s: &catalog::Session) -> Result<()> {
     let config = &crate::store::load_config(p)?;
     let mut command = claude::command(config, home);
@@ -101,9 +110,7 @@ fn exec(p: &Paths, home: &Path, cwd: &Path, argv: &[String], s: &catalog::Sessio
     crate::provider::set_session_env(&mut command, &s.id);
     if home.as_os_str().is_empty() {
         // Tagged (1.77.0): launch-prep does hooks and trust as the agent inside the sandbox.
-        let account =
-            crate::provider::resolve::confined_account(p, ProviderId::Claude, &s.account)?
-                .context("ACCOUNT_NOT_FOUND")?;
+        let account = crate::provider::resolve::confined_of(p, s)?.context("ACCOUNT_NOT_FOUND")?;
         let writable = crate::agent::session_writable(p, s, cwd)?;
         command.args(&argv[1..]).current_dir(cwd);
         let plan = crate::agent::sandbox::session_plan(p, s, &account, &command, &writable)?;
@@ -153,15 +160,7 @@ pub async fn exec_new(
         )?,
     };
     let mode = config.effective_launch_permissions();
-    let settings = claude::launch_settings(
-        &crate::provider::claude::hooks::executable()?,
-        mode,
-        config.claude_statusline_refresh_seconds,
-    );
-    let settings = match tagged {
-        true => settings,
-        false => claude::native_peer::with_inbound_accept(&settings, &account.home),
-    };
+    let settings = settings_for(&config, mode, (!tagged).then_some(account.home.as_path()))?;
     // Contract 1.49.0: an admitted launch carries its exact model and effort; a one-pass
     // `session launch` that asked for initial-prompt delivery hands the brief over here.
     let mut options = claude::StartOptions::default();
@@ -219,15 +218,7 @@ pub async fn exec_resume(paths: &Paths, id: &str, generation: &str) -> Result<()
     let current = catalog::move_attachment(paths, &session, attachment, None)?;
     crate::inline::mark_attached(paths);
     let mode = config.effective_launch_permissions();
-    let settings = claude::launch_settings(
-        &crate::provider::claude::hooks::executable()?,
-        mode,
-        config.claude_statusline_refresh_seconds,
-    );
-    let settings = match tagged {
-        true => settings,
-        false => claude::native_peer::with_inbound_accept(&settings, &account.home),
-    };
+    let settings = settings_for(&config, mode, (!tagged).then_some(account.home.as_path()))?;
     let mut argv = if fresh {
         claude::new_argv_with(
             &config,

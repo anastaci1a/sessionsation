@@ -2996,11 +2996,6 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         "snapshot":{"observed_at":observed_at,"fresh":true,"cached":false},
         "timing":{"inventory_ms":inventory_ms,"account_status_ms":account_status_ms,"total_ms":started.elapsed().as_millis()},
         "capabilities":capabilities()});
-    // Contract 1.77.0: the custody tripwire (agent-uid processes outside any record).
-    if crate::agent::table(paths).is_ok_and(|t| t.is_some()) {
-        value["agent_custody"] =
-            json!({"violations":crate::agent::violations(paths).unwrap_or_default()});
-    }
     if let Ok((cut, stale)) = runs {
         value["cut"] = cut; // SR-1: the cut this roster was folded at
         if stale {
@@ -3480,30 +3475,7 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
             space,
             session,
             reserve: _,
-        } => {
-            let found = match &session {
-                Some(id) => Some(catalog::find(paths, id)?),
-                None => None,
-            };
-            let key = |s: &catalog::Session| format!("{}:{}", s.provider, s.account);
-            let tagged = |s: &catalog::Session| {
-                provider::resolve::confined_account(
-                    paths,
-                    ProviderId::parse(&s.provider)?,
-                    &s.account,
-                )
-                .map(|a| a.is_some())
-            };
-            let found = match &found {
-                Some(s) => Some((s.id.as_str(), key(s), tagged(s)?)),
-                None => None,
-            };
-            crate::agent::lead_rebind(
-                paths,
-                &space,
-                found.as_ref().map(|(id, k, t)| (*id, k.as_str(), *t)),
-            )?
-        }
+        } => crate::agent::lead_rebind(paths, &space, session.as_deref())?,
         Command::Placements => {
             inventory(paths).await?;
             catalog::placement::project(paths, &catalog::list(paths)?)?

@@ -195,7 +195,6 @@
       },
       "in_session_sandbox": true,
       "network": false,
-      "socket_peer": "agent_uid_in_session_namespace",
       "timeout_s": 5
     },
     "broker": {
@@ -245,7 +244,6 @@
       "TAGGED_HOME_CONFINED",
       "AGENT_IO_TIMEOUT",
       "AGENT_IO_CAP",
-      "AGENT_IO_PEER",
       "FORBIDDEN_FOR_ROLE",
       "BROKER_UNREACHABLE",
       "PID_MISMATCH",
@@ -256,7 +254,6 @@
       "CI_RECEIPT_REFUSED",
       "PROVIDER_INSTALL_UNLISTED",
       "ACCOUNT_NAME_COLLISION",
-      "INVARIANT_VIOLATED",
       "LEAD_REBIND_REFUSED"
     ],
     "hook_ingest": {

@@ -770,10 +770,7 @@ pub use crate::proc::identity::proc_start;
 use crate::proc::identity::{alive, gone};
 pub(crate) fn environ(pid: u32) -> Option<Vec<(String, String)>> {
     // Contract 1.77.0: another user's (the agent's) environment names no home root trusts.
-    if !crate::proc::own_process(pid) {
-        return None;
-    }
-    let bytes = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let bytes = crate::proc::own_environ(pid).ok()?;
     Some(
         bytes
             .split(|b| *b == 0)

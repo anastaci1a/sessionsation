@@ -192,8 +192,7 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
         .context("RUNNER_UNPREPARED: ci workflow")?;
     let pin = paths.root.join("runner").join("ci-gate.json");
     let fetch = |r: &str| -> Result<(String, String)> {
-        let v: Value =
-            serde_json::from_str(&gh(&[&format!("repos/{repo}/contents/{wf}?ref={r}")])?)?;
+        let v = gh_json(&format!("repos/{repo}/contents/{wf}?ref={r}"))?;
         let text = base64(v["content"].as_str().unwrap_or_default())?;
         Ok((v["sha"].as_str().unwrap_or_default().to_owned(), text))
     };
@@ -232,10 +231,8 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
         [cmd, run, sha]
             if cmd == "receipt" && sha_ok(sha) && run.bytes().all(|b| b.is_ascii_digit()) =>
         {
-            let r: Value =
-                serde_json::from_str(&gh(&[&format!("repos/{repo}/actions/runs/{run}")])?)?;
-            let jobs: Value =
-                serde_json::from_str(&gh(&[&format!("repos/{repo}/actions/runs/{run}/jobs")])?)?;
+            let r = gh_json(&format!("repos/{repo}/actions/runs/{run}"))?;
+            let jobs = gh_json(&format!("repos/{repo}/actions/runs/{run}/jobs"))?;
             let head = r["head_sha"].as_str().unwrap_or_default();
             let (blob, _) = fetch(head)?;
             let hosted = jobs["jobs"].as_array().is_some_and(|j| {
@@ -277,23 +274,17 @@ pub fn ci_workflow_ok(text: &str) -> Result<()> {
     );
     for (i, l) in lines.iter().enumerate() {
         let near = lines[i..(i + 6).min(lines.len())].join("\n");
-        if l.contains("actions/checkout") && !near.contains("ref: ${{ inputs.sha }}") {
-            return Err(refuse(&format!(
-                "checkout without inputs.sha at line {}",
-                i + 1
-            )));
-        }
-        if l.contains("runs-on:") && l.contains("self-hosted") && !l.contains("inputs.runner") {
-            return Err(refuse(&format!(
-                "self-hosted runner not chosen by inputs.runner at line {}",
-                i + 1
-            )));
-        }
-        if l.contains("secrets.") && !l.contains("inputs.sha == ''") {
-            return Err(refuse(&format!(
-                "secret not withheld for a candidate run at line {}",
-                i + 1
-            )));
+        let checkout = l.contains("actions/checkout") && !near.contains("ref: ${{ inputs.sha }}");
+        let runner =
+            l.contains("runs-on:") && l.contains("self-hosted") && !l.contains("inputs.runner");
+        let secret = l.contains("secrets.") && !l.contains("inputs.sha == ''");
+        let checks = [
+            (checkout, "checkout without inputs.sha"),
+            (runner, "self-hosted runner not chosen by inputs.runner"),
+            (secret, "secret not withheld for a candidate run"),
+        ];
+        if let Some((_, why)) = checks.iter().find(|(bad, _)| *bad) {
+            return Err(refuse(&format!("{why} at line {}", i + 1)));
         }
     }
     ensure!(
@@ -315,27 +306,15 @@ fn gh(args: &[&str]) -> Result<String> {
     );
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
+/// GitHub's `content`: standard base64 with line breaks and padding skipped.
 fn base64(text: &str) -> Result<String> {
-    let mut bits = 0u32;
-    let (mut n, mut out) = (0, vec![]);
-    for c in text
+    let symbols = text
         .bytes()
-        .filter(|c| !c.is_ascii_whitespace() && *c != b'=')
-    {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => bail!("RUNNER_UNPREPARED: bad base64"),
-        };
-        bits = (bits << 6) | u32::from(v);
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
-        }
-    }
-    Ok(String::from_utf8(out)?)
+        .filter(|c| !c.is_ascii_whitespace() && *c != b'=');
+    let bytes =
+        crate::identity::decode_base64(symbols, *b"+/").context("RUNNER_UNPREPARED: bad base64")?;
+    Ok(String::from_utf8(bytes)?)
+}
+fn gh_json(path: &str) -> Result<Value> {
+    Ok(serde_json::from_str(&gh(&[path])?)?)
 }

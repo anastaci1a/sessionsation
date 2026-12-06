@@ -1,10 +1,10 @@
 //! READ-AS-AGENT (contract 1.77.0): root never opens a path below an agent home in-process.
-//! Each read, list, stat, write, unlink, truncate or connect runs in a short-lived child that
-//! is recorded in `attest.json`, then becomes the agent (`setpriv`, no capabilities, cwd `/`,
-//! empty environment) and opens the one absolute path with `O_NOFOLLOW|O_NONBLOCK`. The
-//! kernel decides access as the agent; the parent bounds the bytes and the wall time.
+//! Each tail, find or ensure runs in a short-lived sandbox of that home only (recorded in
+//! `attest.json`, no network, stdio only) as the agent (`setpriv`, no capabilities, empty
+//! environment), opening its path with `O_NOFOLLOW`. The kernel decides access as the agent;
+//! the parent bounds the bytes and the wall time.
 use super::ConfinedHome;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     ffi::OsString,
     io::{Read as _, Write as _},
@@ -39,76 +39,52 @@ pub fn exe() -> Result<std::path::PathBuf> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
-    Read,
     /// The last `cap` bytes (transcript tails).
     Tail,
-    List,
-    Stat,
-    Write,
-    Unlink,
-    Truncate,
-    Connect,
     /// Relative paths below a directory (depth ≤ 4, no symlink followed) whose name ends
     /// with the suffix given on stdin.
     Find,
     /// Create missing `dir/` entries and empty files (NUL-separated on stdin).
     Ensure,
 }
-const OPS: [(Op, &str); 10] = [
+const OPS: [(Op, &str); 3] = [
     (Op::Find, "find"),
-    (Op::Read, "read"),
     (Op::Tail, "tail"),
-    (Op::List, "list"),
-    (Op::Stat, "stat"),
-    (Op::Write, "write"),
-    (Op::Unlink, "unlink"),
-    (Op::Truncate, "truncate"),
-    (Op::Connect, "connect"),
     (Op::Ensure, "ensure"),
 ];
-fn name(op: Op) -> &'static str {
-    OPS.iter()
-        .find(|(o, _)| *o == op)
-        .map_or("read", |(_, n)| n)
-}
-
-pub struct Output {
-    pub bytes: Vec<u8>,
-    pub fd: Option<OwnedFd>,
-}
 
 /// The privilege drop every agent child gets (also used by the sandbox).
-pub(crate) fn setpriv(user: &super::User) -> Vec<OsString> {
-    let mut argv: Vec<OsString> = vec![tool("setpriv").into()];
-    for a in [
-        format!("--reuid={}", user.uid),
-        format!("--regid={}", user.gid),
-        "--clear-groups".into(),
-        "--no-new-privs".into(),
-        "--inh-caps=-all".into(),
-        "--bounding-set=-all".into(),
-        "--".into(),
-    ] {
-        argv.push(a.into());
-    }
+pub(crate) fn setpriv(uid: u32, gid: u32) -> Vec<OsString> {
+    let (uid, gid) = (format!("--reuid={uid}"), format!("--regid={gid}"));
+    let flags = [
+        "--clear-groups",
+        "--no-new-privs",
+        "--inh-caps=-all",
+        "--bounding-set=-all",
+    ];
+    let mut argv: Vec<OsString> = vec![tool("setpriv").into(), uid.into(), gid.into()];
+    argv.extend(flags.iter().chain(&["--"]).map(OsString::from));
     argv
+}
+/// A relative path of normal components only.
+pub(crate) fn plain(rel: &str) -> bool {
+    Path::new(rel)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Run `op` on `rel` below `home` as the agent, inside a sandbox that sees only that home
 /// (and, for a session, its account allowlist), with no network and only its stdio; at most
-/// `cap` bytes come back within [`TIMEOUT`]. A passed socket's peer must be the agent
-/// inside the session's attested sandbox.
+/// `cap` bytes come back within [`TIMEOUT`].
 pub(crate) fn call(
     home: &ConfinedHome,
     op: Op,
     rel: &str,
     cap: u64,
     input: Option<&[u8]>,
-) -> Result<Output> {
+) -> Result<Vec<u8>> {
     ensure!(
-        Path::new(rel)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_))),
+        plain(rel),
         "AGENT_IO_FAILED: {rel:?} is not a plain relative path"
     );
     let path = home.base.fs().join(rel);
@@ -120,56 +96,39 @@ pub(crate) fn call(
         &home.user,
     );
     plan.ro.push((exe.clone(), exe.clone()));
-    plan.bind(home.base.fs());
-    plan.rw.extend(home.extra.iter().cloned());
+    plan.home(home);
+    let name = OPS
+        .iter()
+        .find(|(o, _)| *o == op)
+        .map_or("tail", |(_, n)| n);
     plan.argv = vec![
-        exe.clone(),
+        exe,
         "agent-io".into(),
-        name(op).into(),
+        name.into(),
         path,
         cap.to_string().into(),
     ];
-    let (stdout, ours) = if op == Op::Connect {
-        let (a, b) = std::os::unix::net::UnixStream::pair()?;
-        (Stdio::from(OwnedFd::from(a)), Some(b))
-    } else {
-        (Stdio::piped(), None)
-    };
-    let mut command = Command::new(&exe);
+    let mut command = plan.command()?;
     command
-        .arg("sandbox-enter")
-        .env_clear()
-        .env("SESSIONSATION_SANDBOX_PLAN", serde_json::to_string(&plan)?)
         .current_dir("/")
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
-        .stdout(stdout)
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    pass_test_env(&mut command);
     crate::background::no_inherited_fds(&mut command);
     let mut child = command.spawn().context("AGENT_IO_FAILED: spawn")?;
     drop(command);
     let start = crate::proc::identity::start_time(child.id())?;
-    let done = (|| -> Result<Output> {
+    let done = (|| -> Result<Vec<u8>> {
         if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
             stdin.write_all(bytes)?;
         }
         let deadline = Instant::now() + crate::timing::scaled(TIMEOUT);
-        let (bytes, fd) = match (ours, child.stdout.take()) {
-            (Some(sock), _) => {
-                wait_readable(sock.as_raw_fd(), deadline)?;
-                let mut buf = [0u8; 1];
-                let (_, mut fds) = super::recv_fds(sock.as_raw_fd(), &mut buf, 1)?;
-                let fd = fds.pop().context("AGENT_IO_FAILED: no socket passed")?;
-                verify_peer(home, &fd)?;
-                (vec![], Some(fd))
-            }
-            (None, Some(out)) => (read_bounded(OwnedFd::from(out), cap, deadline)?, None),
-            _ => bail!("AGENT_IO_FAILED: no output"),
-        };
+        let out = child.stdout.take().context("AGENT_IO_FAILED: no output")?;
+        let bytes = read_bounded(OwnedFd::from(out), cap, deadline)?;
         let status = child.wait()?;
         let mut error = String::new();
         if let Some(mut e) = child.stderr.take() {
@@ -183,7 +142,7 @@ pub(crate) fn call(
                 .last()
                 .unwrap_or("AGENT_IO_FAILED: agent child failed")
         );
-        Ok(Output { bytes, fd })
+        Ok(bytes)
     })();
     if done.is_err() {
         // The launcher became the bwrap monitor; the agent dies with it.
@@ -199,42 +158,6 @@ pub(crate) fn pass_test_env(command: &mut Command) {
             command.env(k, v);
         }
     }
-}
-/// The socket an agent passed back must be served by the agent uid from inside the
-/// session's recorded sandbox (pid namespace), never by any other process.
-fn verify_peer(home: &ConfinedHome, fd: &OwnedFd) -> Result<()> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: getsockopt into a correctly sized ucred.
-    let got = unsafe {
-        libc::getsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &mut len,
-        )
-    };
-    ensure!(got == 0, "AGENT_IO_PEER: no peer credentials");
-    let session = home
-        .session
-        .as_deref()
-        .context("AGENT_IO_PEER: no session")?;
-    ensure!(
-        cred.uid == home.user.uid
-            && super::attested(&home.paths).iter().any(|a| {
-                a.kind == "sandbox"
-                    && a.session.as_deref() == Some(session)
-                    && a.pid_ns
-                        .is_some_and(|ns| super::ns_within(cred.pid as u32, ns))
-            }),
-        "AGENT_IO_PEER: the socket is not served from session {session}'s sandbox"
-    );
-    Ok(())
 }
 fn wait_readable(fd: i32, deadline: Instant) -> Result<()> {
     let left = deadline.saturating_duration_since(Instant::now());
@@ -272,84 +195,36 @@ fn read_bounded(fd: OwnedFd, cap: u64, deadline: Instant) -> Result<Vec<u8>> {
 
 /// The `agent-io OP PATH CAP` child, already the agent: one operation, output on stdout.
 pub fn child(op: &str, path: &Path, cap: u64) -> Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let op = OPS
         .iter()
         .find(|(_, n)| *n == op)
         .map(|(o, _)| *o)
         .context("AGENT_IO_FAILED: unknown op")?;
-    let open = |write: bool, extra: i32| {
-        std::fs::OpenOptions::new()
-            .read(!write)
-            .write(write)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | extra)
-            .open(path)
-    };
     let mut out = std::io::stdout().lock();
+    let mut input = String::new();
     match op {
-        Op::Read | Op::Tail => {
-            let mut file = open(false, 0)?;
-            if op == Op::Tail {
-                let len = file.metadata()?.len();
-                std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(len.saturating_sub(cap)))?;
-            }
+        Op::Tail => {
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
+            let len = file.metadata()?.len();
+            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(len.saturating_sub(cap)))?;
             // Opened without blocking (a FIFO); reads block again, bounded by the parent.
             // SAFETY: fcntl on an owned descriptor.
             unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, 0) };
             std::io::copy(&mut file.take(cap + 1), &mut out)?;
         }
-        Op::List => {
-            let dir = open(false, libc::O_DIRECTORY)?;
-            for entry in std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))? {
-                out.write_all(entry?.file_name().as_encoded_bytes())?;
-                out.write_all(b"\0")?;
-            }
-        }
-        Op::Stat => {
-            let m = std::fs::symlink_metadata(path)?;
-            let t = m.file_type();
-            let kind = if t.is_symlink() {
-                "symlink"
-            } else if t.is_dir() {
-                "dir"
-            } else if t.is_file() {
-                "file"
-            } else if t.is_fifo() {
-                "fifo"
-            } else {
-                "other"
-            };
-            let stat =
-                serde_json::json!({"type":kind,"size":m.len(),"mtime":m.mtime(),"uid":m.uid()});
-            out.write_all(stat.to_string().as_bytes())?;
-        }
-        Op::Write => {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(path)?;
-            std::io::copy(&mut std::io::stdin().take(cap), &mut file)?;
-        }
-        Op::Unlink => std::fs::remove_file(path)?,
-        Op::Truncate => open(true, 0)?.set_len(0)?,
-        Op::Connect => {
-            let sock = std::os::unix::net::UnixStream::connect(path)?;
-            super::send_fds(1, b"s", &[sock.as_raw_fd()])?;
-        }
         Op::Find => {
-            let mut suffix = String::new();
-            std::io::stdin().take(256).read_to_string(&mut suffix)?;
+            std::io::stdin().take(256).read_to_string(&mut input)?;
             let mut stack = vec![(path.to_path_buf(), 0)];
             while let Some((dir, depth)) = stack.pop() {
                 for entry in std::fs::read_dir(&dir)?.flatten() {
                     let (p, t) = (entry.path(), entry.file_type()?);
                     if t.is_dir() && depth < 4 {
                         stack.push((p, depth + 1));
-                    } else if t.is_file() && entry.file_name().to_string_lossy().ends_with(&suffix)
-                    {
+                    } else if t.is_file() && entry.file_name().to_string_lossy().ends_with(&input) {
                         // raw-path: `p` was built by joining entries onto `path` (one spelling)
                         out.write_all(p.strip_prefix(path)?.as_os_str().as_encoded_bytes())?;
                         out.write_all(b"\0")?;
@@ -358,17 +233,11 @@ pub fn child(op: &str, path: &Path, cap: u64) -> Result<()> {
             }
         }
         Op::Ensure => {
-            let mut list = String::new();
             std::io::stdin()
                 .take(DEFAULT_CAP)
-                .read_to_string(&mut list)?;
-            for entry in list.split('\0').filter(|e| !e.is_empty()) {
-                ensure!(
-                    Path::new(entry)
-                        .components()
-                        .all(|c| matches!(c, Component::Normal(_))),
-                    "AGENT_IO_FAILED: bad entry"
-                );
+                .read_to_string(&mut input)?;
+            for entry in input.split('\0').filter(|e| !e.is_empty()) {
+                ensure!(plain(entry), "AGENT_IO_FAILED: bad entry");
                 let target = path.join(entry.trim_end_matches('/'));
                 let made = if entry.ends_with('/') {
                     std::fs::DirBuilder::new().mode(0o700).create(&target)

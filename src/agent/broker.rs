@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use std::{
     io::{BufRead as _, Write as _},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, OwnedFd},
     path::PathBuf,
 };
 
@@ -68,8 +68,7 @@ pub fn admit(argv: &[String], session: &str) -> Result<()> {
 
 /// Serve the agent socket (only while `agent.json` exists).
 pub async fn serve(paths: Paths) -> Result<()> {
-    let table = super::required(&paths)?;
-    let user = table.user()?;
+    let (_, user) = super::principal(&paths)?;
     let dir = dir(&paths);
     let _ = std::fs::remove_dir_all(&dir);
     crate::paths::private_dir(&dir)?;
@@ -99,7 +98,6 @@ pub async fn serve(paths: Paths) -> Result<()> {
     }
 }
 fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, pid: u32) -> Result<i32> {
-    use std::os::unix::process::CommandExt as _;
     stream.set_nonblocking(false)?;
     let mut buf = vec![0u8; 65536];
     let (n, fds) = super::recv_fds(stream.as_raw_fd(), &mut buf, 3)?;
@@ -110,25 +108,12 @@ fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, pid: u32) -> 
     // The caller is resolved from the kernel peer pid; an unresolvable one is refused.
     let session =
         super::attested_session(paths, pid).context("FORBIDDEN_FOR_ROLE: unknown caller")?;
-    let report = |e: anyhow::Error| {
-        let mut err = std::fs::File::from(stderr.try_clone()?);
-        writeln!(err, "{}", super::envelope(&e))?;
-        Ok::<_, anyhow::Error>(1)
-    };
-    if let Err(e) = admit(&argv, &session).and_then(|()| super::ensure_clean(paths, Some(&session)))
-    {
-        return report(e);
+    if let Err(e) = admit(&argv, &session) {
+        writeln!(std::fs::File::from(stderr), "{}", super::envelope(&e))?;
+        return Ok(1);
     }
     let exe = super::io::exe()?;
-    let mut fds = [0; 2];
-    // SAFETY: pipe2 fills two new descriptors.
-    ensure!(
-        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } == 0,
-        "gate pipe"
-    );
-    // SAFETY: both new and owned here.
-    let (gate_r, gate_w) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    let raw = gate_r.as_raw_fd();
+    let (gate_r, gate_w) = super::pipe("gate pipe")?;
     let mut child = std::process::Command::new(&exe);
     child
         .args(["exec-gate", "--"])
@@ -143,13 +128,7 @@ fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, pid: u32) -> 
         .stdout(std::fs::File::from(stdout))
         .stderr(std::fs::File::from(stderr));
     super::io::pass_test_env(&mut child);
-    // SAFETY: dup2 is async-signal-safe; fd 3 becomes the gate.
-    unsafe {
-        child.pre_exec(move || match libc::dup2(raw, 3) {
-            -1 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        });
-    }
+    super::dup_into(&mut child, vec![(gate_r.as_raw_fd(), 3)]);
     let mut child = child.spawn()?;
     drop(gate_r);
     let start = crate::proc::identity::start_time(child.id())?;

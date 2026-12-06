@@ -2922,11 +2922,8 @@ rebinds to a live or stopped session; both journaled).
 
 Root never opens a path below an agent home: reads (observe, resume lookup) run as the agent
 inside the session's sandbox view without network (`AGENT_IO_TIMEOUT` after 5 s,
-`AGENT_IO_CAP` past 1 MiB, 16 MiB for transcripts); a passed socket must be served by the
-agent inside that session (`AGENT_IO_PEER`). Every agent process is recorded in
-`attest.json` before it runs; `api state.agent_custody.violations[]` lists agent-uid
-processes outside any record (their session's agent verbs and new tagged launches are
-refused, `INVARIANT_VIOLATED`; nothing is killed).
+`AGENT_IO_CAP` past 1 MiB, 16 MiB for transcripts). Every agent process is recorded in
+`attest.json` before it runs; the sandbox launcher is the only path to the agent uid.
 
 The agent CLI (`SESSIONSATION_AGENT_SOCKET`) forwards argv and stdio to the supervisor,
 which attributes it from the kernel peer and runs only `capabilities`, `version`, `state

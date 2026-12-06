@@ -246,6 +246,11 @@ pub fn own_process(pid: u32) -> bool {
             .is_some_and(|u| u.split_whitespace().all(|v| v == me))
     })
 }
+/// `/proc/<pid>/environ` of one of our own processes only (never the agent's).
+pub fn own_environ(pid: u32) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(own_process(pid), "process {pid} runs as another user");
+    Ok(std::fs::read(format!("/proc/{pid}/environ"))?)
+}
 /// The pid a `/proc` entry names; None for a name that is not a decimal `u32`.
 pub fn entry_pid(entry: &std::fs::DirEntry) -> Option<u32> {
     entry.file_name().to_str()?.parse().ok()

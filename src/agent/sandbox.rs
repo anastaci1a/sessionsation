@@ -78,48 +78,69 @@ impl Plan {
     pub fn bind(&mut self, path: &Path) {
         self.rw.push((path.to_path_buf(), path.to_path_buf()));
     }
+    /// A confined home and (for a session) the account allowlist bound into it.
+    pub(crate) fn home(&mut self, home: &super::ConfinedHome) {
+        self.bind(home.base.fs());
+        self.rw.extend(home.extra.iter().cloned());
+    }
+    /// A tagged session's mounts: its home, its writable set, the table's inputs and masks.
+    fn session(&mut self, table: &super::Table, home: &super::ConfinedHome, writable: &[PathBuf]) {
+        self.home(home);
+        for w in writable {
+            self.bind(w);
+        }
+        self.ro
+            .extend(table.inputs.iter().map(|p| (p.clone(), p.clone())));
+        self.masks = table.masks.clone();
+    }
+    /// `<exe> sandbox-enter` carrying this plan: the one launcher, run as root.
+    pub fn command(&self) -> Result<std::process::Command> {
+        let mut command = std::process::Command::new(super::io::exe()?);
+        command
+            .arg("sandbox-enter")
+            .env_clear()
+            .env("SESSIONSATION_SANDBOX_PLAN", serde_json::to_string(self)?);
+        super::io::pass_test_env(&mut command);
+        Ok(command)
+    }
     /// The bwrap argv (after the program name); `fds` are (seccomp, info, block).
     pub fn bwrap_args(
         &self,
         fds: (RawFd, RawFd, RawFd),
         pinned: &[(RawFd, PathBuf)],
     ) -> Vec<OsString> {
-        let mut a: Vec<OsString> = vec![];
-        let mut push = |items: &[&dyn AsRef<std::ffi::OsStr>]| {
-            a.extend(items.iter().map(|i| i.as_ref().to_os_string()))
-        };
-        push(&[
-            &"--unshare-pid",
-            &"--unshare-ipc",
-            &"--unshare-uts",
-            &"--die-with-parent",
-        ]);
+        const NS: [&str; 4] = [
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--die-with-parent",
+        ];
+        const MOUNTS: [&str; 10] = [
+            "--tmpfs",
+            "/etc/libvirt",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--tmpfs",
+            "/run",
+        ];
+        let mut a: Vec<OsString> = NS.map(OsString::from).to_vec();
         if self.netns.is_none() {
-            push(&[&"--unshare-net"]);
+            a.push("--unshare-net".into());
         }
         for dir in SYSTEM {
-            push(&[&"--ro-bind-try", &dir, &dir]);
+            a.extend(["--ro-bind-try", dir, dir].map(OsString::from));
         }
-        push(&[
-            &"--tmpfs",
-            &"/etc/libvirt",
-            &"--proc",
-            &"/proc",
-            &"--dev",
-            &"/dev",
-        ]);
-        push(&[&"--tmpfs", &"/tmp", &"--tmpfs", &"/run"]);
+        a.extend(MOUNTS.map(OsString::from));
         let mut made: BTreeSet<PathBuf> = SYSTEM.iter().map(PathBuf::from).collect();
         made.extend(["/tmp", "/run", "/proc", "/dev"].map(PathBuf::from));
         let mut parents = |dest: &Path, a: &mut Vec<OsString>| {
-            for anc in dest
-                .ancestors()
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .skip(1)
-            {
-                if anc != dest && made.insert(anc.to_path_buf()) {
+            let ancestors: Vec<_> = dest.ancestors().skip(1).collect();
+            for anc in ancestors.into_iter().rev().skip(1) {
+                if made.insert(anc.to_path_buf()) {
                     a.extend(["--perms", "0755", "--dir"].map(OsString::from));
                     a.push(anc.into());
                 }
@@ -136,17 +157,10 @@ impl Plan {
             }
         }
         for mask in &self.masks {
-            let file = self.ro.iter().any(|(s, _)| s == mask) || mask.extension().is_some();
-            let (how, what) = if file {
-                ("--ro-bind", "/dev/null")
-            } else {
-                ("--tmpfs", "")
-            };
-            a.push(how.into());
-            if !what.is_empty() {
-                a.push(what.into());
+            match self.ro.iter().any(|(s, _)| s == mask) || mask.extension().is_some() {
+                true => a.extend(["--ro-bind".into(), "/dev/null".into(), mask.into()]),
+                false => a.extend(["--tmpfs".into(), mask.into()]),
             }
-            a.push(mask.into());
         }
         a.extend([
             "--chdir".into(),
@@ -164,12 +178,7 @@ impl Plan {
             a.extend([flag.into(), fd.to_string().into()]);
         }
         a.push("--".into());
-        let user = User {
-            uid: self.uid,
-            gid: self.gid,
-            home: PathBuf::new(),
-        };
-        a.extend(super::io::setpriv(&user));
+        a.extend(super::io::setpriv(self.uid, self.gid));
         a.extend(self.argv.iter().map(OsString::from));
         a
     }
@@ -254,23 +263,12 @@ fn seccomp_memfd() -> Result<OwnedFd> {
 fn stand_ins() -> bool {
     std::env::var_os("SESSIONSATION_AGENT_TOOLS").is_some()
 }
-fn pipe() -> Result<(OwnedFd, OwnedFd)> {
-    let mut fds = [0; 2];
-    // SAFETY: pipe2 fills two new descriptors.
-    ensure!(
-        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } == 0,
-        "SANDBOX_FAILED: pipe"
-    );
-    // SAFETY: both new and owned here.
-    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
-}
 fn inheritable(fd: &OwnedFd) {
     // SAFETY: clears FD_CLOEXEC on an owned descriptor.
     unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) };
 }
 /// Open, check and hash a pinned provider file; the returned descriptor is what gets bound.
 fn pin(path: &Path, sha256: &str) -> Result<OwnedFd> {
-    use sha2::Digest as _;
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -283,11 +281,9 @@ fn pin(path: &Path, sha256: &str) -> Result<OwnedFd> {
         "RUN_AS_UNPREPARED: provider {} must be a root-owned file without group/other write",
         path.display()
     );
-    let mut hasher = sha2::Sha256::new();
-    let mut via = std::fs::File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-    std::io::copy(&mut via, &mut hasher)?;
+    let via = std::fs::File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     ensure!(
-        format!("{:x}", hasher.finalize()) == sha256,
+        crate::generation::hex_reader(via)? == sha256,
         "RUN_AS_UNPREPARED: provider {} does not match its pinned sha256",
         path.display()
     );
@@ -305,9 +301,8 @@ pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
         .iter()
         .map(|(p, sha)| Ok((pin(p, sha)?, p.clone())))
         .collect::<Result<_>>()?;
-    let (info_r, info_w) = pipe()?;
-    let (block_r, block_w) = pipe()?;
-    let (ir, bw) = (info_r.as_raw_fd(), block_w.as_raw_fd());
+    let (info_r, info_w) = super::pipe("SANDBOX_FAILED: pipe")?;
+    let (block_r, block_w) = super::pipe("SANDBOX_FAILED: pipe")?;
     let mut helper = std::process::Command::new(super::io::exe()?);
     helper
         .arg("sandbox-attest")
@@ -318,15 +313,11 @@ pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
         .env_clear()
         .stdin(std::process::Stdio::null());
     super::io::pass_test_env(&mut helper);
-    // SAFETY: dup2 only; the helper gets the info read end as 3 and the block write end as 4.
-    unsafe {
-        helper.pre_exec(move || {
-            if libc::dup2(ir, 3) < 0 || libc::dup2(bw, 4) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    // The helper gets the info read end as 3 and the block write end as 4.
+    super::dup_into(
+        &mut helper,
+        vec![(info_r.as_raw_fd(), 3), (block_w.as_raw_fd(), 4)],
+    );
     // Not waited for: after the exec below, bwrap is its parent.
     drop(helper.spawn().context("SANDBOX_FAILED: attest helper")?);
     drop((info_r, block_w));
@@ -363,60 +354,40 @@ pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
 /// The empty dir is made on a tmpfs over `/tmp` in the new namespace: nothing on the host.
 fn pivot() -> Result<()> {
     let c = |p: &str| CString::new(p);
-    let (root, tmp, dir, dot) = (c("/")?, c("/tmp")?, c("/tmp/sbx")?, c(".")?);
+    let (root, tmp, dir, dot, fs) = (c("/")?, c("/tmp")?, c("/tmp/sbx")?, c(".")?, c("tmpfs")?);
     let none = std::ptr::null::<libc::c_char>();
-    // SAFETY: each call takes valid C strings or null; every failure aborts before exec.
-    unsafe {
-        ensure!(
-            libc::unshare(libc::CLONE_NEWNS) == 0,
-            "SANDBOX_FAILED: unshare"
-        );
-        ensure!(
-            libc::mount(
-                none,
-                root.as_ptr(),
-                none,
-                libc::MS_PRIVATE | libc::MS_REC,
-                std::ptr::null()
-            ) == 0,
-            "SANDBOX_FAILED: private"
-        );
-        ensure!(
-            libc::mount(
-                c("tmpfs")?.as_ptr(),
-                tmp.as_ptr(),
-                c("tmpfs")?.as_ptr(),
-                0,
-                std::ptr::null()
-            ) == 0
-                && libc::mkdir(dir.as_ptr(), 0o700) == 0,
-            "SANDBOX_FAILED: pivot dir"
-        );
-        ensure!(
-            libc::mount(
-                root.as_ptr(),
-                dir.as_ptr(),
-                none,
-                libc::MS_BIND | libc::MS_REC,
-                std::ptr::null()
-            ) == 0,
-            "SANDBOX_FAILED: rbind"
-        );
-        ensure!(libc::chdir(dir.as_ptr()) == 0, "SANDBOX_FAILED: chdir");
-        ensure!(
-            libc::mount(
-                dot.as_ptr(),
-                root.as_ptr(),
-                none,
-                libc::MS_MOVE,
-                std::ptr::null()
-            ) == 0,
-            "SANDBOX_FAILED: move"
-        );
-        ensure!(libc::chroot(dot.as_ptr()) == 0, "SANDBOX_FAILED: chroot");
-        ensure!(libc::chdir(root.as_ptr()) == 0, "SANDBOX_FAILED: chdir /");
-    }
-    Ok(())
+    let mount = |src, dst: &CString, fstype, flags, what: &str| {
+        // SAFETY: valid C strings or null; every failure aborts before exec.
+        let done = unsafe { libc::mount(src, dst.as_ptr(), fstype, flags, std::ptr::null()) };
+        ensure!(done == 0, "SANDBOX_FAILED: {what}");
+        Ok(())
+    };
+    // SAFETY: plain syscalls on valid C strings.
+    let ok = |r: libc::c_int, what: &str| match r {
+        0 => Ok(()),
+        _ => Err(anyhow::anyhow!("SANDBOX_FAILED: {what}")),
+    };
+    ok(unsafe { libc::unshare(libc::CLONE_NEWNS) }, "unshare")?;
+    mount(
+        none,
+        &root,
+        none,
+        libc::MS_PRIVATE | libc::MS_REC,
+        "private",
+    )?;
+    mount(fs.as_ptr(), &tmp, fs.as_ptr(), 0, "pivot dir")?;
+    ok(unsafe { libc::mkdir(dir.as_ptr(), 0o700) }, "pivot dir")?;
+    mount(
+        root.as_ptr(),
+        &dir,
+        none,
+        libc::MS_BIND | libc::MS_REC,
+        "rbind",
+    )?;
+    ok(unsafe { libc::chdir(dir.as_ptr()) }, "chdir")?;
+    mount(dot.as_ptr(), &root, none, libc::MS_MOVE, "move")?;
+    ok(unsafe { libc::chroot(dot.as_ptr()) }, "chroot")?;
+    ok(unsafe { libc::chdir(root.as_ptr()) }, "chdir /")
 }
 
 /// `sandbox-attest ROOT KIND SESSION MONITOR`: read the child pid from bwrap's info fd (3),
@@ -519,8 +490,7 @@ pub fn session_plan(
     writable: &[PathBuf],
 ) -> Result<Plan> {
     use crate::provider::resolve;
-    let table = super::required(paths)?;
-    let user = table.user()?;
+    let (table, user) = super::principal(paths)?;
     let id = &session.id;
     let allow = resolve::allowlist(account.provider);
     // The agent creates its session dir and every bind destination (never root, never bwrap).
@@ -536,28 +506,18 @@ pub fn session_plan(
         home.ensure(allow)?;
     }
     let home = resolve::session_home(paths, id, account)?;
-    let install = table
-        .provider_installs
-        .iter()
-        .find(|i| i.provider == account.provider.as_str())
-        .context("PROVIDER_INSTALL_UNLISTED")?;
+    let install = table.install(account.provider)?;
     let mut plan = Plan::new(&paths.root, "sandbox", Some(id), &user);
-    plan.bind(home.base.fs());
-    plan.rw.extend(home.extra.iter().cloned());
-    for w in writable {
-        plan.bind(w);
-    }
-    plan.ro
-        .extend(table.inputs.iter().map(|p| (p.clone(), p.clone())));
-    plan.masks = table.masks.clone();
+    plan.session(&table, &home, writable);
     let exe = super::io::exe()?;
     plan.ro.push((exe.clone(), exe.clone()));
     plan.rw
         .push((super::hook_pipe(paths, id)?, HOOK_PIPE.into()));
-    plan.ro
-        .push((super::broker::dir(paths), super::broker::dir(paths)));
+    let broker = super::broker::dir(paths);
+    plan.ro.push((broker.clone(), broker));
     plan.pinned
         .push((install.binary.clone(), install.sha256.clone()));
+    // Last: nothing after it can fail and leave the namespace allocated.
     plan.netns = Some(super::netns::up(
         paths,
         &table,
@@ -613,29 +573,24 @@ pub fn exec_command(
     session: Option<&str>,
     argv: &[String],
 ) -> Result<i32> {
-    let table = super::required(paths)?;
-    let user = table.user()?;
+    let (table, user) = super::principal(paths)?;
     let mut plan = Plan::new(&paths.root, "sandbox", session, &user);
     match session {
         Some(id) => {
             let s = crate::catalog::find(paths, id)?;
-            let provider = crate::provider::ProviderId::parse(&s.provider)?;
-            let account = crate::provider::resolve::confined_account(paths, provider, &s.account)?
+            let account = crate::provider::resolve::confined_of(paths, &s)?
                 .context("RUN_AS_REQUIRED: not a tagged session")?;
             let home = crate::provider::resolve::session_home(paths, id, &account)?;
-            plan.bind(home.base.fs());
-            plan.rw.extend(home.extra.iter().cloned());
             let directory = s
                 .directory
                 .as_deref()
                 .map(PathBuf::from)
                 .unwrap_or_default();
-            for w in super::session_writable(paths, &s, &directory)? {
-                plan.bind(&w);
-            }
-            plan.ro
-                .extend(table.inputs.iter().map(|p| (p.clone(), p.clone())));
-            plan.masks = table.masks.clone();
+            plan.session(
+                &table,
+                &home,
+                &super::session_writable(paths, &s, &directory)?,
+            );
             plan.netns = Some(super::netns::up(
                 paths,
                 &table,
@@ -650,17 +605,8 @@ pub fn exec_command(
                 "test \"$(id -u)\" = {} && ! unshare -Urm true 2>/dev/null && grep -q 'Seccomp:.*2' /proc/self/status",
                 user.uid
             );
-            plan.argv = ["/bin/sh", "-c", &check]
-                .iter()
-                .map(PathBuf::from)
-                .collect();
+            plan.argv = ["/bin/sh", "-c", &check].map(PathBuf::from).to_vec();
         }
     }
-    let mut command = std::process::Command::new(super::io::exe()?);
-    command
-        .arg("sandbox-enter")
-        .env_clear()
-        .env("SESSIONSATION_SANDBOX_PLAN", serde_json::to_string(&plan)?);
-    super::io::pass_test_env(&mut command);
-    Ok(command.status()?.code().unwrap_or(1))
+    Ok(plan.command()?.status()?.code().unwrap_or(1))
 }

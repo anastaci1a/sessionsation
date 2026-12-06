@@ -230,17 +230,13 @@ fn agent_io_runs_each_op_as_the_agent_after_recording_its_pid() {
     );
     let home = confined(&f, "claude/agent-1");
     fs::write(base.join("settings.json"), b"{\"a\":1}").unwrap();
-    assert_eq!(home.read("settings.json", 1024).unwrap(), b"{\"a\":1}");
-    let mut names = home.list("").unwrap();
-    names.sort();
-    assert_eq!(names, ["settings.json"]);
-    assert_eq!(home.stat("settings.json").unwrap()["type"], "file");
-    home.write("new.json", b"x").unwrap();
-    assert_eq!(fs::read(base.join("new.json")).unwrap(), b"x");
-    home.truncate("new.json").unwrap();
-    assert_eq!(fs::read(base.join("new.json")).unwrap(), b"");
-    home.unlink("new.json").unwrap();
-    assert!(!base.join("new.json").exists());
+    assert_eq!(home.tail("settings.json", 1024).unwrap(), b"{\"a\":1}");
+    assert_eq!(home.tail("settings.json", 2).unwrap(), b"1}");
+    assert_eq!(
+        home.find("", "ings.json").unwrap().as_deref(),
+        Some("/settings.json")
+    );
+    assert_eq!(home.find("", "nothing").unwrap(), None);
     home.ensure(&["projects/", ".credentials.json"]).unwrap();
     assert!(base.join("projects").is_dir() && base.join(".credentials.json").is_file());
     let log = fs::read_to_string(f.tools.join("setpriv.log")).unwrap();
@@ -252,7 +248,7 @@ fn agent_io_runs_each_op_as_the_agent_after_recording_its_pid() {
         "{first}"
     );
     assert!(first.ends_with(&format!(
-        "agent-io read {}/settings.json 1024",
+        "agent-io tail {}/settings.json 1024",
         base.display()
     )));
     assert_eq!(
@@ -269,7 +265,7 @@ fn agent_io_runs_each_op_as_the_agent_after_recording_its_pid() {
 }
 
 #[test]
-fn agent_io_bounds_fifos_devices_symlinks_and_oversize_reads() {
+fn agent_io_bounds_fifos_devices_symlinks_and_bad_paths() {
     if !as_root() {
         return;
     }
@@ -279,43 +275,23 @@ fn agent_io_bounds_fifos_devices_symlinks_and_oversize_reads() {
     let home = confined(&f, "h");
     let fifo = std::ffi::CString::new(base.join("settings.json").to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    // A writer holds the FIFO open, so the agent's read blocks until the deadline.
+    // A writer holds the FIFO open: the agent's tail fails at once, it never blocks root.
     let _writer = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(base.join("settings.json"))
         .unwrap();
     let started = std::time::Instant::now();
-    let refused = home.read("settings.json", 1024).unwrap_err().to_string();
-    assert!(refused.starts_with("AGENT_IO_TIMEOUT"), "{refused}");
+    assert!(home.tail("settings.json", 1024).is_err());
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     symlink("/dev/zero", base.join("zero")).unwrap();
     assert!(
-        home.read("zero", 1024).is_err(),
+        home.tail("zero", 1024).is_err(),
         "a symlink is never followed"
     );
-    fs::write(base.join("big"), vec![b'x'; 4096]).unwrap();
-    let refused = home.read("big", 1024).unwrap_err().to_string();
-    assert!(refused.starts_with("AGENT_IO_CAP"), "{refused}");
-    assert!(home.read("../x", 10).is_err());
+    let refused = home.tail("../x", 10).unwrap_err().to_string();
+    assert!(refused.starts_with("AGENT_IO_FAILED"), "{refused}");
     assert!(agent::attested(&f.paths).is_empty());
-}
-
-#[test]
-fn agent_io_connect_refuses_a_socket_not_served_from_the_sessions_sandbox() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let a = tagged("agent-1", &f.home);
-    fs::create_dir_all(f.home.join("claude/agent-1")).unwrap();
-    let session = f.home.join("sessions/s1");
-    fs::create_dir_all(&session).unwrap();
-    // A root listener stands in for a socket some other process planted.
-    let _listener = std::os::unix::net::UnixListener::bind(session.join("control.sock")).unwrap();
-    let home = resolve::session_home(&f.paths, "s1", &a).unwrap();
-    let refused = home.connect("control.sock").unwrap_err().to_string();
-    assert!(refused.starts_with("AGENT_IO_PEER"), "{refused}");
 }
 
 #[test]
@@ -328,7 +304,7 @@ fn agent_io_sandbox_sees_only_the_session_view_without_network() {
     fs::create_dir_all(f.home.join("sessions/s1")).unwrap();
     fs::create_dir_all(f.home.join("sessions/s2")).unwrap();
     let home = resolve::session_home(&f.paths, "s1", &a).unwrap();
-    assert!(home.list("").unwrap().is_empty());
+    assert_eq!(home.find("", ".jsonl").unwrap(), None);
     let log = fs::read_to_string(f.tools.join("bwrap.log")).unwrap();
     let s1 = f.home.join("sessions/s1").display().to_string();
     assert!(log.contains(&format!("--bind-try {s1} {s1}")), "{log}");
@@ -405,23 +381,14 @@ fn source_root_never_opens_agent_paths_in_process() {
             }
         }
     }
-    // Every environ reader checks the uid first (proc::own_process).
-    offenders.retain(|o| !o.contains("fs::read(format!(\"/proc/{pid}/environ\"))"));
+    // The one environ reader (proc::own_environ) checks the uid first.
+    offenders.retain(|o| !o.starts_with("src/proc.rs:"));
     assert!(offenders.is_empty(), "{offenders:#?}");
-    for (file, reader) in [
-        ("src/external.rs", "pub fn process_home"),
-        ("src/provider/claude.rs", "pub(crate) fn environ"),
-        ("src/caller_origin.rs", "fn proc_codex_thread"),
-        ("src/external/hosting.rs", "fn process_socket"),
-    ] {
-        let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
-        let body = &text[text.find(reader).unwrap()..];
-        let first = body.find("own_process").unwrap();
-        assert!(
-            first < body.find("/environ").unwrap(),
-            "{file}: uid check first"
-        );
-    }
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/proc.rs")).unwrap();
+    let body = &text[text.find("pub fn own_environ").unwrap()..];
+    let first = body.find("own_process").unwrap();
+    assert!(first < body.find("/environ").unwrap(), "uid check first");
 }
 
 // ---------------------- 44 / BV-5: observe reads its own session's turn, as the agent
@@ -789,21 +756,23 @@ fn host_gated_agent_io_denies_out_of_session_paths_for_every_op() {
         chown(&f.home.join(e));
     }
     let home = resolve::session_home(&f.paths, "s1", &a).unwrap();
-    assert_eq!(home.read("own", 64).unwrap(), b"own");
+    assert_eq!(home.tail("own", 64).unwrap(), b"own");
     for rel in [
         "peer/secret",
         "root/agent.json",
         "root/registry/registry.db",
     ] {
-        assert!(home.read(rel, 64).is_err(), "read {rel}");
         assert!(home.tail(rel, 64).is_err(), "tail {rel}");
-        assert!(home.stat(rel).is_err(), "stat {rel}");
-        assert!(home.write(rel, b"x").is_err(), "write {rel}");
-        assert!(home.unlink(rel).is_err(), "unlink {rel}");
-        assert!(home.truncate(rel).is_err(), "truncate {rel}");
-        assert!(home.connect(rel).is_err(), "connect {rel}");
+        assert!(home.find(rel, "").is_err(), "find {rel}");
     }
-    assert!(home.list("peer").is_err() && home.list("root").is_err());
+    for dir in ["peer", "root"] {
+        assert!(home.find(dir, "").is_err(), "find {dir}");
+        assert!(
+            home.ensure(&[&format!("{dir}/planted/")]).is_err(),
+            "ensure {dir}"
+        );
+    }
+    assert!(!f.home.join("sessions/s2/planted").exists());
     assert_eq!(
         fs::read(f.home.join("sessions/s2/secret")).unwrap(),
         b"peer history"
@@ -1564,22 +1533,44 @@ fn lead_admission_needs_the_exact_session_or_a_consumed_reservation() {
     assert!(admit("claude:localica-lead", Some("L1"), "r1").is_ok());
     assert!(agent::admit_untagged(&f.paths, Some("elsewhere"), "claude:work", None, "r1").is_ok());
     // A stopped session is a valid rebind target; a tagged one or another account is not.
-    assert!(agent::lead_rebind(&f.paths, "localica", Some(("S9", "claude:work", false))).is_err());
-    assert!(
-        agent::lead_rebind(
+    let lead = tagged("localica-lead", &f.home);
+    register(&f, &[lead]);
+    let session = |acct: &str| {
+        let conv = uuid::Uuid::new_v4().to_string();
+        let s = sessionsation::catalog::record_provider_launch(
             &f.paths,
-            "localica",
-            Some(("S9", "claude:localica-lead", true))
-        )
-        .is_err()
+            ProviderId::Claude,
+            acct,
+            &conv,
+            acct,
+            None,
+            None,
+        );
+        s.unwrap().id
+    };
+    assert!(agent::lead_rebind(&f.paths, "localica", Some(&session("work"))).is_err());
+    let on_tagged = session("localica-lead");
+    assert!(
+        agent::lead_rebind(&f.paths, "localica", Some(&on_tagged)).is_err(),
+        "tagged"
     );
-    agent::lead_rebind(
-        &f.paths,
-        "localica",
-        Some(("S9", "claude:localica-lead", false)),
-    )
-    .unwrap();
-    assert!(admit("claude:localica-lead", Some("S9"), "r1").is_ok());
+    let mut store = Store::open(&f.paths).unwrap();
+    let mut state = store.load().unwrap();
+    state
+        .accounts
+        .get_mut("claude:localica-lead")
+        .unwrap()
+        .run_as = None;
+    state
+        .accounts
+        .get_mut("claude:localica-lead")
+        .unwrap()
+        .config_home = None;
+    store.save(&state, 2, "t", "").unwrap();
+    drop(store);
+    let stopped = session("localica-lead");
+    agent::lead_rebind(&f.paths, "localica", Some(&stopped)).unwrap();
+    assert!(admit("claude:localica-lead", Some(&stopped), "r1").is_ok());
     // --reserve: exactly one root launch consumes it and becomes LEAD.
     agent::lead_rebind(&f.paths, "localica", None).unwrap();
     admit("claude:localica-lead", None, "r2").unwrap();

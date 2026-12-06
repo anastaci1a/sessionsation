@@ -12,6 +12,12 @@ use sha2::{Digest, Sha256};
 pub fn of(value: &impl Serialize) -> serde_json::Result<String> {
     Ok(hex(serde_json::to_vec(value)?))
 }
+/// Lowercase sha256 hex of a stream (a pinned provider binary, never read into memory whole).
+pub fn hex_reader(mut r: impl std::io::Read) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut r, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
 /// Lowercase sha256 hex of raw bytes (contract 1.73.6 `meter.upstream_identity`).
 pub fn hex(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))

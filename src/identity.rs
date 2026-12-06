@@ -40,14 +40,19 @@ pub fn upstream_account(home: &Path) -> Option<String> {
     Some(user.map_or_else(|| account.to_owned(), |u| format!("{account}:{u}")))
 }
 fn base64url(text: &str) -> Option<Vec<u8>> {
+    decode_base64(text.trim_end_matches('=').bytes(), *b"-_")
+}
+/// Base64 symbols to bytes, `extra` naming symbols 62 and 63; None at any other symbol.
+/// Callers choose what they skip (JWT segments skip nothing but trailing `=`).
+pub(crate) fn decode_base64(symbols: impl Iterator<Item = u8>, extra: [u8; 2]) -> Option<Vec<u8>> {
     let (mut out, mut acc, mut bits) = (Vec::new(), 0u32, 0);
-    for c in text.trim_end_matches('=').bytes() {
+    for c in symbols {
         let v = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
             b'0'..=b'9' => c - b'0' + 52,
-            b'-' => 62,
-            b'_' => 63,
+            _ if c == extra[0] => 62,
+            _ if c == extra[1] => 63,
             _ => return None,
         };
         acc = (acc << 6 | u32::from(v)) & 0xFFFF;

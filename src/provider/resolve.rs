@@ -31,16 +31,13 @@ pub fn adopted(a: &Account) -> Result<Option<&Path>> {
 }
 /// The recorded home of a tagged account, for comparison only (adoption overlap).
 pub fn recorded(a: &Account) -> Option<RecordedPath> {
-    a.run_as
-        .as_ref()
-        .and(a.config_home.as_ref())
-        .map(|c| RecordedPath::new(c.0.clone()))
+    a_home(a).ok().map(|c| RecordedPath::new(c.0.clone()))
 }
 
 pub fn home(paths: &Paths, a: &Account) -> Result<Home> {
     if a.run_as.is_some() {
         let base = recorded(a).context("RUN_AS_UNPREPARED: agent account without a home")?;
-        let user = agent::required(paths)?.user()?;
+        let user = agent::principal(paths)?.1;
         return Ok(Home::Confined(ConfinedHome::new(paths, base, user)));
     }
     Ok(Home::Path(match a.provider {
@@ -55,7 +52,7 @@ pub fn home(paths: &Paths, a: &Account) -> Result<Home> {
 /// `CODEX_HOME`, where its transcripts live), with the account allowlist bound into it.
 pub fn session_home(paths: &Paths, session: &str, account: &Account) -> Result<ConfinedHome> {
     crate::paths::validate_name(session)?;
-    let user = agent::required(paths)?.user()?;
+    let user = agent::principal(paths)?.1;
     let base = user.home.join("sessions").join(session);
     let account_home = &a_home(account)?.0;
     let extra = allowlist(account.provider)
@@ -81,6 +78,10 @@ pub fn confined_account(
         .account(provider, name)
         .filter(|a| a.run_as.is_some())
         .cloned())
+}
+/// The tagged account of a catalog session; None when untagged.
+pub fn confined_of(paths: &Paths, s: &crate::catalog::Session) -> Result<Option<Account>> {
+    confined_account(paths, ProviderId::parse(&s.provider)?, &s.account)
 }
 fn a_home(a: &Account) -> Result<&ConfigHome> {
     a.run_as

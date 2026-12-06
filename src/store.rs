@@ -80,13 +80,7 @@ impl Store {
         let mut value = serde_json::to_value(state)?;
         let mut tagged = vec![];
         if let Some(accounts) = value["accounts"].as_object_mut() {
-            accounts.retain(|_, a| match a["run_as"].is_null() {
-                true => true,
-                false => {
-                    tagged.push(a.clone());
-                    false
-                }
-            });
+            accounts.retain(|_, a| a["run_as"].is_null() || (tagged.push(a.clone()), false).1);
         }
         let file = self.root.join(crate::agent::AGENT_ACCOUNTS);
         if !tagged.is_empty() || file.exists() {

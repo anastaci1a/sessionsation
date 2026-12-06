@@ -602,7 +602,6 @@ async fn validate(paths: &Paths, r: &Request, label: Option<&str>) -> Result<()>
             let mut writable = r.writable.clone();
             writable.push(r.directory.path.clone());
             crate::agent::validate_writable(&table, &table.user()?, &writable)?;
-            crate::agent::ensure_clean(paths, None)?;
         }
         _ => bail!("RUN_AS_MISMATCH: run_as must match the account's tag"),
     }

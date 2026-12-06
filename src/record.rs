@@ -189,6 +189,31 @@ pub fn load<T: DeserializeOwned>(path: &std::path::Path) -> Option<T> {
 pub fn store<T: Serialize>(path: &std::path::Path, value: &T) -> Result<()> {
     crate::paths::atomic_write(path, &serde_json::to_vec(value)?)
 }
+/// Append `bytes` to a private (0600) file, created with its private parent; a symlink at the
+/// file is refused.
+pub fn append(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
+    crate::paths::private_dir(path.parent().context("no parent")?)?;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    Ok(f.write_all(bytes)?)
+}
+/// Read-modify-write a JSON file under its `.lock` (missing or unreadable reads as default);
+/// nothing is stored when `edit` fails.
+pub fn edit<T, R>(path: &std::path::Path, edit: impl FnOnce(&mut T) -> Result<R>) -> Result<R>
+where
+    T: Serialize + DeserializeOwned + Default,
+{
+    let _lock = lock_exclusive(&path.with_extension("lock"))?;
+    let mut value = load(path).unwrap_or_default();
+    let out = edit(&mut value)?;
+    store(path, &value)?;
+    Ok(out)
+}
 /// Replace a pretty JSON file atomically.
 pub fn store_pretty<T: Serialize>(path: &std::path::Path, value: &T) -> Result<()> {
     crate::paths::atomic_write(path, &serde_json::to_vec_pretty(value)?)

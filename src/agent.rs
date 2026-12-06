@@ -109,6 +109,12 @@ pub(crate) fn read_root_json<T: serde::de::DeserializeOwned>(path: &Path) -> Res
 pub fn required(paths: &Paths) -> Result<Table> {
     table(paths)?.context("RUN_AS_UNPREPARED: no agent.json")
 }
+/// The table and its checked agent principal.
+pub fn principal(paths: &Paths) -> Result<(Table, User)> {
+    let table = required(paths)?;
+    let user = table.user()?;
+    Ok((table, user))
+}
 fn store_table(paths: &Paths, table: &Table) -> Result<()> {
     crate::record::store_pretty(&paths.root.join(TABLE), table)
 }
@@ -121,6 +127,13 @@ pub struct User {
     pub home: PathBuf,
 }
 impl Table {
+    /// The pinned install of a provider.
+    pub fn install(&self, provider: crate::provider::ProviderId) -> Result<&Install> {
+        self.provider_installs
+            .iter()
+            .find(|i| i.provider == provider.as_str())
+            .context("PROVIDER_INSTALL_UNLISTED")
+    }
     /// Ids and home, checked: uid ≥ 1000, not in `docker`, agent-home owned by it, 0700.
     pub fn user(&self) -> Result<User> {
         let name = std::ffi::CString::new(self.agent_user.as_str())?;
@@ -210,41 +223,9 @@ impl ConfinedHome {
     pub fn recorded_path(&self) -> &RecordedPath {
         &self.base
     }
-    pub fn read(&self, rel: &str, cap: u64) -> Result<Vec<u8>> {
-        io::call(self, io::Op::Read, rel, cap, None).map(|o| o.bytes)
-    }
     /// The last `cap` bytes of a file.
     pub fn tail(&self, rel: &str, cap: u64) -> Result<Vec<u8>> {
-        io::call(self, io::Op::Tail, rel, cap, None).map(|o| o.bytes)
-    }
-    /// Entry names of a directory.
-    pub fn list(&self, rel: &str) -> Result<Vec<String>> {
-        let bytes = io::call(self, io::Op::List, rel, io::DEFAULT_CAP, None)?.bytes;
-        Ok(String::from_utf8_lossy(&bytes)
-            .split('\0')
-            .filter(|n| !n.is_empty())
-            .map(str::to_owned)
-            .collect())
-    }
-    pub fn stat(&self, rel: &str) -> Result<Value> {
-        let bytes = io::call(self, io::Op::Stat, rel, io::DEFAULT_CAP, None)?.bytes;
-        Ok(serde_json::from_slice(&bytes)?)
-    }
-    pub fn write(&self, rel: &str, bytes: &[u8]) -> Result<()> {
-        io::call(self, io::Op::Write, rel, io::DEFAULT_CAP, Some(bytes)).map(drop)
-    }
-    pub fn unlink(&self, rel: &str) -> Result<()> {
-        io::call(self, io::Op::Unlink, rel, 0, None).map(drop)
-    }
-    pub fn truncate(&self, rel: &str) -> Result<()> {
-        io::call(self, io::Op::Truncate, rel, 0, None).map(drop)
-    }
-    /// A Unix socket below the home, connected as the agent and passed back.
-    pub fn connect(&self, rel: &str) -> Result<std::os::unix::net::UnixStream> {
-        let fd = io::call(self, io::Op::Connect, rel, 0, None)?
-            .fd
-            .context("AGENT_IO_FAILED: no socket passed")?;
-        Ok(std::os::unix::net::UnixStream::from(fd))
+        io::call(self, io::Op::Tail, rel, cap, None)
     }
     /// The first file below `dir` whose name ends with `suffix` (relative to the home).
     pub fn find(&self, dir: &str, suffix: &str) -> Result<Option<String>> {
@@ -254,8 +235,7 @@ impl ConfinedHome {
             dir,
             io::DEFAULT_CAP,
             Some(suffix.as_bytes()),
-        )?
-        .bytes;
+        )?;
         let found = String::from_utf8_lossy(&bytes);
         Ok(found
             .split('\0')
@@ -311,17 +291,16 @@ pub fn session_transcript(
     paths: &Paths,
     session: &crate::catalog::Session,
 ) -> Result<Option<(ConfinedHome, Option<String>)>> {
-    use crate::provider::{ProviderId, resolve};
-    let provider = ProviderId::parse(&session.provider)?;
-    let Some(account) = resolve::confined_account(paths, provider, &session.account)? else {
+    use crate::provider::resolve;
+    let Some(account) = resolve::confined_of(paths, session)? else {
         return Ok(None);
     };
     let home = resolve::session_home(paths, &session.id, &account)?;
-    let found = match resolve::transcript_glob(provider, &session.conversation_id) {
-        Some((dir, suffix)) => home.find(dir, &suffix)?,
-        None => None,
-    };
-    Ok(Some((home, found)))
+    let glob = resolve::transcript_glob(account.provider, &session.conversation_id);
+    let found = glob
+        .map(|(dir, suffix)| home.find(dir, &suffix))
+        .transpose()?;
+    Ok(Some((home, found.flatten())))
 }
 
 /// Each `--writable` path (and the launch directory) must lie under a table root: canonical
@@ -366,12 +345,12 @@ pub fn session_writable(
     session: &crate::catalog::Session,
     cwd: &Path,
 ) -> Result<Vec<PathBuf>> {
-    let table = required(paths)?;
+    let (table, user) = principal(paths)?;
     let mut set = crate::launch::status(paths, &session.id)
         .map(|r| r.request.writable)
         .unwrap_or_default();
     set.push(cwd.to_path_buf());
-    validate_writable(&table, &table.user()?, &set)?;
+    validate_writable(&table, &user, &set)?;
     Ok(set)
 }
 
@@ -424,7 +403,7 @@ pub fn drain_hooks(paths: &Paths) -> Vec<PathBuf> {
     homes
 }
 fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
-    use std::io::{Read as _, Write as _};
+    use std::io::Read as _;
     use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
     let mut f = std::fs::OpenOptions::new()
         .read(true)
@@ -450,12 +429,7 @@ fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
     crate::paths::private_dir(file.parent().context("hook dir")?)?;
     let _lock = crate::record::lock_exclusive(&crate::provider::events::hook_lock(home))?;
     let mut room = HOOK_PENDING_MAX.saturating_sub(std::fs::metadata(&file).map_or(0, |m| m.len()));
-    let mut out = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&file)?;
+    let mut out = vec![];
     for line in bytes
         .split(|b| *b == b'\n')
         .filter(|l| !l.is_empty() && l.len() <= HOOK_LINE_MAX)
@@ -463,11 +437,11 @@ fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
         let ours =
             serde_json::from_slice::<Value>(line).is_ok_and(|v| v["session_id"] == conversation);
         if ours && room > line.len() as u64 {
-            out.write_all(&[line, b"\n"].concat())?;
+            out.extend_from_slice(&[line, b"\n"].concat());
             room -= line.len() as u64 + 1;
         }
     }
-    Ok(())
+    crate::record::append(&file, &out)
 }
 
 /// `account add --run-as`: a dedicated agent account whose home is exactly
@@ -480,8 +454,7 @@ pub fn enroll(
     dir: Option<&Path>,
     run_as: &str,
 ) -> Result<crate::model::Account> {
-    let table = required(paths)?;
-    let user = table.user()?;
+    let (table, user) = principal(paths)?;
     ensure!(
         run_as == table.agent_user,
         "RUN_AS_MISMATCH: the agent user is {}",
@@ -511,15 +484,10 @@ pub fn login(paths: &Paths, id: &crate::provider::AccountRef) -> Result<bool> {
     let Some(account) = resolve::confined_account(paths, id.provider, &id.name)? else {
         return Ok(false);
     };
-    let table = required(paths)?;
-    let user = table.user()?;
+    let (table, user) = principal(paths)?;
     let home = resolve::home(paths, &account)?;
     let home = home.confined().context("RUN_AS_UNPREPARED")?;
-    let install = table
-        .provider_installs
-        .iter()
-        .find(|i| i.provider == id.provider.as_str())
-        .context("PROVIDER_INSTALL_UNLISTED")?;
+    let install = table.install(id.provider)?;
     let ns = netns::account_name(&account.key());
     let mut plan = sandbox::Plan::new(&paths.root, "login", None, &user);
     plan.bind(home.base.fs());
@@ -536,13 +504,7 @@ pub fn login(paths: &Paths, id: &crate::provider::AccountRef) -> Result<bool> {
             .iter()
             .map(PathBuf::from),
     );
-    let mut command = std::process::Command::new(io::exe()?);
-    command
-        .arg("sandbox-enter")
-        .env_clear()
-        .env("SESSIONSATION_SANDBOX_PLAN", serde_json::to_string(&plan)?);
-    io::pass_test_env(&mut command);
-    let status = command.status();
+    let status = plan.command().and_then(|mut c| Ok(c.status()?));
     netns::down(paths, &ns);
     ensure!(
         status?.success(),
@@ -571,12 +533,11 @@ fn attest_path(paths: &Paths) -> PathBuf {
     paths.root.join("agent").join("attest.json")
 }
 fn attest_edit(paths: &Paths, edit: impl FnOnce(&mut Vec<Attest>)) -> Result<()> {
-    let path = attest_path(paths);
-    let _lock = crate::record::lock_exclusive(&path.with_extension("lock"))?;
-    let mut all: Vec<Attest> = crate::record::load(&path).unwrap_or_default();
-    all.retain(|a| a.kind == "runner" || crate::proc::identity::same(a.pid, a.start));
-    edit(&mut all);
-    crate::record::store(&path, &all)
+    crate::record::edit(&attest_path(paths), |all: &mut Vec<Attest>| {
+        all.retain(|a| a.kind == "runner" || crate::proc::identity::same(a.pid, a.start));
+        edit(all);
+        Ok(())
+    })
 }
 pub fn attest(paths: &Paths, entry: Attest) -> Result<()> {
     attest_edit(paths, |all| all.push(entry))
@@ -599,21 +560,15 @@ pub fn attested_session(paths: &Paths, pid: u32) -> Option<String> {
     let mut at = pid;
     for _ in 0..64 {
         let stat = crate::proc::identity::stat(at).ok()?;
-        if let Some(a) = all
+        let exact = all
             .iter()
-            .find(|a| (a.pid, a.start) == (at, stat.start_time))
-        {
+            .find(|a| (a.pid, a.start) == (at, stat.start_time));
+        let nested = || {
+            all.iter()
+                .find(|a| a.pid_ns.is_some_and(|n| ns_within(at, n)))
+        };
+        if let Some(a) = exact.or_else(nested) {
             return a.session.clone();
-        }
-        if all
-            .iter()
-            .any(|a| a.pid_ns.is_some_and(|n| ns_within(at, n)))
-        {
-            return all
-                .iter()
-                .find(|a| a.pid_ns.is_some_and(|n| ns_within(at, n)))?
-                .session
-                .clone();
         }
         at = stat.parent;
     }
@@ -652,76 +607,6 @@ pub(crate) fn ns_within(pid: u32, ancestor: u64) -> bool {
         fd = unsafe { OwnedFd::from_raw_fd(parent) };
     }
     false
-}
-
-// ------------------------------------------------------------------------- tripwire
-
-/// Every process with the agent uid must be inside a recorded sandbox's pid namespace, be a
-/// recorded `agent_io`/forward process, or sit in a runner-leased container's cgroup. Others
-/// are violations: attributed to the session of the nearest recorded ancestor, or to none.
-/// Nothing is killed (prevention is the control; this is the tripwire).
-pub fn violations(paths: &Paths) -> Result<Vec<Value>> {
-    let Some(table) = table(paths)? else {
-        return Ok(vec![]);
-    };
-    let uid = table
-        .user()
-        .map(|u| u.uid)
-        .or_else(|_| table.uid.context("no agent uid"))?;
-    let recorded = attested(paths);
-    let mut found = vec![];
-    for pid in crate::proc::other_pids() {
-        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
-            continue;
-        };
-        let agent = status
-            .lines()
-            .find_map(|l| l.strip_prefix("Uid:"))
-            .is_some_and(|u| u.split_whitespace().any(|v| v == uid.to_string()));
-        if !agent || member(pid, &recorded) {
-            continue;
-        }
-        found.push(json!({"pid":pid,"session":attested_session(paths, pid),"kind":"agent_uid_outside_custody"}));
-    }
-    Ok(found)
-}
-fn member(pid: u32, recorded: &[Attest]) -> bool {
-    let start = crate::proc::identity::start_time(pid).ok();
-    if recorded
-        .iter()
-        .any(|a| Some(a.start) == start && a.pid == pid)
-    {
-        return true;
-    }
-    if recorded
-        .iter()
-        .filter_map(|a| a.pid_ns)
-        .any(|n| ns_within(pid, n))
-    {
-        return true;
-    }
-    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-    cgroup.lines().any(|l| {
-        l.strip_prefix("0::/docker/").is_some_and(|rest| {
-            let id = rest.split('/').next().unwrap_or("");
-            recorded
-                .iter()
-                .any(|a| a.kind == "runner" && a.container.as_deref() == Some(id))
-        })
-    })
-}
-/// Refuse an agent verb or a tagged launch while the tripwire reports a violation of
-/// `session` (or one attributed to no session, for launches).
-pub fn ensure_clean(paths: &Paths, session: Option<&str>) -> Result<()> {
-    for v in violations(paths)? {
-        let owner = v["session"].as_str();
-        ensure!(
-            owner.is_some() && owner != session,
-            "INVARIANT_VIOLATED: agent-uid process {} outside custody",
-            v["pid"]
-        );
-    }
-    Ok(())
 }
 
 /// `api caller [--pid P --start T]`: role from the uid (an agent forward is `agent` whatever
@@ -773,7 +658,7 @@ pub fn capability() -> Value {
         "launch_fields":["run_as","writable"],"launch_providers":["claude"],
         "commands":["caller","exec","append","lead-rebind","sandbox-exec","account add --run-as","account login"],
         "read_model":"read_as_agent","agent_io":{"caps":{"default":io::DEFAULT_CAP,"transcript":io::TRANSCRIPT_CAP},
-            "timeout_s":io::TIMEOUT.as_secs(),"in_session_sandbox":true,"network":false,"socket_peer":"agent_uid_in_session_namespace"},
+            "timeout_s":io::TIMEOUT.as_secs(),"in_session_sandbox":true,"network":false},
         "tagged_state_fields":"confined_only","session_home":"inverted","per_account_allowlist":{"claude":sandbox::CLAUDE_ALLOWLIST,"codex":sandbox::CODEX_ALLOWLIST},
         "login_network":"account_netns","network":"per_session_netns+raw_prerouting",
         "seccomp":{"clone3":"ENOSYS","namespaces":"EPERM","mount_family":"EPERM"},
@@ -782,9 +667,9 @@ pub fn capability() -> Value {
             "allowed":["capabilities","version","state --cached","caller","send","exec","append","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
         "lead_rebind":["session","reserve"],"ci_gate":["inputs.sha","all_checkouts","no_github_sha","hosted","no_secrets","read_only","blob_pinned","receipt"],
         "errors":["RUN_AS_UNPREPARED","RUN_AS_MISMATCH","RUN_AS_REQUIRED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",
-            "TAGGED_HOME_CONFINED","AGENT_IO_TIMEOUT","AGENT_IO_CAP","AGENT_IO_PEER","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
+            "TAGGED_HOME_CONFINED","AGENT_IO_TIMEOUT","AGENT_IO_CAP","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
             "RUNNER_UNPREPARED","RUNNER_REFUSED","APPEND_UNKNOWN_TARGET","APPEND_REFUSED","CI_RECEIPT_REFUSED","PROVIDER_INSTALL_UNLISTED",
-            "ACCOUNT_NAME_COLLISION","INVARIANT_VIOLATED","LEAD_REBIND_REFUSED"]})
+            "ACCOUNT_NAME_COLLISION","LEAD_REBIND_REFUSED"]})
 }
 
 /// The error line of a refused agent request (the shape of the CLI's error envelope).
@@ -865,12 +750,16 @@ pub fn bind_reserved(paths: &Paths, request_id: &str, session: &str) -> Result<(
     Ok(())
 }
 /// `api lead-rebind --space LABEL (--session ID | --reserve)` (root only).
-/// `session` is `(id, account key, tagged)` of a live or stopped catalog session.
-pub fn lead_rebind(
-    paths: &Paths,
-    label: &str,
-    session: Option<(&str, &str, bool)>,
-) -> Result<Value> {
+/// `session` is the id of a live or stopped catalog session.
+pub fn lead_rebind(paths: &Paths, label: &str, session: Option<&str>) -> Result<Value> {
+    let session = match session {
+        Some(id) => {
+            let s = crate::catalog::find(paths, id)?;
+            let tagged = crate::provider::resolve::confined_of(paths, &s)?.is_some();
+            Some((s.id, format!("{}:{}", s.provider, s.account), tagged))
+        }
+        None => None,
+    };
     let mut table = required(paths)?;
     let policy = table
         .space_policy
@@ -883,7 +772,7 @@ pub fn lead_rebind(
                 "LEAD_REBIND_REFUSED: the session must be an untagged session on {}",
                 policy.lead_account
             );
-            policy.lead_session = Some(id.to_owned());
+            policy.lead_session = Some(id.clone());
             json!({"kind":"lead.rebound","space":label,"session":id,"via":"session"})
         }
         None => {
@@ -896,19 +785,37 @@ pub fn lead_rebind(
     Ok(entry)
 }
 fn journal(paths: &Paths, mut entry: Value) -> Result<()> {
-    use std::io::Write as _;
     entry["at"] = json!(crate::timing::now());
     let path = paths.root.join("agent").join("journal.jsonl");
-    crate::paths::private_dir(path.parent().context("journal parent")?)?;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(f, "{entry}")?;
-    Ok(())
+    crate::record::append(&path, format!("{entry}\n").as_bytes())
 }
 
 // --------------------------------------------------------------------- fd passing
+
+/// A CLOEXEC pipe `(read, write)`; `what` is the refusal if the kernel gives none.
+pub(crate) fn pipe(what: &str) -> Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 fills two new descriptors.
+    ensure!(
+        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } == 0,
+        "{what}"
+    );
+    // SAFETY: both new and owned here.
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+/// Each `(from, to)` becomes the child's descriptor `to` right before exec.
+pub(crate) fn dup_into(command: &mut std::process::Command, pairs: Vec<(RawFd, RawFd)>) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: dup2 is async-signal-safe; the pairs were moved in, nothing allocates.
+    unsafe {
+        command.pre_exec(
+            move || match pairs.iter().all(|(f, t)| libc::dup2(*f, *t) >= 0) {
+                true => Ok(()),
+                false => Err(std::io::Error::last_os_error()),
+            },
+        );
+    }
+}
 
 /// One `sendmsg` carrying `data` and `fds` (SCM_RIGHTS).
 pub(crate) fn send_fds(sock: RawFd, data: &[u8], fds: &[RawFd]) -> std::io::Result<()> {

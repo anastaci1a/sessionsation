@@ -66,15 +66,17 @@ pub fn up(paths: &Paths, table: &Table, name: &str) -> Result<String> {
         "RUN_AS_UNPREPARED: no per-session network (H9)"
     );
     rules_ok()?;
-    let path = allocations(paths);
-    let _lock = crate::record::lock_exclusive(&path.with_extension("lock"))?;
-    let mut all: BTreeMap<String, (u16, i64)> = crate::record::load(&path).unwrap_or_default();
-    all.remove(name);
-    let k = (0..16384u16)
-        .find(|k| !all.values().any(|(v, _)| v == k))
-        .context("SANDBOX_FAILED: no free agent subnet")?;
-    all.insert(name.to_owned(), (k, crate::timing::now()));
-    crate::record::store(&path, &all)?;
+    let k = crate::record::edit(
+        &allocations(paths),
+        |all: &mut BTreeMap<String, (u16, i64)>| {
+            all.remove(name);
+            let k = (0..16384u16)
+                .find(|k| !all.values().any(|(v, _)| v == k))
+                .context("SANDBOX_FAILED: no free agent subnet")?;
+            all.insert(name.to_owned(), (k, crate::timing::now()));
+            Ok(k)
+        },
+    )?;
     let _ = run("ip", &["netns", "del", name]);
     let hex = &name[name.len() - 8..];
     let (host, inside) = (format!("sxa{hex}"), format!("sxb{hex}"));
@@ -82,51 +84,38 @@ pub fn up(paths: &Paths, table: &Table, name: &str) -> Result<String> {
     let ip = |n: u32| format!("10.200.{}.{}", (base + n) >> 8, (base + n) & 255);
     let (gw, me) = (ip(1), ip(2));
     let ipv6 = |dev: &str| format!("net.ipv6.conf.{dev}.disable_ipv6=1");
-    let sysctl = tool("sysctl").to_string_lossy().into_owned();
-    let steps: [&[&str]; 13] = [
-        &["netns", "add", name],
-        &[
-            "link", "add", &host, "type", "veth", "peer", "name", &inside,
-        ],
-        &["link", "set", &inside, "netns", name],
-        &[
-            "netns",
-            "exec",
-            name,
-            &sysctl,
-            "-qw",
-            &ipv6("all"),
-            &ipv6("default"),
-            &ipv6(&inside),
-        ],
-        &[
-            "netns",
-            "exec",
-            name,
-            &sysctl,
-            "-qw",
-            "net.ipv6.conf.lo.disable_ipv6=1",
-        ],
-        &["addr", "add", &format!("{gw}/30"), "dev", &host],
-        &[
-            "-n",
-            name,
-            "addr",
-            "add",
-            &format!("{me}/30"),
-            "dev",
-            &inside,
-        ],
-        &["link", "set", &host, "up"],
-        &["-n", name, "link", "set", &inside, "up"],
-        &["-n", name, "link", "set", "lo", "up"],
-        &["-n", name, "route", "add", "default", "via", &gw],
-        &["-n", name, "link", "show", &inside],
-        &["link", "show", &host],
+    const STEPS: [&str; 13] = [
+        "netns add {ns}",
+        "link add {host} type veth peer name {in}",
+        "link set {in} netns {ns}",
+        "netns exec {ns} {sysctl} -qw {v6:all} {v6:default} {v6:in}",
+        "netns exec {ns} {sysctl} -qw net.ipv6.conf.lo.disable_ipv6=1",
+        "addr add {gw}/30 dev {host}",
+        "-n {ns} addr add {me}/30 dev {in}",
+        "link set {host} up",
+        "-n {ns} link set {in} up",
+        "-n {ns} link set lo up",
+        "-n {ns} route add default via {gw}",
+        "-n {ns} link show {in}",
+        "link show {host}",
+    ];
+    let vars = [
+        ("{ns}", name.to_owned()),
+        ("{host}", host.clone()),
+        ("{in}", inside.clone()),
+        ("{gw}", gw),
+        ("{me}", me),
+        ("{sysctl}", tool("sysctl").to_string_lossy().into_owned()),
+        ("{v6:all}", ipv6("all")),
+        ("{v6:default}", ipv6("default")),
+        ("{v6:in}", ipv6(&inside)),
     ];
     run("sysctl", &["-qw", &ipv6(&host)]).ok();
-    for step in steps {
-        if let Err(e) = run("ip", step) {
+    for step in STEPS {
+        // Substituted per token, so a tool path with spaces stays one argument.
+        let sub = |t: &str| vars.iter().fold(t.to_owned(), |t, (k, v)| t.replace(k, v));
+        let argv: Vec<String> = step.split(' ').map(sub).collect();
+        if let Err(e) = run("ip", &argv.iter().map(String::as_str).collect::<Vec<_>>()) {
             down(paths, name);
             return Err(e);
         }

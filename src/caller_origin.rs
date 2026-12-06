@@ -299,10 +299,7 @@ const CODEX_THREAD_VAR: &str = "CODEX_THREAD_ID";
 /// from the environment is kept, logged or returned.
 fn proc_codex_thread(pid: u32) -> Option<String> {
     // Contract 1.77.0: an agent process's environment is agent-controlled.
-    if !crate::proc::own_process(pid) {
-        return None;
-    }
-    let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let raw = crate::proc::own_environ(pid).ok()?;
     thread_from_environ(&raw)
 }
 
