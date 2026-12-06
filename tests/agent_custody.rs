@@ -984,3 +984,327 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
     assert!(err.contains("FORBIDDEN_FOR_ROLE"), "{err}");
     server.abort();
 }
+
+// ------------------------------------------- 29 / 30 / 38 / 63: runner, writer, CI gate
+
+fn root_json(path: &Path, v: &serde_json::Value) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, v.to_string()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+/// A pinned tree holding `run.sh`, which prints its owner session and arguments.
+fn pinned_tree(f: &Fixture) -> PathBuf {
+    let body = b"#!/bin/sh\necho \"owner=$GATED_RUN_OWNER_SESSION args=$*\"\n";
+    let manifest = format!("{}  run.sh\n", sha_hex(body));
+    let tree = f
+        .paths
+        .root
+        .join("runner")
+        .join(format!("tree-{}", sha_hex(&manifest)));
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("run.sh"), body).unwrap();
+    fs::set_permissions(tree.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(tree.join("MANIFEST"), manifest).unwrap();
+    tree
+}
+fn as_session(f: &Fixture, id: &str) {
+    let me = std::process::id();
+    let stat = fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
+    let start = stat
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let rec = agent::Attest {
+        pid: me,
+        start,
+        kind: "forward".into(),
+        session: Some(id.into()),
+        pid_ns: None,
+        container: None,
+    };
+    agent::attest(&f.paths, rec).unwrap();
+}
+#[test]
+fn exec_runs_only_pinned_trees_with_token_args_for_the_attested_owner() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let tree = pinned_tree(&f);
+    root_json(
+        &f.paths.root.join("runner/targets.json"),
+        &json!({"gated-run":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"allow":["--queue","--name=localica-*"]},
+                "push":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"lead_only":true}}),
+    );
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "agent-1",
+        &uuid::Uuid::new_v4().to_string(),
+        "s",
+        None,
+        None,
+    )
+    .unwrap();
+    as_session(&f, &s.id);
+    let ok = agent::runner::exec(
+        &f.paths,
+        "gated-run",
+        &["--queue".into(), "--name=localica-x".into()],
+    )
+    .unwrap();
+    assert_eq!(ok["status"], 0);
+    for (key, args, code) in [
+        ("gated-run", vec!["--name=/etc/x"], "RUNNER_REFUSED"),
+        ("gated-run", vec!["--privileged"], "RUNNER_REFUSED"),
+        ("nope", vec![], "RUNNER_REFUSED"),
+        ("push", vec![], "FORBIDDEN_FOR_ROLE"),
+    ] {
+        let args: Vec<String> = args.into_iter().map(Into::into).collect();
+        let e = agent::runner::exec(&f.paths, key, &args)
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with(code), "{key}: {e}");
+    }
+    fs::write(tree.join("run.sh"), b"#!/bin/sh\necho swapped\n").unwrap();
+    let e = agent::runner::exec(&f.paths, "gated-run", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("RUNNER_UNPREPARED"), "{e}");
+}
+
+#[test]
+fn append_checks_kind_own_name_and_controls_and_stamps_the_row() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let table = f.paths.root.join("tables/refusals.tsv");
+    fs::create_dir_all(table.parent().unwrap()).unwrap();
+    fs::write(&table, "").unwrap();
+    root_json(
+        &f.paths.root.join("runner/append.json"),
+        &json!({"guard.refusals":{"file":table,"max_bytes":200,"columns":3,"kinds":["refusal"],"own_name":1}}),
+    );
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "agent-1",
+        &uuid::Uuid::new_v4().to_string(),
+        "worker",
+        None,
+        None,
+    )
+    .unwrap();
+    // The append reads stdin, so each case runs as a forwarded root child of this process.
+    as_session(&f, &s.id);
+    let run = |row: &str| {
+        use std::io::Write;
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_sessionsation"))
+            .arg("--data-dir")
+            .arg(&f.paths.root)
+            .args(["api", "append", "--target", "guard.refusals"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(row.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let first = run("refusal\tworker\tblocked push\n");
+    assert!(first.contains("\"appended\":true"), "{first}");
+    for (row, why) in [
+        ("override\tworker\tx", "kind"),
+        ("refusal\tother\tx", "own_name"),
+        ("refusal\tworker", "columns"),
+        ("refusal\tworker\tbell\u{7}", "control"),
+        ("refusal\tworker\tline\u{2028}sep", "control"),
+    ] {
+        assert!(run(row).contains("APPEND_REFUSED"), "{why}");
+    }
+    let text = fs::read_to_string(&table).unwrap();
+    let cols: Vec<&str> = text.trim_end().split('\t').collect();
+    assert_eq!(text.lines().count(), 1);
+    assert_eq!(cols[..3], ["refusal", "worker", "blocked push"]);
+    assert_eq!(cols[3], s.id, "stamped with the attested session");
+    assert_eq!(cols[4], "0");
+    fs::remove_file(&table).unwrap();
+    symlink("/etc/hostname", &table).unwrap();
+    assert!(run("refusal\tworker\tx").contains("APPEND_REFUSED"));
+}
+
+const GOOD_WORKFLOW: &str = "name: prototype
+run-name: candidate ${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        required: true
+      runner:
+        default: hosted
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ inputs.runner == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+      - run: ./gradlew test
+        env:
+          KEY: ${{ inputs.sha == '' && secrets.LASTFM_API_KEY || '' }}
+";
+#[test]
+fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
+    use agent::runner::ci_workflow_ok;
+    assert!(ci_workflow_ok(GOOD_WORKFLOW).is_ok());
+    for (from, to, why) in [
+        ("ref: ${{ inputs.sha }}", "ref: main", "checkout"),
+        (
+            "./gradlew test",
+            "test \"$(git rev-parse HEAD)\" = \"${{ github.sha }}\"",
+            "github.sha",
+        ),
+        ("inputs.sha == '' && secrets", "secrets", "secret"),
+        ("contents: read", "contents: write", "permissions"),
+        ("      sha:\n", "      candidate:\n", "inputs.sha"),
+        (
+            "${{ inputs.runner == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}",
+            "self-hosted",
+            "runner",
+        ),
+    ] {
+        let bad = GOOD_WORKFLOW.replace(from, to);
+        let e = ci_workflow_ok(&bad).unwrap_err().to_string();
+        assert!(e.starts_with("RUNNER_UNPREPARED"), "{why}: {e}");
+    }
+}
+
+fn b64(bytes: &[u8]) -> String {
+    let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    bytes
+        .chunks(3)
+        .map(|c| {
+            let n = (u32::from(c[0]) << 16)
+                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*c.get(2).unwrap_or(&0));
+            (0..4)
+                .map(|i| match i <= c.len() {
+                    true => t[(n >> (18 - 6 * i) & 63) as usize] as char,
+                    false => '=',
+                })
+                .collect::<String>()
+        })
+        .collect()
+}
+#[test]
+fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let tree = pinned_tree(&f);
+    root_json(
+        &f.paths.root.join("runner/targets.json"),
+        &json!({"ci":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"lead_only":true,
+            "allow":["revalidate","receipt","*"],"repo":"o/r","workflow":".github/workflows/prototype.yml"}}),
+    );
+    // LEAD: this test process is the root attachment of the policy's lead session.
+    let me = std::process::id();
+    let stat = fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
+    let start: u64 = stat
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let attachment = sessionsation::catalog::Attachment {
+        host: "herdr".into(),
+        target: "t".into(),
+        pid: me,
+        process_start: start,
+    };
+    let lead = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "lead",
+        &uuid::Uuid::new_v4().to_string(),
+        "lead",
+        None,
+        Some(attachment),
+    )
+    .unwrap();
+    let mut table: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.paths.root.join("agent.json")).unwrap()).unwrap();
+    table["space_policy"] =
+        json!({"localica":{"space_id":"sp","lead_account":"claude:lead","lead_session":lead.id}});
+    root_json(&f.paths.root.join("agent.json"), &table);
+    let blob = f.tools.join("blob");
+    fs::write(&blob, "b1").unwrap();
+    let sha = "a".repeat(40);
+    script(
+        &f.tools.join("gh"),
+        &format!(
+            "echo \"$*\" >> {log}\ncase \"$*\" in\n *contents*) printf '{{\"sha\":\"%s\",\"content\":\"{content}\"}}' \"$(cat {blob})\";;\n *runs/7/jobs*) echo '{{\"jobs\":[{{\"labels\":[\"ubuntu-latest\"]}}]}}';;\n *runs/7*) echo '{{\"path\":\".github/workflows/prototype.yml\",\"head_branch\":\"main\",\"event\":\"workflow_dispatch\",\"conclusion\":\"success\",\"display_title\":\"candidate {sha}\",\"head_sha\":\"h\"}}';;\n *) echo '{{}}';;\nesac",
+            log = f.tools.join("gh.log").display(),
+            blob = blob.display(),
+            content = b64(GOOD_WORKFLOW.as_bytes()),
+        ),
+    );
+    let ci = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        agent::runner::exec(&f.paths, "ci", &args)
+    };
+    let e = ci(&[&sha]).unwrap_err().to_string();
+    assert!(e.contains("never validated"), "{e}");
+    assert_eq!(ci(&["revalidate"]).unwrap()["blob"], "b1");
+    assert_eq!(ci(&[&sha]).unwrap()["ci"], "dispatched");
+    let log = fs::read_to_string(f.tools.join("gh.log")).unwrap();
+    assert!(
+        log.contains(&format!("inputs[sha]={sha} -f inputs[runner]=hosted")),
+        "{log}"
+    );
+    assert_eq!(ci(&["receipt", "7", &sha]).unwrap()["ci"], "receipt");
+    assert!(
+        ci(&["receipt", "7", &"b".repeat(40)]).is_err(),
+        "another candidate's run"
+    );
+    fs::write(&blob, "b2").unwrap();
+    assert!(ci(&[&sha]).unwrap_err().to_string().contains("changed"));
+    assert!(
+        ci(&["receipt", "7", &sha]).is_err(),
+        "a run of another workflow blob"
+    );
+}
+
+// BV-6: the gate on the real prototype.yml of main (refuses until localica's fixes land).
+#[test]
+#[ignore = "host-gated: needs root's gh auth and network"]
+fn host_gated_ci_gate_passes_on_mains_prototype_workflow() {
+    let out = std::process::Command::new("gh")
+        .args(["api", "-H", "Accept: application/vnd.github.raw"])
+        .arg("repos/anastaci1a/localica/contents/.github/workflows/prototype.yml?ref=main")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    agent::runner::ci_workflow_ok(&String::from_utf8_lossy(&out.stdout)).unwrap();
+}
+fn sha_hex(bytes: impl AsRef<[u8]>) -> String {
+    format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+}

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    io::Read as _,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -89,17 +90,21 @@ pub struct Install {
 
 pub fn table(paths: &Paths) -> Result<Option<Table>> {
     let path = paths.root.join(TABLE);
-    match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-        Ok(m) => ensure!(
-            m.is_file() && m.uid() == 0 && m.mode() & 0o077 == 0,
-            "RUN_AS_UNPREPARED: agent.json must be a root-owned 0600 file"
-        ),
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Ok(None);
     }
-    let table: Table =
-        serde_json::from_slice(&std::fs::read(path)?).context("RUN_AS_UNPREPARED: agent.json")?;
-    Ok(Some(table))
+    Ok(Some(read_root_json(&path).context("RUN_AS_UNPREPARED")?))
+}
+/// A root-owned 0600 JSON table (agent.json, runner tables), at most 1 MiB.
+pub(crate) fn read_root_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let f = crate::layout::open_nofollow(path).with_context(|| path.display().to_string())?;
+    let m = f.metadata()?;
+    ensure!(
+        m.is_file() && m.uid() == 0 && m.mode() & 0o077 == 0,
+        "{} must be a root-owned 0600 file",
+        path.display()
+    );
+    Ok(serde_json::from_reader(f.take(1 << 20))?)
 }
 pub fn required(paths: &Paths) -> Result<Table> {
     table(paths)?.context("RUN_AS_UNPREPARED: no agent.json")
