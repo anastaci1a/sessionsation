@@ -2943,8 +2943,11 @@ row from stdin.
 
 The `ci` target (`revalidate`, `<sha>`, `receipt <run> <sha>`) dispatches at the tag
 `ci-<sha>`, created at the candidate, only while the workflow there and on main is the
-validated blob. That workflow is parsed as YAML: read-only permissions, listed hosted runner
-labels, checkouts of the run's own head, no expression reading secrets or `github.token`.
+validated blob.
+
+That workflow is parsed as YAML in a restricted syntax: read-only
+permissions, listed hosted runners and actions, checkouts of the run's own head only, and no
+string anywhere naming `secrets`, `GITHUB_TOKEN` or an unlisted `github` property.
 
 A receipt needs the API's own facts: the run at exactly that sha and tag, completed and
 successful, every job on a hosted runner.

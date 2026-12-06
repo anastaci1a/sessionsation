@@ -24,8 +24,12 @@ struct Target {
     /// `ci` only: `owner/repo` and the workflow path on `main`.
     #[serde(default)]
     repo: Option<String>,
-    #[serde(default)]
+    #[serde(default = "prototype")]
     workflow: Option<String>,
+}
+/// The pinned workflow of the `ci` target unless the table names another.
+fn prototype() -> Option<String> {
+    Some(".github/workflows/prototype.yml".into())
 }
 #[derive(Deserialize)]
 struct Table {
@@ -323,63 +327,114 @@ pub const HOSTED_LABELS: [&str; 22] = [
     "macos-14-xlarge",
     "macos-13-xlarge",
 ];
-/// The context paths an expression reads (`${{ … }}` bodies; string literals skipped, index
-/// syntax `a['b']` read as `a.b`), e.g. `secrets.KEY`, `github.token`.
-fn expression_refs(text: &str) -> Vec<String> {
-    let mut refs = vec![];
-    for body in text
-        .split("${{")
-        .skip(1)
-        .filter_map(|r| r.split_once("}}").map(|(b, _)| b))
-    {
-        let (mut path, mut last, mut quoted) = (String::new(), ' ', None::<String>);
-        let flush = |path: &mut String, refs: &mut Vec<String>| {
-            if !path.is_empty() {
-                refs.push(std::mem::take(path));
-            }
-        };
-        for c in body.chars() {
-            match (&mut quoted, c) {
-                (Some(q), '\'') => {
-                    // A literal right after `[` is an index: `a['b']` is `a.b`.
-                    if last == '[' && !path.is_empty() {
-                        path.push('.');
-                        path.push_str(q);
-                    }
-                    quoted = None;
-                }
-                (Some(q), c) => q.push(c),
-                (None, '\'') => quoted = Some(String::new()),
-                (None, c) if c.is_ascii_alphanumeric() || c == '_' || c == '-' => {
-                    if last == '.'
-                        || path.is_empty()
-                        || last.is_ascii_alphanumeric()
-                        || last == '_'
-                        || last == '-'
-                    {
-                        path.push(c);
-                    } else {
-                        flush(&mut path, &mut refs);
-                        path.push(c);
-                    }
-                }
-                (None, '.') if !path.is_empty() => path.push('.'),
-                (None, '[' | ']') => {}
-                (None, _) => flush(&mut path, &mut refs),
-            }
-            if quoted.is_none() && !c.is_whitespace() {
-                last = c;
-            }
-        }
-        flush(&mut path, &mut refs);
-    }
-    refs
+/// The `github` properties a gated workflow may read; any other (`github.token`, an index,
+/// bare `github`) is refused.
+const GITHUB_OK: [&str; 20] = [
+    "sha",
+    "ref",
+    "ref_name",
+    "ref_type",
+    "event_name",
+    "repository",
+    "repository_owner",
+    "run_id",
+    "run_number",
+    "run_attempt",
+    "workflow",
+    "job",
+    "actor",
+    "server_url",
+    "api_url",
+    "head_ref",
+    "base_ref",
+    "event",
+    "action",
+    "workspace",
+];
+/// The actions a gated workflow may use (as written; the pinned version is not resolved).
+const ACTIONS_OK: [&str; 8] = [
+    "actions/checkout",
+    "actions/setup-java",
+    "actions/setup-node",
+    "actions/cache",
+    "actions/upload-artifact",
+    "actions/download-artifact",
+    "gradle/actions/setup-gradle",
+    "android-actions/setup-android",
+];
+/// Script text that would check out or clone another tree than the run's own head.
+const CLONES: [&str; 6] = [
+    "git checkout",
+    "git switch",
+    "git fetch",
+    "git clone",
+    "git reset --hard",
+    "gh repo clone",
+];
+#[derive(Debug, PartialEq)]
+enum Token<'a> {
+    Ident(&'a str),
+    Dot,
+    Other,
 }
-/// G-CI, checked on the parsed workflow (YAML): a manual dispatch trigger; read-only
-/// permissions at the top and in every job; every job on a listed GitHub-hosted runner; every
-/// checkout of the run's own head (no `ref` but `${{ github.sha }}`, no `repository`); no
-/// expression reading the `secrets` context or `github.token`. The tested HEAD is then the
-/// run's `head_sha`, which the receipt reads. Every failing check is named.
+/// The expression lexer over any workflow text: identifiers (`[A-Za-z0-9_-]`), `.` and
+/// everything else. Quotes are tokens, never spans, so no string can hide an identifier.
+fn tokens(text: &str) -> Vec<Token<'_>> {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut out = vec![];
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let len = match c {
+            c if ident(c) => rest.find(|c| !ident(c)).unwrap_or(rest.len()),
+            _ => c.len_utf8(),
+        };
+        out.push(match c {
+            c if ident(c) => Token::Ident(&rest[..len]),
+            '.' => Token::Dot,
+            _ => Token::Other,
+        });
+        rest = &rest[len..];
+    }
+    out
+}
+/// What a string reads that a gated workflow may not: `secrets` (any case, any form),
+/// `GITHUB_TOKEN`, or `github` other than `github.<allowed>`. Applied to every key and value
+/// (an `if:` is an expression without `${{ }}`).
+fn forbidden(text: &str) -> Option<String> {
+    let t = tokens(text);
+    t.iter().enumerate().find_map(|(i, tok)| {
+        let Token::Ident(w) = tok else { return None };
+        let w = w.to_ascii_lowercase();
+        let allowed = match (t.get(i + 1), t.get(i + 2)) {
+            (Some(Token::Dot), Some(Token::Ident(p))) => GITHUB_OK.contains(p),
+            _ => false,
+        };
+        match w.as_str() {
+            "secrets" | "github_token" => Some(w),
+            "github" if !allowed => Some("github (other than an allowed property)".into()),
+            _ => None,
+        }
+    })
+}
+/// Every string of a parsed document: keys and values at any depth.
+fn strings(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+        Value::Object(m) => m.iter().for_each(|(k, v)| {
+            out.push(k.clone());
+            strings(v, out);
+        }),
+        _ => {}
+    }
+}
+/// G-CI, a restricted syntax checked on the parsed workflow (YAML), refusing what it cannot
+/// classify: a manual dispatch trigger; read-only permissions at the top and in every job;
+/// every job on a listed GitHub-hosted runner, no reusable workflow; only listed actions; every
+/// checkout of the run's own head (`ref` absent or `${{ github.sha }}`, `repository` absent or
+/// `${{ github.repository }}`); no other checkout or clone in a script; no string anywhere
+/// reading `secrets`, `GITHUB_TOKEN` or `github` beyond the allowed properties. The tested
+/// HEAD is then the run's `head_sha`, which the receipt reads. Every failing check is named.
 pub fn ci_workflow_ok(text: &str) -> Result<()> {
     let refuse = |why: String| anyhow::anyhow!("RUNNER_UNPREPARED: prototype workflow: {why}");
     let docs = yaml_rust2::YamlLoader::load_from_str(text)
@@ -414,43 +469,47 @@ pub fn ci_workflow_ok(text: &str) -> Result<()> {
         if !job.get("permissions").is_none_or(read_only) {
             bad.push(format!("job {name} permissions must be read-only"));
         }
-        let own = |r: &Value| {
-            r.is_null()
-                || r.as_str()
-                    .is_some_and(|r| r.split_whitespace().collect::<String>() == "${{github.sha}}")
-        };
+        if job.get("uses").is_some() {
+            bad.push(format!("job {name} calls a reusable workflow"));
+        }
         for step in job["steps"].as_array().into_iter().flatten() {
-            let checkout = step["uses"]
+            if let Some(uses) = step.get("uses") {
+                let action = uses
+                    .as_str()
+                    .and_then(|u| u.split_once('@'))
+                    .map(|(a, _)| a);
+                if !action.is_some_and(|a| ACTIONS_OK.contains(&a)) {
+                    bad.push(format!("job {name} uses an unlisted action {uses}"));
+                } else if action == Some("actions/checkout") {
+                    let exact = |v: &Value, want: &str| v.is_null() || v == want;
+                    let with = &step["with"];
+                    if !exact(&with["ref"], "${{ github.sha }}")
+                        || !exact(&with["repository"], "${{ github.repository }}")
+                    {
+                        bad.push(format!("job {name} checks out another ref"));
+                    }
+                }
+            }
+            let script = step["run"]
                 .as_str()
-                .is_some_and(|u| u.starts_with("actions/checkout@"));
-            if checkout && !(own(&step["with"]["ref"]) && step["with"]["repository"].is_null()) {
-                bad.push(format!("job {name} checks out another ref"));
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some(c) = CLONES.iter().find(|c| script.contains(*c)) {
+                bad.push(format!("job {name} runs {c}"));
             }
         }
-        if let Some(r) = forbidden(&job.to_string()) {
-            bad.push(format!("job {name} reads {r}"));
-        }
     }
-    let rest = w
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(k, _)| *k != "jobs");
-    if let Some(r) = rest.filter_map(|(_, v)| forbidden(&v.to_string())).next() {
-        bad.push(format!("the workflow reads {r}"));
+    let mut all = vec![];
+    strings(&w, &mut all);
+    for read in all.iter().filter_map(|s| forbidden(s)) {
+        bad.push(format!("the workflow reads {read}"));
     }
-    bad.dedup();
+    let mut seen = std::collections::BTreeSet::new();
+    bad.retain(|b| seen.insert(b.clone()));
     ensure!(bad.is_empty(), refuse(bad.join("; ")));
     Ok(())
-}
-/// The first `secrets` or `github.token` read by an expression in `text`.
-fn forbidden(text: &str) -> Option<String> {
-    expression_refs(text).into_iter().find(|r| {
-        r == "secrets"
-            || r.starts_with("secrets.")
-            || r == "github.token"
-            || r.starts_with("github.token.")
-    })
 }
 /// The parsed YAML as JSON values (keys as text), for the structural checks.
 fn json(y: &yaml_rust2::Yaml) -> Value {

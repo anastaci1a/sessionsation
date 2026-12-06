@@ -18,9 +18,9 @@
     "doc_bytes:docs/architecture.md": { "value": 7740 },
     "doc_bytes:docs/changelog.md": { "value": 22116 },
     "doc_bytes:docs/cli.md": { "value": 19151 },
-    "doc_bytes:docs/contract.md": { "value": 258221 },
+    "doc_bytes:docs/contract.md": { "value": 258297 },
     "doc_bytes:docs/operations.md": { "value": 23928 },
-    "doc_bytes_total": { "value": 344880 },
+    "doc_bytes_total": { "value": 344956 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "duration_literals": { "value": 190 },
     "env_scrub_sites": { "value": 42 },
@@ -106,7 +106,7 @@
     "spawn_sites": { "value": 61 },
     "sqlite_allow_markers": { "value": 0 },
     "sqlite_opens": { "value": 9 },
-    "src_lines": { "value": 87473 },
+    "src_lines": { "value": 87532 },
     "stale_target_literals": { "value": 62 },
     "state_view_allow_markers": { "value": 0 },
     "tmux_allow_markers": { "value": 0 },
@@ -127,12 +127,12 @@
     "doc_bytes:docs/architecture.md": { "value": 8000 },
     "doc_bytes:docs/changelog.md": { "value": 22116 },
     "doc_bytes:docs/cli.md": { "value": 20000 },
-    "doc_bytes:docs/contract.md": { "value": 258221 },
+    "doc_bytes:docs/contract.md": { "value": 258297 },
     "doc_bytes:docs/operations.md": { "value": 24200 },
-    "doc_bytes_total": { "value": 344880 },
+    "doc_bytes_total": { "value": 344956 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "inline_test_lines": { "value": 0 },
-    "src_lines": { "value": 87473 }
+    "src_lines": { "value": 87532 }
   },
   "ledger": [
     {
@@ -3501,6 +3501,64 @@
       "agreed_by": {
         "who": "lead",
         "ref": "custody-yaml-0555"
+      }
+    },
+    {
+      "counter": "doc_bytes:docs/contract.md",
+      "by": 76,
+      "reason": "contract 1.77.0: the CI paragraph names the restricted syntax",
+      "considered": "n/a",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "cap:doc_bytes:docs/contract.md",
+      "by": 76,
+      "reason": "contract 1.77.0: the CI paragraph names the restricted syntax",
+      "considered": "the paragraph was rewritten, not extended",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-12-ci-0645"
+      }
+    },
+    {
+      "counter": "doc_bytes_total",
+      "by": 76,
+      "reason": "contract 1.77.0: the CI paragraph names the restricted syntax",
+      "considered": "n/a",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "cap:doc_bytes_total",
+      "by": 76,
+      "reason": "contract 1.77.0: the CI paragraph names the restricted syntax",
+      "considered": "the paragraph was rewritten, not extended",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-12-ci-0645"
+      }
+    },
+    {
+      "counter": "src_lines",
+      "by": 59,
+      "reason": "one signed raise at the measured floor: the restricted-syntax workflow scanner (one lexer, data-driven rules, action allowlist, clone refusal) and the table-driven workflow pin",
+      "considered": "the ad hoc expression scanner was removed in the same change",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-12-ci-0645"
+      }
+    },
+    {
+      "counter": "cap:src_lines",
+      "by": 59,
+      "reason": "one signed raise at the measured floor: the restricted-syntax workflow scanner (one lexer, data-driven rules, action allowlist, clone refusal) and the table-driven workflow pin",
+      "considered": "the ad hoc expression scanner was removed in the same change",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-12-ci-0645"
       }
     }
   ],

@@ -1284,6 +1284,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       checks: none
@@ -1291,46 +1292,69 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
+          repository: ${{ github.repository }}
+      - uses: actions/setup-java@v4
       - run: test \"$(git rev-parse HEAD)\" = \"${{ github.sha }}\" && ./gradlew test
         env:
-          NOTE: 'secrets. in a literal is text, not a context'
           BUILD_ONLY: ${{ inputs.build_only }}
+          RUN: ${{ github.run_id }}
 ";
 #[test]
 fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
     use agent::runner::ci_workflow_ok;
     ci_workflow_ok(GOOD_WORKFLOW).unwrap();
+    let env = "BUILD_ONLY: ${{ inputs.build_only }}";
     for (from, to, why) in [
+        // secrets, in any form and in any string (an `if:` is an expression without ${{ }}).
+        (env, "KEY: ${{ secrets.LASTFM_API_KEY }}", "secrets.X"),
+        (env, "KEY: ${{ secrets['LASTFM_API_KEY'] }}", "secrets['X']"),
+        (env, "KEY: ${{ toJSON(secrets) }}", "toJSON(secrets)"),
+        (env, "KEY: ${{ SECRETS.X }}", "any case"),
+        (
+            "if: github.event_name == 'workflow_dispatch'",
+            "if: secrets.X != ''",
+            "an implicit if: expression",
+        ),
+        (
+            env,
+            "KEY: \"don't ${{ secrets.X }}\"",
+            "a quote cannot hide it",
+        ),
+        (env, "${{ secrets.X }}: v", "a key"),
+        // github beyond the allowed properties, and the token by name.
+        (env, "KEY: ${{ github.token }}", "github.token"),
+        (env, "KEY: ${{ github['token'] }}", "github['token']"),
+        (env, "KEY: ${{ toJSON(github) }}", "toJSON(github)"),
+        (env, "GITHUB_TOKEN: x", "env GITHUB_TOKEN"),
+        (env, "KEY: $github_token", "any case of the token name"),
+        // checkout and clone forms.
+        (
+            "ref: ${{ github.sha }}",
+            "ref: ${{ inputs.sha }}",
+            "checkout ref ${{ inputs.sha }}",
+        ),
         (
             "ref: ${{ github.sha }}",
             "ref: main",
             "checkout of another ref",
         ),
         (
-            "ref: ${{ github.sha }}",
+            "repository: ${{ github.repository }}",
             "repository: x/y",
             "another repository",
         ),
         (
-            "BUILD_ONLY: ${{ inputs.build_only }}",
-            "KEY: ${{ secrets.LASTFM_API_KEY }}",
-            "a secret",
+            "./gradlew test",
+            "git fetch origin && ./gradlew test",
+            "run: git fetch",
         ),
+        ("./gradlew test", "gh repo clone x/y", "gh repo clone"),
         (
-            "BUILD_ONLY: ${{ inputs.build_only }}",
-            "KEY: ${{ toJSON(secrets) }}",
-            "the whole secrets context",
+            "actions/setup-java@v4",
+            "someone/clone-action@v1",
+            "an unlisted action",
         ),
-        (
-            "BUILD_ONLY: ${{ inputs.build_only }}",
-            "KEY: ${{ github['token'] }}",
-            "the token by index",
-        ),
-        (
-            "BUILD_ONLY: ${{ inputs.build_only }}",
-            "KEY: ${{ github.token }}",
-            "the token",
-        ),
+        // permissions, trigger and runners.
         (
             "permissions:\n  contents: read\njobs",
             "permissions:\n  contents: write\njobs",
@@ -1343,11 +1367,6 @@ fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
             "permissions missing",
         ),
         ("  workflow_dispatch:", "  push:", "no dispatch"),
-        (
-            "runs-on: ubuntu-24.04",
-            "runs-on: ubuntu-24.04-custom",
-            "an unlisted label",
-        ),
         (
             "runs-on: ubuntu-24.04",
             "runs-on: self-hosted",
@@ -1364,6 +1383,35 @@ fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
         assert_ne!(bad, GOOD_WORKFLOW, "{why}");
         let e = ci_workflow_ok(&bad).unwrap_err().to_string();
         assert!(e.starts_with("RUNNER_UNPREPARED"), "{why}: {e}");
+    }
+    // Accepted forms of each class: allowed github properties, the own repository, listed
+    // actions, a git command that does not move HEAD.
+    for (from, to, why) in [
+        (
+            env,
+            "KEY: ${{ github.event.inputs.build_only }}",
+            "github.event",
+        ),
+        ("ref: ${{ github.sha }}\n", "", "checkout with no ref"),
+        (
+            "          repository: ${{ github.repository }}\n",
+            "",
+            "checkout with no repository",
+        ),
+        (
+            "./gradlew test",
+            "git log -1 && ./gradlew test",
+            "a git command that moves nothing",
+        ),
+        (
+            "actions/setup-java@v4",
+            "gradle/actions/setup-gradle@v4",
+            "a listed action",
+        ),
+    ] {
+        let ok = GOOD_WORKFLOW.replace(from, to);
+        assert_ne!(ok, GOOD_WORKFLOW, "{why}");
+        ci_workflow_ok(&ok).unwrap_or_else(|e| panic!("{why}: {e}"));
     }
 }
 
@@ -1404,7 +1452,7 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
     root_json(
         &f.paths.root.join("runner/targets.json"),
         &json!({"ci":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"lead_only":true,
-            "allow":["revalidate","receipt","*"],"repo":"o/r","workflow":".github/workflows/prototype.yml"}}),
+            "allow":["revalidate","receipt","*"],"repo":"o/r"}}),
     );
     // LEAD: this test process is the root attachment of the policy's lead session.
     let me = std::process::id();
