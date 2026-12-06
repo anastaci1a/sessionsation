@@ -22,7 +22,7 @@ fn events(leaf: &Path, populated: u8) {
     .unwrap();
 }
 fn launch(paths: &Paths) -> Launch {
-    crate::record::load(&record(paths, "s1").unwrap()).unwrap()
+    crate::record::load(&record(paths, "s1", me()).unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -64,7 +64,7 @@ async fn another_generation_or_a_leftover_leaf_never_proves_the_target_closed() 
         None
     );
     let reap = reap_at(&root, &paths, "s1", None).await;
-    assert_eq!(reap["reason"], "REAP_UNPROVEN", "{reap}");
+    assert_eq!(reap["reason"], "REAP_UNBOUND", "{reap}");
     assert_eq!(
         fs::read_to_string(leaf.join("cgroup.kill")).ok(),
         None,
@@ -81,6 +81,60 @@ async fn another_generation_or_a_leftover_leaf_never_proves_the_target_closed() 
         (Some("failed"), Some("REAP_UNPROVEN"))
     );
     assert!(fs::read_to_string(leftover.join("cgroup.kill")).is_err());
+}
+
+#[test]
+fn a_stop_binds_its_own_launch_and_never_the_newest_one() {
+    let (_t, paths, _root) = setup();
+    for id in [(11, 11), (12, 12)] {
+        let launch = Launch {
+            pid: id.0,
+            start: id.1,
+            scope: "leaf".into(),
+            tagged: false,
+            closed: None,
+        };
+        crate::record::store(&record(&paths, "s1", id).unwrap(), &launch).unwrap();
+    }
+    // Both leaders exited: the first launch's stop binds the first, never the newest.
+    assert_eq!(bind(&paths, "s1", Some((11, 11))), Some((11, 11)));
+    assert_eq!(bind(&paths, "s1", None), None);
+    assert_eq!(
+        bind(&paths, "s1", Some((13, 13))),
+        None,
+        "unknown to every record: unbound"
+    );
+    assert_eq!(
+        bind(&paths, "s2", Some((13, 13))),
+        Some((13, 13)),
+        "no records: before 1.78"
+    );
+}
+
+#[test]
+fn a_failed_reap_error_carries_the_retirement_echo() {
+    let request = crate::external::retire::StopRequest {
+        id: "stop-1".into(),
+        echo: json!({"id":"R","op":"stop-1"}),
+        launch: None,
+        reconcile: false,
+    };
+    let failed = reap_value("failed", Some("STOP_REAP_TIMEOUT"), None);
+    let error = crate::external::STOP_REQUEST
+        .sync_scope(request, || checked("stop-1", failed))
+        .unwrap_err();
+    let n = error
+        .downcast_ref::<crate::session_model::NotConfirmed>()
+        .unwrap();
+    assert_eq!(n.code, "STOP_REAP_TIMEOUT");
+    assert_eq!(
+        (
+            n.operation["id"].as_str(),
+            n.operation["retirement"]["id"].as_str()
+        ),
+        (Some("stop-1"), Some("R"))
+    );
+    assert_eq!(n.operation["reap"]["reason"], "STOP_REAP_TIMEOUT");
 }
 
 #[tokio::test]
@@ -117,7 +171,7 @@ async fn a_still_populated_leaf_fails_bound_and_replays_check_the_proof_first() 
 #[tokio::test]
 async fn unconfined_is_only_a_recorded_launch_and_an_unrecorded_launch_fails() {
     let (_t, paths, root) = setup();
-    let reap = reap_at(&root, &paths, "s1", None).await; // no launch record: before 1.78
+    let reap = reap_at(&root, &paths, "s1", Some((5, 5))).await; // no launch record: before 1.78
     assert_eq!(
         (reap["state"].as_str(), reap["reason"].as_str()),
         (Some("unconfined"), Some("PRE_1_78_LAUNCH"))
@@ -208,7 +262,8 @@ impl Host {
             tagged,
             closed: None,
         };
-        crate::record::store(&record(&self.paths, session).unwrap(), &launch).unwrap();
+        let id = (launch.pid, launch.start);
+        crate::record::store(&record(&self.paths, session, id).unwrap(), &launch).unwrap();
     }
     fn members(&self, cgroup: &str) -> Vec<u32> {
         let procs =
@@ -393,4 +448,30 @@ async fn host_gated_a_stop_kills_only_its_own_generation_of_the_session() {
         "the other generation's process was killed"
     );
     assert!(h.root.join("sessionsation/s7/11-11").exists());
+}
+
+/// Two launches of one session, both leaders exited, both with surviving descendants: the
+/// stop of the first reaps only its leaf; the second's descendants survive.
+#[tokio::test]
+#[ignore = "host-gated: root and a writable cgroup2 mount; SESSIONSATION_HOST_CGROUP=1"]
+async fn host_gated_retiring_the_first_of_two_exited_launches_reaps_only_it() {
+    let mut h = Host::new();
+    h.spawn("sessionsation/s8/30-30", "(setsid sleep 600 &); exit 0");
+    h.spawn("sessionsation/s8/31-31", "(setsid sleep 600 &); exit 0");
+    std::thread::sleep(Duration::from_millis(300));
+    let (first, second) = (
+        h.members("sessionsation/s8/30-30"),
+        h.members("sessionsation/s8/31-31"),
+    );
+    assert_eq!((first.len(), second.len()), (1, 1), "{first:?} {second:?}");
+    h.launched("s8", "30-30", false, "leaf");
+    h.launched("s8", "31-31", false, "leaf"); // the newest launch record
+    let bound = bind(&h.paths, "s8", Some((30, 30)));
+    assert_eq!(bound, Some((30, 30)));
+    assert_eq!(
+        reap_at(&h.root, &h.paths, "s8", bound).await["state"],
+        "closed"
+    );
+    assert!(!alive(first[0]), "the first launch's descendant was reaped");
+    assert!(alive(second[0]), "the second launch's descendant survives");
 }

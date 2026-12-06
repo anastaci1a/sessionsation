@@ -12,6 +12,8 @@ struct Index {
     generation: String,
     /// The process (pid, start) attached when R began (None: none ran).
     attachment: Option<(u32, u64)>,
+    /// The launch (pid, start) R stops, bound at its first admission; every stop of R reaps it.
+    launch: Option<(u32, u64)>,
     ops: Vec<Entry>,
 }
 #[derive(Serialize, Deserialize)]
@@ -36,6 +38,11 @@ struct Record {
 pub(crate) struct StopRequest {
     pub id: String,
     pub echo: Value,
+    /// The launch R stops (see `Index::launch`).
+    pub launch: Option<(u32, u64)>,
+    /// The provider may already have this stop (`dispatched_uncertain`, its claimant gone):
+    /// reconcile the effect, never call the provider again.
+    pub reconcile: bool,
 }
 pub(crate) enum Admission {
     /// An op of R this request names: its current state (`replayed` is added by the caller).
@@ -50,6 +57,8 @@ pub(crate) struct Caller<'a> {
     pub attachment: Option<(u32, u64)>,
     /// This request's own process (pid, start): the dispatch owner.
     pub owner: (u32, u64),
+    /// The launch the attached process belongs to (`reap::bind`), bound into a new R.
+    pub launch: Option<(u32, u64)>,
 }
 const MISMATCH: &str = "STOP_SUCCESSION_MISMATCH";
 fn dir(paths: &Paths) -> Result<PathBuf> {
@@ -69,22 +78,23 @@ fn child_id(retirement: &str, succeeds: Option<&str>) -> String {
 fn settled_failed(phase: &str) -> bool {
     matches!(phase, "failed" | "cancelled" | "recovered")
 }
-/// Claim stop `id` for `retirement`: the claim file is created exclusively, so one stop has
-/// one retirement for good. Ok(false) when another retirement owns it.
+/// Claim stop `id` for `retirement` (under the succession lock): the complete claim is written
+/// to a temporary file and linked into place, so a claim is never published empty; one stop has
+/// one retirement for good. A claim without its final newline (an interrupted older writer) is
+/// recovered as unowned. Ok(false) when another retirement owns it.
 fn claim(paths: &Paths, retirement: &str, id: &str) -> Result<bool> {
     validate_name(id)?;
-    let path = dir(paths)?.join("claims").join(id);
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut file) => {
-            std::io::Write::write_all(&mut file, retirement.as_bytes())?;
-            file.sync_all()?;
-            Ok(true)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(fs::read_to_string(&path)? == retirement)
-        }
-        Err(e) => Err(e.into()),
+    let claims = dir(paths)?.join("claims");
+    let path = claims.join(id);
+    if let Ok(owner) = fs::read_to_string(&path)
+        && let Some(owner) = owner.strip_suffix('\n')
+    {
+        return Ok(owner == retirement);
     }
+    let tmp = claims.join(format!(".{id}.{}", std::process::id()));
+    crate::paths::atomic_write(&tmp, format!("{retirement}\n").as_bytes())?;
+    fs::rename(&tmp, &path)?; // replaces only an incomplete claim (complete ones returned above)
+    Ok(true)
 }
 /// Admit a retirement stop. `lookup` reads an op's current public value (its handoff job,
 /// else its record's settled result); None for an unknown op or a record still `dispatching`.
@@ -102,6 +112,7 @@ pub(crate) fn admit(
         session: caller.session.into(),
         generation: caller.generation.into(),
         attachment: caller.attachment,
+        launch: caller.launch,
         ops: vec![],
     });
     // Another process attached since R began is a later generation, never this retirement's.
@@ -113,16 +124,25 @@ pub(crate) fn admit(
         index.generation,
         index.attachment
     );
-    let echo = |id: &str, succeeds: Option<&str>| json!({"id":retirement,"op":id,"succeeds":succeeds,"session":caller.session,"generation":caller.generation});
+    // The binding: `dispatched` for a stop R made, `imported` for a predecessor R bound.
+    let echo = |id: &str, succeeds: Option<&str>| {
+        let binding = ["imported", "dispatched"][usize::from(id == child_id(retirement, succeeds))];
+        json!({"id":retirement,"op":id,"succeeds":succeeds,"binding":binding,"session":caller.session,"generation":caller.generation})
+    };
+    let launch = index.launch;
+    let request = |id: &str, succeeds: Option<&str>| StopRequest {
+        id: id.into(),
+        echo: echo(id, succeeds),
+        launch,
+        reconcile: false,
+    };
     // Rule 1, child first: the op this request names, even after a later successor.
     if let Some(child) = index.ops.iter().find(|e| e.succeeds.as_deref() == succeeds) {
-        let request = StopRequest {
-            id: child.id.clone(),
-            echo: echo(&child.id, child.succeeds.as_deref()),
-        };
+        let request = request(&child.id, child.succeeds.as_deref());
         return match lookup(&child.id)? {
             Some(mut v) => {
                 v["latest"] = json!(index.ops.last().map(|e| &e.id));
+                (v["id"], v["retirement"]) = (json!(request.id), request.echo);
                 Ok(Admission::Replay(v))
             }
             // The index-before-record cut, or a record whose claimant is gone: resume that id.
@@ -167,6 +187,8 @@ pub(crate) fn admit(
             if phase == "complete" {
                 let mut v = prior;
                 v["already_stopped"] = json!(true);
+                let entry = index.ops.iter().find(|e| e.id == p);
+                v["retirement"] = echo(p, entry.and_then(|e| e.succeeds.as_deref()));
                 return Ok(Admission::Replay(v));
             }
             ensure!(
@@ -186,15 +208,11 @@ pub(crate) fn admit(
         succeeds: succeeds.map(str::to_owned),
     });
     crate::record::store(&index_path, &index)?; // the index before the record
-    let request = StopRequest {
-        echo: echo(&id, succeeds),
-        id,
-    };
-    dispatch(paths, request, caller)
+    dispatch(paths, request(&id, succeeds), caller)
 }
 /// Claim `request`'s dispatch for this caller under the succession lock: write its record
 /// (or take over one whose claimant is gone); a live claimant's stop is in progress.
-fn dispatch(paths: &Paths, request: StopRequest, caller: &Caller) -> Result<Admission> {
+fn dispatch(paths: &Paths, mut request: StopRequest, caller: &Caller) -> Result<Admission> {
     let path = record_path(paths, &request.id)?;
     let record = match crate::record::load::<Record>(&path) {
         Some(record) => {
@@ -206,6 +224,7 @@ fn dispatch(paths: &Paths, request: StopRequest, caller: &Caller) -> Result<Admi
                 "SESSION_OPERATION_IN_PROGRESS: operation {} (stop, phase dispatching) is being dispatched by process {owner:?}; retry when it finishes",
                 request.id
             );
+            request.reconcile = record.phase == UNCERTAIN;
             Record {
                 owner: Some(caller.owner),
                 ..record
@@ -252,12 +271,40 @@ pub(crate) fn settle(
     (record.result, record.owner) = (result, None);
     crate::record::store(&path, &record)
 }
-/// The settled result of a stop record (None while `dispatching`).
+/// The settled result of a stop record (None while it is unsettled).
 pub(crate) fn recorded(paths: &Paths, id: &str) -> Result<Option<Value>> {
     let record = crate::record::load::<Record>(&record_path(paths, id)?);
-    Ok(record
-        .filter(|r| r.phase != "dispatching")
-        .map(|r| r.result))
+    let settled = record.filter(|r| !matches!(r.phase.as_str(), "dispatching" | UNCERTAIN));
+    Ok(settled.map(|r| r.result))
+}
+const UNCERTAIN: &str = "dispatched_uncertain";
+/// Right before a synchronous stop calls its provider: durably mark the record
+/// `dispatched_uncertain`, so a claimant that dies after the call is never followed by a
+/// second call. A reconciling request refuses the call: the stop's effect is observed instead.
+pub(crate) fn provider_call(paths: &Paths) -> Result<()> {
+    let Ok(request) = STOP_REQUEST.try_with(Clone::clone) else {
+        return Ok(());
+    };
+    ensure!(
+        !request.reconcile,
+        "STOP_OUTCOME_UNCERTAIN: stop {} may already have reached the provider and its process still runs; nothing was sent again; retry once it exits",
+        request.id
+    );
+    let path = record_path(paths, &request.id)?;
+    let mut record = crate::record::load::<Record>(&path).context("stop record missing")?;
+    record.phase = UNCERTAIN.into();
+    crate::record::store(&path, &record)
+}
+/// The launch a retirement stop reaps (None outside a retirement).
+pub(crate) fn launch() -> Option<Option<(u32, u64)>> {
+    STOP_REQUEST.try_with(|r| r.launch).ok()
+}
+/// `v` with the indexed echo of the retirement stop this request runs (its id and binding).
+pub(crate) fn echoed(mut v: Value) -> Value {
+    if let Ok(request) = STOP_REQUEST.try_with(Clone::clone) {
+        (v["id"], v["retirement"]) = (json!(request.id), request.echo);
+    }
+    v
 }
 /// The public id of the stop this request runs: the admitted id of a retirement stop.
 pub(crate) fn public_id() -> String {

@@ -136,5 +136,10 @@ fi
 printf '{"pid":%s,"sessionId":"%s","cwd":"%s","startedAt":%s,"procStart":"%s","version":"2.1.312","kind":"interactive","name":"%s","nameSource":"flag","status":"busy","updatedAt":%s}\n' \
   "$$" "$session" "$PWD" "$(now_ms)" "$start" "$name" "$(now_ms)" > "$home/sessions/$$.json"
 printf 'x' > "$home/sessions/$$.fixture.key"
-chmod 000 "$home/sessions/$$.fixture.key"
+chmod 000 "$home/sessions/$.fixture.key"
+# fake-term-delay: count each SIGTERM in fake-term-count (the provider boundary) and exit
+# only that many seconds later.
+if [ -f "$home/fake-term-delay" ]; then
+  trap 'echo TERM >> "$home/fake-term-count"; sleep "$(cat "$home/fake-term-delay")"; exit 143' TERM
+fi
 while :; do sleep 1; done

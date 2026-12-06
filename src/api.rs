@@ -2237,8 +2237,8 @@ pub fn capabilities() -> Value {
             "then":"the provider read's new future resets_at, or 0% with resets_at null and starts_on_first_use:true for a window that has not started"}});
     value["live_activity"] = json!({"since_revision":37,"version":1,"field":"sessions[].live_activity","providers":["codex","claude","gemini","antigravity"],"claude_gemini_antigravity_since_contract":"1.42.0","states":["working","idle","turn_ended","blocked","error","unknown"],"native_sources":{"claude":["native_registry","transcript_tail"],"gemini":["transcript_tail"],"antigravity":["transcript_tail"]},"error_text":"provider turn-error text, bounded to 300 characters, only with state error","cached_state":true,"source":"app_server_thread_status_else_rollout_tail"});
     value["stop"] = json!({"succession":{"since_contract":"1.78.0","args":["--retirement","--succeeds"],"echo":"retirement","replayed":"api stop responses only",
-        "errors":["STOP_SUCCESSION_MISMATCH","SESSION_OPERATION_IN_PROGRESS"]},"reap":{"since_contract":"1.78.0","states":["closed","failed","unconfined"],
-        "failed":["STOP_REAP_TIMEOUT","REAP_REPOPULATED","REAP_UNPROVEN"],"unconfined":["PRE_1_78_LAUNCH","SHARED_SERVER","NO_CGROUP2"],
+        "errors":["STOP_SUCCESSION_MISMATCH","SESSION_OPERATION_IN_PROGRESS","STOP_OUTCOME_UNCERTAIN"],"bindings":["dispatched","imported"]},"reap":{"since_contract":"1.78.0","states":["closed","failed","unconfined"],
+        "failed":["STOP_REAP_TIMEOUT","REAP_REPOPULATED","REAP_UNPROVEN","REAP_UNBOUND"],"unconfined":["PRE_1_78_LAUNCH","SHARED_SERVER","NO_CGROUP2"],
         "boundaries":["sandbox","root_payload"],"proves_closed":"state closed with boundary sandbox"}});
     value["pending_operations"] = json!({"since_revision":37,"field":"sessions[].pending_operations","kinds":["stop","pause","switch","restart"],"stop_wait_expiry_seconds":external::TERMINATE_WAIT_SECONDS});
     value["native_send_checks"] = json!({"since_revision":37,"version":1,"commands":["send"],"modes":["submit","queue"],"providers":["codex"],"readiness_wait_seconds":20,"consumption_wait_seconds":8,"unconsumed_input":"removed_and_failed:input_not_consumed","unproven_input":"delivery_unknown:consumption_unverified","failed_turn_accepts_input":true});
@@ -3438,14 +3438,16 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
     let lookup = |id: &str| stop_lookup(paths, id);
     let current = catalog::find(paths, session)?;
     let me = std::process::id();
+    let attachment = current
+        .attachment
+        .as_ref()
+        .map(|a| (a.pid, a.process_start));
     let caller = external::retire::Caller {
         session,
         generation: expected_generation,
-        attachment: current
-            .attachment
-            .as_ref()
-            .map(|a| (a.pid, a.process_start)),
+        attachment,
         owner: (me, external::process_start(me)?),
+        launch: external::reap::bind(paths, session, attachment),
     };
     match external::retire::admit(paths, retirement, succeeds.as_deref(), &caller, lookup)? {
         external::retire::Admission::Replay(mut v) => {
@@ -3467,9 +3469,12 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
             let run = run_resolved(paths, command, discarded);
             let out = external::STOP_REQUEST.scope(request.clone(), run).await;
             if let Err(e) = &out {
+                // An uncertain outcome stays unsettled: a later request reconciles it.
                 let operation = e.downcast_ref::<crate::session_model::NotConfirmed>();
                 let failure = (format!("{e:#}"), operation.map(|n| n.operation.clone()));
-                external::retire::settle(paths, &request, Err(failure))?;
+                if !failure.0.starts_with("STOP_OUTCOME_UNCERTAIN") {
+                    external::retire::settle(paths, &request, Err(failure))?;
+                }
             }
             out
         }
@@ -4713,7 +4718,9 @@ async fn stop_antigravity(
     let _lock = crate::external::conversation_lock(paths, &s.conversation_id)?;
     let (home, conversation) = (account.home.clone(), s.conversation_id.clone());
     let target = observation.pid.zip(observation.process_start);
-    let bound = external::reap::bind(paths, &s.id, target);
+    let launch = external::retire::launch();
+    let bound = launch.unwrap_or_else(|| external::reap::bind(paths, &s.id, target));
+    external::retire::provider_call(paths)?;
     let stopped = tokio::task::spawn_blocking(move || {
         provider::antigravity::stop(
             &home,
@@ -4792,7 +4799,9 @@ async fn stop_claude(paths: &Paths, id: &str, generation: &str, keep_pane: bool)
     let account = native::account(paths, ProviderId::Claude, &s.account)?;
     let _lock = crate::external::conversation_lock(paths, &s.conversation_id)?;
     let (home, conversation) = (account.home.clone(), s.conversation_id.clone());
-    let bound = external::reap::bind(paths, &s.id, Some(expected));
+    let launch = external::retire::launch();
+    let bound = launch.unwrap_or_else(|| external::reap::bind(paths, &s.id, Some(expected)));
+    external::retire::provider_call(paths)?;
     let stopped = tokio::task::spawn_blocking(move || {
         claude::stop::stop(
             &home,
@@ -4908,7 +4917,8 @@ async fn already_stopped(paths: &Paths, s: &catalog::Session, keep_pane: bool) -
         });
     // 1.78.0: what the stopped generation left behind is reaped too.
     let target = s.attachment.as_ref().map(|a| (a.pid, a.process_start));
-    let bound = external::reap::bind(paths, &s.id, target);
+    let launch = external::retire::launch();
+    let bound = launch.unwrap_or_else(|| external::reap::bind(paths, &s.id, target));
     let id = external::retire::public_id();
     let reap = external::reap::checked(&id, external::reap::reap(paths, &s.id, bound).await)?;
     let (pane_closed, pane_close_reason) = close_stopped_pane(paths, keep_pane, pane).await?;

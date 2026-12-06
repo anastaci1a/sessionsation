@@ -28,6 +28,7 @@ fn caller(owner: (u32, u64)) -> Caller<'static> {
         generation: "g1",
         attachment: Some(PID),
         owner,
+        launch: Some(PID),
     }
 }
 impl Stops {
@@ -92,7 +93,7 @@ fn refused(a: Result<Admission>, code: &str) {
 fn a_live_synchronous_request_and_a_replay_reach_the_provider_once() {
     let s = Stops::new();
     let first = dispatched(s.stop("R", None, &caller(me())).unwrap());
-    let echo = json!({"id":"R","op":first.id,"succeeds":null,"session":"s1","generation":"g1"});
+    let echo = json!({"id":"R","op":first.id,"succeeds":null,"binding":"dispatched","session":"s1","generation":"g1"});
     assert_eq!(first.echo, echo);
     // A lost acknowledgement while the first request still runs: in progress, no invocation.
     refused(
@@ -266,4 +267,73 @@ fn two_retirements_claiming_one_predecessor_concurrently_leave_one_owner() {
         })
         .count();
     assert_eq!((won, lost), (1, 1), "{results:?}");
+}
+
+#[test]
+fn a_claim_cut_between_create_and_write_is_recovered_not_owned() {
+    let s = Stops::new();
+    s.job("saved", "failed");
+    let claims = s
+        .paths
+        .root
+        .join(crate::layout::STOP_RETIREMENTS)
+        .join("claims");
+    fs::create_dir_all(&claims).unwrap();
+    for leftover in ["", "R"] {
+        // An older writer created the claim and died before (or while) writing it.
+        fs::write(claims.join("saved"), leftover).unwrap();
+        assert!(
+            claim(&s.paths, "R", "saved").unwrap(),
+            "{leftover:?} is recovered"
+        );
+        assert_eq!(fs::read_to_string(claims.join("saved")).unwrap(), "R\n");
+    }
+    assert!(
+        !claim(&s.paths, "R2", "saved").unwrap(),
+        "a complete claim has one owner"
+    );
+    let names: Vec<_> = fs::read_dir(&claims)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(names.len(), 1, "no temporary claim is left: {names:?}");
+}
+
+#[test]
+fn an_uncertain_dispatch_is_reconciled_never_sent_again() {
+    let s = Stops::new();
+    let first = dispatched(s.stop("R", None, &caller(me())).unwrap());
+    // The provider may have the stop: marked before the call, then the claimant dies.
+    STOP_REQUEST
+        .sync_scope(first.clone(), || provider_call(&s.paths))
+        .unwrap();
+    let path = record_path(&s.paths, &first.id).unwrap();
+    let mut record: Record = crate::record::load(&path).unwrap();
+    assert_eq!(record.phase, UNCERTAIN);
+    record.owner = Some(gone());
+    crate::record::store(&path, &record).unwrap();
+    let again = dispatched(s.admit("R", None, &caller(me())).unwrap());
+    assert!(again.reconcile && again.id == first.id);
+    let call = STOP_REQUEST.sync_scope(again, || provider_call(&s.paths));
+    assert!(
+        call.unwrap_err()
+            .to_string()
+            .starts_with("STOP_OUTCOME_UNCERTAIN")
+    );
+}
+
+#[test]
+fn replaying_an_imported_predecessor_carries_the_indexed_echo() {
+    let s = Stops::new();
+    s.job("saved", "failed");
+    let successor = dispatched(s.stop("R", Some("saved"), &caller(me())).unwrap());
+    assert_eq!(successor.echo["binding"], "dispatched");
+    let v = replayed(s.stop("R", None, &caller(me())).unwrap()); // R's first entry: the import
+    let echo = json!({"id":"R","op":"saved","succeeds":null,"binding":"imported","session":"s1","generation":"g1"});
+    assert_eq!(
+        (v["id"].as_str(), &v["retirement"]),
+        (Some("saved"), &echo),
+        "{v}"
+    );
 }

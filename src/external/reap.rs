@@ -29,11 +29,12 @@ fn leaf_of(root: &Path, session: &str, (pid, start): (u32, u64)) -> PathBuf {
         .join(session)
         .join(format!("{pid}-{start}"))
 }
-fn record(paths: &Paths, session: &str) -> Result<PathBuf> {
+/// One record per launch: `operations/generations/<session>/<pid>-<start>.json`.
+fn record(paths: &Paths, session: &str, (pid, start): (u32, u64)) -> Result<PathBuf> {
     validate_name(session)?;
-    let dir = paths.root.join(crate::layout::GENERATIONS);
+    let dir = paths.root.join(crate::layout::GENERATIONS).join(session);
     private_dir(&dir)?;
-    Ok(dir.join(format!("{session}.json")))
+    Ok(dir.join(format!("{pid}-{start}.json")))
 }
 /// The launcher, right before its provider `exec`: record the generation, then join its
 /// leaf (unless `unconfined` names why it has none). A record that cannot be written fails
@@ -72,27 +73,33 @@ fn enter_at(
         tagged,
         closed: None,
     };
-    crate::record::store(&record(paths, session)?, &launch).context("GENERATION_UNRECORDED")
+    let path = record(paths, session, (pid, start))?;
+    crate::record::store(&path, &launch).context("GENERATION_UNRECORDED")
 }
-/// The launch identity a stop of `target` (the attached process) ends, decided before it
-/// signals: the recorded generation when `target` is that process or a live member of its
-/// leaf (a tagged payload), or, when nothing attached runs, when the recorded one is gone too.
+/// The launch a stop of `target` (the attached process) ends, decided before it signals:
+/// the target's own launch record, or (a tagged payload) the recorded launch whose leaf the
+/// target is a live member of. Never another launch: a target known to no record is a launch
+/// before 1.78 when the session has no records at all, else unbound (None).
 pub(crate) fn bind(paths: &Paths, session: &str, target: Option<(u32, u64)>) -> Option<(u32, u64)> {
-    let launch = crate::record::load::<Launch>(&record(paths, session).ok()?)?;
-    let generation = (launch.pid, launch.start);
-    let member = |(pid, start): (u32, u64)| {
-        let leaf = leaf_of(&root(), session, generation);
-        let path = leaf.strip_prefix(MOUNT).ok()?.to_str()?.to_owned();
-        let cgroup = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
-        let same = process_info(pid).ok()?.start_time == start;
-        Some(same && cgroup.trim() == format!("0::/{path}"))
-    };
-    let bound = match target {
-        Some(target) if target == generation => true,
-        Some(target) if alive(target.0, target.1) => member(target) == Some(true),
-        _ => gone(launch.pid, launch.start), // nothing attached runs: only a generation that is gone too
-    };
-    bound.then_some(generation)
+    let (pid, start) = target?;
+    let recorded = |id| record(paths, session, id).is_ok_and(|p| p.exists());
+    if recorded((pid, start)) {
+        return target;
+    }
+    let mount = root().join("sessionsation").join(session);
+    let cgroup = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
+    let leaf = cgroup.and_then(|c| {
+        let path = c.trim().strip_prefix("0::")?.to_owned();
+        let name = Path::new(MOUNT).join(path.trim_start_matches('/'));
+        let (p, s) = name.strip_prefix(&mount).ok()?.to_str()?.split_once('-')?;
+        Some((p.parse().ok()?, s.parse().ok()?))
+    });
+    if let Some(launch) = leaf.filter(|l| alive(pid, start) && recorded(*l)) {
+        return Some(launch);
+    }
+    let any = fs::read_dir(paths.root.join(crate::layout::GENERATIONS).join(session));
+    any.map_or(true, |mut d| d.next().is_none())
+        .then_some((pid, start))
 }
 fn reap_value(state: &str, reason: Option<&str>, leaf: Option<&Path>) -> Value {
     json!({"state":state,"reason":reason,"leaf":leaf,"observed_at":null,"boundary":null})
@@ -110,16 +117,16 @@ pub(crate) async fn reap(paths: &Paths, session: &str, bound: Option<(u32, u64)>
     reap_at(&root(), paths, session, bound).await
 }
 async fn reap_at(root: &Path, paths: &Paths, session: &str, bound: Option<(u32, u64)>) -> Value {
-    let Some(path) = record(paths, session).ok() else {
+    let Some(bound) = bound else {
+        return reap_value("failed", Some("REAP_UNBOUND"), None); // which launch is unknown
+    };
+    let Some(path) = record(paths, session, bound).ok() else {
         return reap_value("failed", Some("REAP_UNPROVEN"), None);
     };
     let Some(mut launch) = crate::record::load::<Launch>(&path) else {
         return reap_value("unconfined", Some("PRE_1_78_LAUNCH"), None);
     };
-    let leaf = leaf_of(root, session, (launch.pid, launch.start));
-    if bound != Some((launch.pid, launch.start)) {
-        return reap_value("failed", Some("REAP_UNPROVEN"), Some(&leaf)); // another generation
-    }
+    let leaf = leaf_of(root, session, bound);
     if let Some(reason) = launch.scope.strip_prefix("unconfined:") {
         return reap_value("unconfined", Some(reason), None);
     }
@@ -159,7 +166,8 @@ async fn reap_at(root: &Path, paths: &Paths, session: &str, bound: Option<(u32, 
 /// `reap` in `error.operation` (the leaf stays, so a successor stop repeats the kill).
 pub(crate) fn checked(id: &str, reap: Value) -> Result<Value> {
     let code = match reap["reason"].as_str() {
-        _ if reap["state"] != "failed" => return Ok(reap),
+        // Unbound: nothing proven and nothing killed; reported, never a stop failure.
+        _ if reap["state"] != "failed" || reap["reason"] == "REAP_UNBOUND" => return Ok(reap),
         Some("STOP_REAP_TIMEOUT") => "STOP_REAP_TIMEOUT",
         Some("REAP_REPOPULATED") => "REAP_REPOPULATED",
         _ => "REAP_UNPROVEN",
@@ -170,7 +178,9 @@ pub(crate) fn checked(id: &str, reap: Value) -> Result<Value> {
             "the stopped generation could not be proven closed ({})",
             reap["leaf"]
         ),
-        operation: json!({"id":id,"kind":"terminate","phase":"failed","reap":reap}),
+        operation: super::retire::echoed(
+            json!({"id":id,"kind":"terminate","phase":"failed","reap":reap}),
+        ),
     }
     .into())
 }

@@ -5240,3 +5240,61 @@ async fn host_gated_public_stop_reaps_its_generation_and_spares_another() {
         std::fs::remove_dir(dir).unwrap();
     }
 }
+
+/// 1.78.0: a retirement stop whose request dies after the provider received its SIGTERM and
+/// before settlement is never sent again: a replay reconciles the effect (uncertain while the
+/// process still runs, then stopped). The fake counts SIGTERMs at the provider boundary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retirement_stop_whose_request_dies_after_the_signal_is_never_sent_again() {
+    let f = fixture().await;
+    let home = claude_account(&f);
+    std::fs::write(home.join("fake-term-delay"), "3").unwrap();
+    let mut child = f
+        .command(&["run", "--account", "claude:personal"])
+        .current_dir(&f.project)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    wait_for("fake claude launch", || {
+        home.join("sessions").join(format!("{pid}.json")).exists()
+    });
+    let conversation = read(&home.join("fake-launch-new"))
+        .lines()
+        .find_map(|l| l.strip_prefix("session="))
+        .unwrap()
+        .to_owned();
+    let s = by_conversation(&f, &conversation);
+    let mut args = vec!["api".to_owned()];
+    args.extend(stop_args(&s));
+    args.extend(["--retirement".into(), "R".into()]);
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    let calls = || read(&home.join("fake-term-count")).lines().count();
+    let mut owner = f
+        .command(&argv)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for("the provider received the stop", || calls() == 1);
+    owner.kill().unwrap(); // the request dies before it settles
+    owner.wait().unwrap();
+    let uncertain = f.run(&argv);
+    let text = String::from_utf8_lossy(&uncertain.stderr);
+    assert!(
+        !uncertain.status.success() && text.contains("STOP_OUTCOME_UNCERTAIN"),
+        "{text}"
+    );
+    child.wait().unwrap(); // the provider's own exit, after its delay
+    let out = f.run(&argv);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["result"]["phase"], "complete", "{v}");
+    assert_eq!(v["result"]["retirement"]["id"], "R", "{v}");
+    let replay: Value = serde_json::from_slice(&f.run(&argv).stdout).unwrap();
+    assert_eq!(
+        (&replay["result"]["id"], &replay["result"]["replayed"]),
+        (&v["result"]["id"], &json!(true))
+    );
+    assert_eq!(calls(), 1, "exactly one provider call across the cut");
+}

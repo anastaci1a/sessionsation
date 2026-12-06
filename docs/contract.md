@@ -1202,13 +1202,15 @@ Every result has the same keys (`capabilities.stop_result`): `id`, `kind`,
 - **Leaf:** each Claude and Antigravity launch joins a cgroup v2 leaf before its provider starts. Every descendant is a member.
 - **Reap:** a stop binds to its launch (session, pid, start) before signalling, kills only that leaf, waits up to 10 s for `populated 0`, then journals the proof.
 - **`reap` field:** every stop result has `{state, reason, leaf, observed_at, boundary}`. `state` is `closed`, `failed` or `unconfined`.
-- **Failed:** `STOP_REAP_TIMEOUT`, `REAP_REPOPULATED` or `REAP_UNPROVEN` fails the stop and keeps the leaf. A missing leaf alone never reads closed.
+- **Failed:** `STOP_REAP_TIMEOUT`, `REAP_REPOPULATED` or `REAP_UNPROVEN` fails the stop and keeps the leaf. `REAP_UNBOUND` (no known launch) proves nothing and kills nothing.
 - **Unconfined:** a launch known to have no leaf: `PRE_1_78_LAUNCH`, `SHARED_SERVER` (untagged Codex tools) or `NO_CGROUP2`.
 - **Boundary:** `sandbox` (tagged) or `root_payload`, which can leave its leaf. Only `closed` with `sandbox` proves the generation closed.
 - **Retirement:** `--retirement R [--succeeds P]` journals one stop per (R, P) before dispatch. A repeat returns that stop with `replayed:true`.
 - **Binding:** R keeps its first session, generation and process. A different one, or a P that is no failed stop of that process free of every retirement, is `STOP_SUCCESSION_MISMATCH`.
 - **Successor:** a later P must be the failed, cancelled or expired latest stop of R. An unsettled P is `SESSION_OPERATION_IN_PROGRESS`.
-- **Echo:** submit, replay and `api operations` carry the indexed `id` and `retirement` `{id, op, succeeds, session, generation}`. `replayed` is on `api stop` only.
+- **Uncertain:** a stop whose request died after its provider call is never sent again. While its process still runs, a repeat is `STOP_OUTCOME_UNCERTAIN`.
+- **Launch:** R binds the launch (pid, start) of its first admission; every stop of R reaps that launch, never a newer one.
+- **Echo:** submit, replay and `api operations` carry the indexed `id` and `retirement` `{id, op, succeeds, binding, session, generation}`. `replayed` is on `api stop` only.
 - **Discovery:** `capabilities.stop.succession` and `capabilities.stop.reap`.
 
 `api restart` (Codex only) replaces the terminal client on its selected account,
