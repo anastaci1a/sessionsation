@@ -2945,9 +2945,14 @@ The `ci` target (`revalidate`, `<sha>`, `receipt <run> <sha>`) dispatches at the
 `ci-<sha>`, created at the candidate, only while the workflow there and on main is the
 validated blob.
 
-That workflow is parsed as YAML in a restricted syntax: read-only
-permissions, listed hosted runners and actions, checkouts of the run's own head only, and no
-string anywhere naming `secrets`, `GITHUB_TOKEN` or an unlisted `github` property.
+That workflow is parsed as YAML in a fail-closed syntax: listed keys only, no anchor, alias,
+tag or merge key; `permissions: {}` exactly and none per job; one listed hosted runner per
+job, no container or services; only the target's exact `path@sha` actions.
+
+Checkouts are of the run's own head without persisted credentials, setup actions do not
+cache, and no string names `secrets`, `GITHUB_TOKEN` or an unlisted `github` property.
+Before tagging, every workflow on main is read: a `push` or `create` trigger that could
+match the tag refuses.
 
 A receipt needs the API's own facts: the run at exactly that sha and tag, completed and
 successful, every job on a hosted runner.

@@ -1272,28 +1272,46 @@ fn append_checks_kind_own_name_and_controls_and_stamps_the_row() {
     assert!(run("refusal\tworker\tx").contains("APPEND_REFUSED"));
 }
 
-/// A trusted workflow as YAML: dispatch at the candidate, own-head checkout, no secrets.
+/// The reviewed `path@sha` pairs (CI-ALLOWLIST.txt), as the targets table carries them.
+const ALLOW: [&str; 9] = [
+    "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+    "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+    "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+    "actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3",
+    "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+    "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830",
+    "actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830",
+    "gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a",
+    "reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d",
+];
+fn allow() -> Vec<String> {
+    ALLOW.iter().map(|a| a.to_string()).collect()
+}
+/// A trusted workflow: dispatch at the candidate, own-head checkout without persisted
+/// credentials, pinned actions, no permissions, no caches, no secrets.
 const GOOD_WORKFLOW: &str = "name: prototype
 on:
   workflow_dispatch:
     inputs:
       build_only:
         type: boolean
-permissions:
-  contents: read
+permissions: {}
 jobs:
   build:
     runs-on: ubuntu-24.04
     if: github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
-      checks: none
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
           repository: ${{ github.repository }}
-      - uses: actions/setup-java@v4
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-disabled: true
       - run: test \"$(git rev-parse HEAD)\" = \"${{ github.sha }}\" && ./gradlew test
         env:
           BUILD_ONLY: ${{ inputs.build_only }}
@@ -1301,11 +1319,13 @@ jobs:
 ";
 #[test]
 fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
-    use agent::runner::ci_workflow_ok;
-    ci_workflow_ok(GOOD_WORKFLOW).unwrap();
+    use agent::workflow::ci_workflow_ok;
+    ci_workflow_ok(GOOD_WORKFLOW, &allow()).unwrap();
     let env = "BUILD_ONLY: ${{ inputs.build_only }}";
+    let checkout = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262";
+    let java = "      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3\n        with:\n          distribution: temurin\n";
     for (from, to, why) in [
-        // secrets, in any form and in any string (an `if:` is an expression without ${{ }}).
+        // Expressions: secrets in any form or case, the token, github beyond the list.
         (env, "KEY: ${{ secrets.LASTFM_API_KEY }}", "secrets.X"),
         (env, "KEY: ${{ secrets['LASTFM_API_KEY'] }}", "secrets['X']"),
         (env, "KEY: ${{ toJSON(secrets) }}", "toJSON(secrets)"),
@@ -1313,7 +1333,7 @@ fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
         (
             "if: github.event_name == 'workflow_dispatch'",
             "if: secrets.X != ''",
-            "an implicit if: expression",
+            "an implicit if:",
         ),
         (
             env,
@@ -1321,98 +1341,251 @@ fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
             "a quote cannot hide it",
         ),
         (env, "${{ secrets.X }}: v", "a key"),
-        // github beyond the allowed properties, and the token by name.
         (env, "KEY: ${{ github.token }}", "github.token"),
         (env, "KEY: ${{ github['token'] }}", "github['token']"),
         (env, "KEY: ${{ toJSON(github) }}", "toJSON(github)"),
         (env, "GITHUB_TOKEN: x", "env GITHUB_TOKEN"),
-        (env, "KEY: $github_token", "any case of the token name"),
-        // checkout and clone forms.
+        // Credentials: exactly no permissions, none per job, no persisted checkout token.
+        ("permissions: {}", "permissions: read-all", "read-all"),
+        (
+            "permissions: {}",
+            "permissions:\n  contents: read",
+            "contents: read",
+        ),
+        ("permissions: {}\n", "", "permissions missing"),
+        (
+            "    runs-on: ubuntu-24.04\n",
+            "    runs-on: ubuntu-24.04\n    permissions: {}\n",
+            "job permissions",
+        ),
+        (
+            "          persist-credentials: false\n",
+            "",
+            "persisted checkout credentials",
+        ),
+        (
+            "persist-credentials: false",
+            "persist-credentials: true",
+            "persist-credentials: true",
+        ),
+        // Checkout ref and repository.
         (
             "ref: ${{ github.sha }}",
             "ref: ${{ inputs.sha }}",
             "checkout ref ${{ inputs.sha }}",
         ),
         (
-            "ref: ${{ github.sha }}",
-            "ref: main",
-            "checkout of another ref",
-        ),
-        (
             "repository: ${{ github.repository }}",
             "repository: x/y",
             "another repository",
         ),
+        // Pinning: exact reviewed path@sha only.
+        (checkout, "actions/checkout@v4", "a tag ref"),
+        (checkout, "actions/checkout@main", "a branch ref"),
         (
-            "./gradlew test",
-            "git fetch origin && ./gradlew test",
-            "run: git fetch",
+            checkout,
+            "actions/checkout@0000000000000000000000000000000000000000",
+            "an unreviewed sha",
         ),
-        ("./gradlew test", "gh repo clone x/y", "gh repo clone"),
         (
-            "actions/setup-java@v4",
-            "someone/clone-action@v1",
-            "an unlisted action",
+            java,
+            "      - uses: ./.github/actions/emulator-sdk-cache\n",
+            "a local composite",
         ),
-        // permissions, trigger and runners.
+        (java, "      - uses: docker://alpine:3\n", "docker://"),
         (
-            "permissions:\n  contents: read\njobs",
-            "permissions:\n  contents: write\njobs",
-            "top permissions",
+            java,
+            "      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830\n",
+            "the combined cache action",
         ),
-        ("checks: none", "checks: write", "job permissions"),
         (
-            "permissions:\n  contents: read\njobs",
-            "jobs",
-            "permissions missing",
+            "    runs-on: ubuntu-24.04\n",
+            "    uses: o/r/.github/workflows/x.yml@main\n",
+            "a reusable workflow",
         ),
-        ("  workflow_dispatch:", "  push:", "no dispatch"),
+        (
+            "    runs-on: ubuntu-24.04\n",
+            "    runs-on: ubuntu-24.04\n    container: alpine\n",
+            "container",
+        ),
+        (
+            "    runs-on: ubuntu-24.04\n",
+            "    runs-on: ubuntu-24.04\n    services:\n      db:\n        image: postgres\n",
+            "services",
+        ),
+        // Runner routing.
+        ("runs-on: ubuntu-24.04", "runs-on: [ubuntu-24.04]", "a list"),
+        (
+            "runs-on: ubuntu-24.04",
+            "runs-on:\n      group: hosted",
+            "a group",
+        ),
+        (
+            "runs-on: ubuntu-24.04",
+            "runs-on:\n      labels: ubuntu-24.04",
+            "labels",
+        ),
         (
             "runs-on: ubuntu-24.04",
             "runs-on: self-hosted",
-            "self-hosted runner",
+            "self-hosted",
         ),
         (
             "runs-on: ubuntu-24.04",
-            "runs-on: ${{ inputs.runner == 'self-hosted' && 'self-hosted' || 'ubuntu-24.04' }}",
-            "a runner chosen by an expression",
+            "runs-on: ${{ inputs.runner }}",
+            "an expression",
         ),
+        // Caches.
+        (
+            "          distribution: temurin",
+            "          distribution: temurin\n          cache: gradle",
+            "setup-java cache",
+        ),
+        (
+            "          cache-disabled: true",
+            "          cache-disabled: false",
+            "setup-gradle caching",
+        ),
+        // Schema and parser parity.
+        (
+            "    if: github",
+            "    Runs-On: ubuntu-24.04\n    if: github",
+            "a key case variant",
+        ),
+        (
+            "    if: github",
+            "    runs\u{2010}on: ubuntu-24.04\n    if: github",
+            "a Unicode confusable key",
+        ),
+        (
+            "    if: github",
+            "    timeout: 5\n    if: github",
+            "an unknown job key",
+        ),
+        ("  build:\n", "  build: &b\n", "an anchor"),
+        (
+            "name: prototype\n",
+            "name: prototype\nx-base: &b {runs-on: ubuntu-24.04}\n",
+            "an anchored mapping",
+        ),
+        (env, "<<: {KEY: v}", "a merge key"),
+        (env, "KEY: !!str x", "an explicit tag"),
+        ("  workflow_dispatch:", "  push:", "no dispatch"),
         ("name: prototype\n", "name: [unclosed\n", "not YAML"),
+        (
+            "name: prototype\n",
+            "name: prototype\n---\nname: two\n",
+            "two documents",
+        ),
     ] {
         let bad = GOOD_WORKFLOW.replace(from, to);
         assert_ne!(bad, GOOD_WORKFLOW, "{why}");
-        let e = ci_workflow_ok(&bad).unwrap_err().to_string();
+        let e = ci_workflow_ok(&bad, &allow()).unwrap_err().to_string();
         assert!(e.starts_with("RUNNER_UNPREPARED"), "{why}: {e}");
     }
-    // Accepted forms of each class: allowed github properties, the own repository, listed
-    // actions, a git command that does not move HEAD.
+    // An alias is refused even where the anchor itself would be harmless.
+    let aliased = GOOD_WORKFLOW.replace(
+        "  build:\n",
+        "  build:\n    name: &n build\n    env: {N: *n}\n",
+    );
+    assert!(ci_workflow_ok(&aliased, &allow()).is_err(), "an alias");
+    // Accepted forms: allowed github properties, defaults, listed restore cache, emulator runner.
     for (from, to, why) in [
         (
             env,
             "KEY: ${{ github.event.inputs.build_only }}",
             "github.event",
         ),
-        ("ref: ${{ github.sha }}\n", "", "checkout with no ref"),
+        (
+            "          ref: ${{ github.sha }}\n",
+            "",
+            "checkout with no ref",
+        ),
         (
             "          repository: ${{ github.repository }}\n",
             "",
             "checkout with no repository",
         ),
         (
-            "./gradlew test",
-            "git log -1 && ./gradlew test",
-            "a git command that moves nothing",
+            java,
+            "      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830\n",
+            "a listed cache restore",
         ),
         (
-            "actions/setup-java@v4",
-            "gradle/actions/setup-gradle@v4",
-            "a listed action",
+            java,
+            "      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d\n",
+            "the reviewed emulator runner",
+        ),
+        (
+            "    if: github",
+            "    timeout-minutes: 30\n    if: github",
+            "a listed job key",
         ),
     ] {
         let ok = GOOD_WORKFLOW.replace(from, to);
         assert_ne!(ok, GOOD_WORKFLOW, "{why}");
-        ci_workflow_ok(&ok).unwrap_or_else(|e| panic!("{why}: {e}"));
+        ci_workflow_ok(&ok, &allow()).unwrap_or_else(|e| panic!("{why}: {e}"));
     }
+}
+
+#[test]
+fn the_tag_boundary_follows_github_filter_patterns() {
+    use agent::workflow::{parse, tag_could_trigger};
+    let tag = format!("ci-{}", "a".repeat(40));
+    let fires =
+        |on: &str| tag_could_trigger(&parse(&format!("on: {on}\njobs: {{}}\n")).unwrap(), &tag);
+    for (on, want, why) in [
+        ("workflow_dispatch", false, "dispatch only"),
+        ("[pull_request, workflow_dispatch]", false, "no push"),
+        ("push", true, "a bare push"),
+        ("[push]", true, "a push in a list"),
+        ("create", true, "create"),
+        ("{push: {branches: [main]}}", false, "a branch filter only"),
+        (
+            "{push: {paths: ['src/**']}}",
+            true,
+            "paths do not exclude tags",
+        ),
+        ("{push: {tags: ['v*']}}", false, "another tag pattern"),
+        ("{push: {tags: ['ci-*']}}", true, "*"),
+        ("{push: {tags: ['**']}}", true, "**"),
+        ("{push: {tags: ['ci-[a-f]*']}}", true, "a class"),
+        (
+            "{push: {tags: ['ci-[0-9]*']}}",
+            false,
+            "a class that misses",
+        ),
+        (
+            "{push: {tags: ['cix?-*']}}",
+            true,
+            "? as zero of the preceding",
+        ),
+        ("{push: {tags: ['ci-a+']}}", true, "+ as one or more"),
+        (
+            "{push: {tags: ['ci-*', '!ci-a*']}}",
+            false,
+            "a later negation",
+        ),
+        (
+            "{push: {tags: ['!ci-a*', 'ci-*']}}",
+            true,
+            "a later positive pattern wins",
+        ),
+        ("{push: {tags-ignore: ['ci-*']}}", false, "ignored"),
+        ("{push: {tags-ignore: ['v*']}}", true, "not ignored"),
+        (
+            "{push: {branches: [main], tags: ['ci-*']}}",
+            true,
+            "both filters",
+        ),
+    ] {
+        assert_eq!(fires(on).unwrap(), want, "{why}");
+    }
+    assert!(
+        fires("{push: {tags: ['ci-\\\\*']}}").is_err(),
+        "an escape cannot be evaluated"
+    );
+    assert!(fires("{push: {tags: ['ci-[a']}}").is_err(), "an open class");
 }
 
 // The real prototype.yml of localica fails, every check named, until its inputs.sha build
@@ -1421,7 +1594,8 @@ fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
 #[ignore = "host-gated: reads /mnt/disk1/live/projects/localica/localica/.github/workflows/prototype.yml"]
 fn host_gated_ci_gate_names_every_failure_of_localicas_prototype_workflow() {
     let path = "/mnt/disk1/live/projects/localica/localica/.github/workflows/prototype.yml";
-    let e = agent::runner::ci_workflow_ok(&fs::read_to_string(path).unwrap()).unwrap_err();
+    let e =
+        agent::workflow::ci_workflow_ok(&fs::read_to_string(path).unwrap(), &allow()).unwrap_err();
     println!("{e}");
 }
 
@@ -1452,7 +1626,7 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
     root_json(
         &f.paths.root.join("runner/targets.json"),
         &json!({"ci":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"lead_only":true,
-            "allow":["revalidate","receipt","*"],"repo":"o/r"}}),
+            "allow":["revalidate","receipt","*"],"repo":"o/r","actions":ALLOW}}),
     );
     // LEAD: this test process is the root attachment of the policy's lead session.
     let me = std::process::id();
@@ -1496,6 +1670,17 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
     let job = |labels: serde_json::Value| json!({"conclusion":"success","head_sha":sha,"runner_group_name":"GitHub Actions","labels":labels});
     let run = json!({"path":".github/workflows/prototype.yml","head_branch":format!("ci-{sha}"),"event":"workflow_dispatch","status":"completed","conclusion":"success","head_sha":sha});
     api("run.json", run.clone());
+    // Every workflow at main's head is read for a trigger the candidate tag could fire.
+    let other = |on: &str| {
+        let text = format!("on: {on}\njobs: {{}}\n");
+        api("other.json", json!({"content": b64(text.as_bytes())}));
+    };
+    let wfs = ["prototype.yml", "other.yml", "README.md"];
+    api(
+        "list.json",
+        json!(wfs.map(|n| json!({"path": format!(".github/workflows/{n}")}))),
+    );
+    other("{push: {branches: [main]}}");
     api(
         "jobs1.json",
         json!({"total_count":101,"jobs":vec![job(json!(["ubuntu-latest"])); 100]}),
@@ -1507,7 +1692,7 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
     script(
         &f.tools.join("gh"),
         &format!(
-            "echo \"$*\" >> {log}\nd={dir}\ncase \"$*\" in\n *contents*) printf '{{\"sha\":\"%s\",\"content\":\"{content}\"}}' \"$(cat {blob})\";;\n *'&page=1') cat $d/jobs1.json;;\n *'&page=2') cat $d/jobs2.json;;\n *runs/7*) cat $d/run.json;;\n *git/ref/tags/*) test -f $d/tag.json && cat $d/tag.json || exit 1;;\n *'-X POST repos/o/r/git/refs '*) printf '{{\"object\":{{\"sha\":\"%s\"}}}}' \"${{*##*sha=}}\" > $d/tag.json; echo '{{}}';;\n *) echo '{{}}';;\nesac",
+            "echo \"$*\" >> {log}\nd={dir}\ncase \"$*\" in\n *commits/main*) echo '{{\"sha\":\"m\"}}';;\n *'contents/.github/workflows?ref=m') cat $d/list.json;;\n *'contents/.github/workflows/other.yml?ref=m') cat $d/other.json;;\n *contents*) printf '{{\"sha\":\"%s\",\"content\":\"{content}\"}}' \"$(cat {blob})\";;\n *'&page=1') cat $d/jobs1.json;;\n *'&page=2') cat $d/jobs2.json;;\n *runs/7*) cat $d/run.json;;\n *git/ref/tags/*) test -f $d/tag.json && cat $d/tag.json || exit 1;;\n *'-X POST repos/o/r/git/refs '*) printf '{{\"object\":{{\"sha\":\"%s\"}}}}' \"${{*##*sha=}}\" > $d/tag.json; echo '{{}}';;\n *) echo '{{}}';;\nesac",
             log = f.tools.join("gh.log").display(),
             dir = f.tools.display(),
             blob = blob.display(),
@@ -1533,6 +1718,18 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
         log.contains(&format!("dispatches -f ref=ci-{sha}")),
         "{log}"
     );
+    // A workflow that a pushed ci- tag would start refuses dispatch (root's token fires it).
+    for on in [
+        "{push: {tags: ['ci-*']}}",
+        "create",
+        "push",
+        "{push: {tags: ['ci-\\\\*']}}",
+    ] {
+        other(on);
+        let e = ci(&[&sha]).unwrap_err().to_string();
+        assert!(e.contains("other.yml could start on the tag"), "{on}: {e}");
+    }
+    other("{push: {branches: [main]}}");
     // A tag that names another commit is never dispatched.
     let tag = f.tools.join("tag.json");
     fs::write(&tag, json!({"object":{"sha":"b".repeat(40)}}).to_string()).unwrap();
@@ -1598,7 +1795,34 @@ fn host_gated_ci_gate_passes_on_mains_prototype_workflow() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    agent::runner::ci_workflow_ok(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    agent::workflow::ci_workflow_ok(&String::from_utf8_lossy(&out.stdout), &allow()).unwrap();
+}
+// The tag boundary on every workflow of localica's main: which would start on a ci- tag.
+#[test]
+#[ignore = "host-gated: needs root's gh auth and network"]
+fn host_gated_ci_tag_boundary_on_mains_workflows() {
+    let gh = |path: &str, raw: bool| {
+        let mut c = std::process::Command::new("gh");
+        c.arg("api");
+        if raw {
+            c.args(["-H", "Accept: application/vnd.github.raw"]);
+        }
+        let out = c.arg(path).output().unwrap();
+        assert!(out.status.success(), "{path}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let repo = "repos/anastaci1a/localica/contents/.github/workflows";
+    let list: serde_json::Value =
+        serde_json::from_str(&gh(&format!("{repo}?ref=main"), false)).unwrap();
+    let tag = format!("ci-{}", "a".repeat(40));
+    for e in list.as_array().unwrap() {
+        let name = e["name"].as_str().unwrap();
+        if name.ends_with(".yml") || name.ends_with(".yaml") {
+            let w = agent::workflow::parse(&gh(&format!("{repo}/{name}?ref=main"), true));
+            let fires = w.and_then(|w| agent::workflow::tag_could_trigger(&w, &tag));
+            println!("{name}: {fires:?}");
+        }
+    }
 }
 fn sha_hex(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))

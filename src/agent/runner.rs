@@ -26,6 +26,9 @@ struct Target {
     repo: Option<String>,
     #[serde(default = "prototype")]
     workflow: Option<String>,
+    /// `ci` only: the exact `path@<40 hex>` actions the workflow may use.
+    #[serde(default)]
+    actions: Vec<String>,
 }
 /// The pinned workflow of the `ci` target unless the table names another.
 fn prototype() -> Option<String> {
@@ -218,7 +221,7 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
     match args {
         [cmd] if cmd == "revalidate" => {
             let (blob, text) = fetch("main")?;
-            ci_workflow_ok(&text)?;
+            super::workflow::ci_workflow_ok(&text, &t.actions)?;
             crate::record::store(&pin, &json!({"blob":blob,"at":crate::timing::now()}))?;
             Ok(json!({"ci":"validated","blob":blob}))
         }
@@ -230,6 +233,32 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             // The run's ref is the tag naming the candidate, created at it once and never moved:
             // the workflow checks out its own head, which the receipt then reads from the API.
             let tag = format!("ci-{sha}");
+            // The tag is pushed with root's credentials (not GITHUB_TOKEN), so it fires every
+            // workflow trigger that matches it: no workflow at main's head may match.
+            let main = gh_json(&format!("repos/{repo}/commits/main"))?;
+            let main = main["sha"]
+                .as_str()
+                .context("RUNNER_UNPREPARED: main's head")?;
+            let dir = gh_json(&format!(
+                "repos/{repo}/contents/.github/workflows?ref={main}"
+            ))?;
+            for e in dir
+                .as_array()
+                .context("RUNNER_UNPREPARED: the workflow list")?
+            {
+                let path = e["path"].as_str().unwrap_or_default();
+                if !(path.ends_with(".yml") || path.ends_with(".yaml")) {
+                    continue;
+                }
+                let v = gh_json(&format!("repos/{repo}/contents/{path}?ref={main}"))?;
+                let text = base64(v["content"].as_str().unwrap_or_default())?;
+                let parsed = super::workflow::parse(&text);
+                let fires = parsed.and_then(|w| super::workflow::tag_could_trigger(&w, &tag));
+                ensure!(
+                    fires.is_ok_and(|f| !f),
+                    "RUNNER_REFUSED: {path} could start on the tag {tag} (or cannot be read)"
+                );
+            }
             let at = |t: &str| gh_json(&format!("repos/{repo}/git/ref/tags/{t}")).ok();
             if at(&tag).is_none() {
                 let (r, s) = (format!("ref=refs/tags/{tag}"), format!("sha={sha}"));
@@ -299,237 +328,6 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             Ok(json!({"ci":"receipt","run":run,"sha":sha,"blob":recorded,"jobs":jobs.len()}))
         }
         _ => bail!("RUNNER_REFUSED: ci revalidate | <sha> | receipt <run> <sha>"),
-    }
-}
-/// The GitHub-hosted runner labels a gated workflow may name (a literal `runs-on`, never an
-/// expression or a list that could select a self-hosted runner).
-pub const HOSTED_LABELS: [&str; 22] = [
-    "ubuntu-latest",
-    "ubuntu-24.04",
-    "ubuntu-22.04",
-    "ubuntu-24.04-arm",
-    "ubuntu-22.04-arm",
-    "windows-latest",
-    "windows-2025",
-    "windows-2022",
-    "windows-11-arm",
-    "macos-latest",
-    "macos-15",
-    "macos-14",
-    "macos-13",
-    "macos-15-intel",
-    "macos-latest-large",
-    "macos-15-large",
-    "macos-14-large",
-    "macos-13-large",
-    "macos-latest-xlarge",
-    "macos-15-xlarge",
-    "macos-14-xlarge",
-    "macos-13-xlarge",
-];
-/// The `github` properties a gated workflow may read; any other (`github.token`, an index,
-/// bare `github`) is refused.
-const GITHUB_OK: [&str; 20] = [
-    "sha",
-    "ref",
-    "ref_name",
-    "ref_type",
-    "event_name",
-    "repository",
-    "repository_owner",
-    "run_id",
-    "run_number",
-    "run_attempt",
-    "workflow",
-    "job",
-    "actor",
-    "server_url",
-    "api_url",
-    "head_ref",
-    "base_ref",
-    "event",
-    "action",
-    "workspace",
-];
-/// The actions a gated workflow may use (as written; the pinned version is not resolved).
-const ACTIONS_OK: [&str; 8] = [
-    "actions/checkout",
-    "actions/setup-java",
-    "actions/setup-node",
-    "actions/cache",
-    "actions/upload-artifact",
-    "actions/download-artifact",
-    "gradle/actions/setup-gradle",
-    "android-actions/setup-android",
-];
-/// Script text that would check out or clone another tree than the run's own head.
-const CLONES: [&str; 6] = [
-    "git checkout",
-    "git switch",
-    "git fetch",
-    "git clone",
-    "git reset --hard",
-    "gh repo clone",
-];
-#[derive(Debug, PartialEq)]
-enum Token<'a> {
-    Ident(&'a str),
-    Dot,
-    Other,
-}
-/// The expression lexer over any workflow text: identifiers (`[A-Za-z0-9_-]`), `.` and
-/// everything else. Quotes are tokens, never spans, so no string can hide an identifier.
-fn tokens(text: &str) -> Vec<Token<'_>> {
-    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    let mut out = vec![];
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let len = match c {
-            c if ident(c) => rest.find(|c| !ident(c)).unwrap_or(rest.len()),
-            _ => c.len_utf8(),
-        };
-        out.push(match c {
-            c if ident(c) => Token::Ident(&rest[..len]),
-            '.' => Token::Dot,
-            _ => Token::Other,
-        });
-        rest = &rest[len..];
-    }
-    out
-}
-/// What a string reads that a gated workflow may not: `secrets` (any case, any form),
-/// `GITHUB_TOKEN`, or `github` other than `github.<allowed>`. Applied to every key and value
-/// (an `if:` is an expression without `${{ }}`).
-fn forbidden(text: &str) -> Option<String> {
-    let t = tokens(text);
-    t.iter().enumerate().find_map(|(i, tok)| {
-        let Token::Ident(w) = tok else { return None };
-        let w = w.to_ascii_lowercase();
-        let allowed = match (t.get(i + 1), t.get(i + 2)) {
-            (Some(Token::Dot), Some(Token::Ident(p))) => GITHUB_OK.contains(p),
-            _ => false,
-        };
-        match w.as_str() {
-            "secrets" | "github_token" => Some(w),
-            "github" if !allowed => Some("github (other than an allowed property)".into()),
-            _ => None,
-        }
-    })
-}
-/// Every string of a parsed document: keys and values at any depth.
-fn strings(v: &Value, out: &mut Vec<String>) {
-    match v {
-        Value::String(s) => out.push(s.clone()),
-        Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
-        Value::Object(m) => m.iter().for_each(|(k, v)| {
-            out.push(k.clone());
-            strings(v, out);
-        }),
-        _ => {}
-    }
-}
-/// G-CI, a restricted syntax checked on the parsed workflow (YAML), refusing what it cannot
-/// classify: a manual dispatch trigger; read-only permissions at the top and in every job;
-/// every job on a listed GitHub-hosted runner, no reusable workflow; only listed actions; every
-/// checkout of the run's own head (`ref` absent or `${{ github.sha }}`, `repository` absent or
-/// `${{ github.repository }}`); no other checkout or clone in a script; no string anywhere
-/// reading `secrets`, `GITHUB_TOKEN` or `github` beyond the allowed properties. The tested
-/// HEAD is then the run's `head_sha`, which the receipt reads. Every failing check is named.
-pub fn ci_workflow_ok(text: &str) -> Result<()> {
-    let refuse = |why: String| anyhow::anyhow!("RUNNER_UNPREPARED: prototype workflow: {why}");
-    let docs = yaml_rust2::YamlLoader::load_from_str(text)
-        .map_err(|e| refuse(format!("not YAML: {e}")))?;
-    let [doc] = docs.as_slice() else {
-        return Err(refuse("not one YAML document".into()));
-    };
-    let w = json(doc);
-    let read_only = |p: &Value| match p {
-        Value::String(s) => s == "read-all",
-        Value::Object(m) => m.values().all(|v| v == "read" || v == "none"),
-        _ => false,
-    };
-    let mut bad = vec![];
-    if w["on"].get("workflow_dispatch").is_none() {
-        bad.push("no workflow_dispatch".to_owned());
-    }
-    if !read_only(&w["permissions"]) {
-        bad.push("permissions must be read-only".to_owned());
-    }
-    let jobs = w["jobs"].as_object().cloned().unwrap_or_default();
-    if jobs.is_empty() {
-        bad.push("no jobs".to_owned());
-    }
-    for (name, job) in &jobs {
-        if !job["runs-on"]
-            .as_str()
-            .is_some_and(|l| HOSTED_LABELS.contains(&l))
-        {
-            bad.push(format!("job {name} not on a listed GitHub-hosted runner"));
-        }
-        if !job.get("permissions").is_none_or(read_only) {
-            bad.push(format!("job {name} permissions must be read-only"));
-        }
-        if job.get("uses").is_some() {
-            bad.push(format!("job {name} calls a reusable workflow"));
-        }
-        for step in job["steps"].as_array().into_iter().flatten() {
-            if let Some(uses) = step.get("uses") {
-                let action = uses
-                    .as_str()
-                    .and_then(|u| u.split_once('@'))
-                    .map(|(a, _)| a);
-                if !action.is_some_and(|a| ACTIONS_OK.contains(&a)) {
-                    bad.push(format!("job {name} uses an unlisted action {uses}"));
-                } else if action == Some("actions/checkout") {
-                    let exact = |v: &Value, want: &str| v.is_null() || v == want;
-                    let with = &step["with"];
-                    if !exact(&with["ref"], "${{ github.sha }}")
-                        || !exact(&with["repository"], "${{ github.repository }}")
-                    {
-                        bad.push(format!("job {name} checks out another ref"));
-                    }
-                }
-            }
-            let script = step["run"]
-                .as_str()
-                .unwrap_or_default()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            if let Some(c) = CLONES.iter().find(|c| script.contains(*c)) {
-                bad.push(format!("job {name} runs {c}"));
-            }
-        }
-    }
-    let mut all = vec![];
-    strings(&w, &mut all);
-    for read in all.iter().filter_map(|s| forbidden(s)) {
-        bad.push(format!("the workflow reads {read}"));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    bad.retain(|b| seen.insert(b.clone()));
-    ensure!(bad.is_empty(), refuse(bad.join("; ")));
-    Ok(())
-}
-/// The parsed YAML as JSON values (keys as text), for the structural checks.
-fn json(y: &yaml_rust2::Yaml) -> Value {
-    use yaml_rust2::Yaml;
-    match y {
-        Yaml::Hash(h) => Value::Object(
-            h.iter()
-                .map(|(k, v)| {
-                    (
-                        k.as_str().map_or_else(|| format!("{k:?}"), str::to_owned),
-                        json(v),
-                    )
-                })
-                .collect(),
-        ),
-        Yaml::Array(a) => Value::Array(a.iter().map(json).collect()),
-        Yaml::String(s) | Yaml::Real(s) => json!(s),
-        Yaml::Integer(i) => json!(i),
-        Yaml::Boolean(b) => json!(b),
-        _ => Value::Null,
     }
 }
 fn gh(args: &[&str]) -> Result<String> {
