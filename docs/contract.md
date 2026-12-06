@@ -2949,8 +2949,13 @@ It pushes that commit with a deploy key as branch `ci-<sha>`. The pinned blob is
 and scanned at every call: hosted runners only, no `secrets`, `GITHUB_TOKEN` or
 `github.token`.
 
-A receipt reads the public API: a run in the isolated repository at exactly the commit
-composed now, completed and successful, every job on a hosted runner.
+A receipt reads the public API: one completed attempt of a run in the isolated repository at
+exactly the commit composed now, successful, every job of that attempt on a hosted runner.
+Candidates must descend from the source's main at the pin.
+
+A receipt is execution provenance only: the candidate's own build and tests ran green under
+the pinned workflow on hosted runners. It does not authorize acceptance; blind code review
+remains the acceptance gate.
 
 Every sandbox bind source is resolved once without symlinks and bound by its descriptor; a
 writable one must be the agent's. `sandbox-exec --self-test` proves the sandbox with the

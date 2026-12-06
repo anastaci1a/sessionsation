@@ -18,9 +18,9 @@
     "doc_bytes:docs/architecture.md": { "value": 7740 },
     "doc_bytes:docs/changelog.md": { "value": 22290 },
     "doc_bytes:docs/cli.md": { "value": 19151 },
-    "doc_bytes:docs/contract.md": { "value": 258483 },
+    "doc_bytes:docs/contract.md": { "value": 258782 },
     "doc_bytes:docs/operations.md": { "value": 23928 },
-    "doc_bytes_total": { "value": 345316 },
+    "doc_bytes_total": { "value": 345615 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "duration_literals": { "value": 190 },
     "env_scrub_sites": { "value": 42 },
@@ -106,7 +106,7 @@
     "spawn_sites": { "value": 62 },
     "sqlite_allow_markers": { "value": 0 },
     "sqlite_opens": { "value": 9 },
-    "src_lines": { "value": 87641 },
+    "src_lines": { "value": 87693 },
     "stale_target_literals": { "value": 62 },
     "state_view_allow_markers": { "value": 0 },
     "tmux_allow_markers": { "value": 0 },
@@ -127,12 +127,12 @@
     "doc_bytes:docs/architecture.md": { "value": 8000 },
     "doc_bytes:docs/changelog.md": { "value": 22290 },
     "doc_bytes:docs/cli.md": { "value": 20000 },
-    "doc_bytes:docs/contract.md": { "value": 258483 },
+    "doc_bytes:docs/contract.md": { "value": 258782 },
     "doc_bytes:docs/operations.md": { "value": 24200 },
-    "doc_bytes_total": { "value": 345316 },
+    "doc_bytes_total": { "value": 345615 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "inline_test_lines": { "value": 0 },
-    "src_lines": { "value": 87641 }
+    "src_lines": { "value": 87693 }
   },
   "ledger": [
     {
@@ -3700,6 +3700,64 @@
       "agreed_by": {
         "who": "lead",
         "ref": "custody-ci-repo-0825"
+      }
+    },
+    {
+      "counter": "doc_bytes:docs/contract.md",
+      "by": 299,
+      "reason": "custody 16: raw-byte composition verified entry by entry, attempt-bound job pages, publication scope (candidate history descends from main at the pin), receipt documented as execution provenance only",
+      "considered": "the contract states the provenance-only ruling in one paragraph",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "cap:doc_bytes:docs/contract.md",
+      "by": 299,
+      "reason": "custody 16: raw-byte composition verified entry by entry, attempt-bound job pages, publication scope (candidate history descends from main at the pin), receipt documented as execution provenance only",
+      "considered": "the contract states the provenance-only ruling in one paragraph",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-freeze-15-1206"
+      }
+    },
+    {
+      "counter": "doc_bytes_total",
+      "by": 299,
+      "reason": "custody 16: raw-byte composition verified entry by entry, attempt-bound job pages, publication scope (candidate history descends from main at the pin), receipt documented as execution provenance only",
+      "considered": "the contract states the provenance-only ruling in one paragraph",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "cap:doc_bytes_total",
+      "by": 299,
+      "reason": "custody 16: raw-byte composition verified entry by entry, attempt-bound job pages, publication scope (candidate history descends from main at the pin), receipt documented as execution provenance only",
+      "considered": "the contract states the provenance-only ruling in one paragraph",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-freeze-15-1206"
+      }
+    },
+    {
+      "counter": "src_lines",
+      "by": 52,
+      "reason": "custody 16: raw-byte composition verified entry by entry, attempt-bound job pages, publication scope (candidate history descends from main at the pin), receipt documented as execution provenance only",
+      "considered": "attempt and history checks reuse the one git helper and the existing page loop; byte records replace the text split rather than adding a second path",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-freeze-15-1206"
+      }
+    },
+    {
+      "counter": "cap:src_lines",
+      "by": 52,
+      "reason": "custody 16: raw-byte composition verified entry by entry, attempt-bound job pages, publication scope (candidate history descends from main at the pin), receipt documented as execution provenance only",
+      "considered": "see src_lines",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-freeze-15-1206"
       }
     }
   ],

@@ -1384,6 +1384,12 @@ fn ci_gate_scans_the_pinned_workflow() {
 
 /// Git on a bare repository (test objects are made with plumbing).
 fn git_in(dir: &Path, args: &[&str], input: &str) -> String {
+    String::from_utf8(git_raw_in(dir, args, input.as_bytes()))
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+fn git_raw_in(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let mut c = std::process::Command::new("/usr/bin/git")
         .env("GIT_DIR", dir)
@@ -1398,10 +1404,10 @@ fn git_in(dir: &Path, args: &[&str], input: &str) -> String {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    c.stdin.take().unwrap().write_all(input).unwrap();
     let out = c.wait_with_output().unwrap();
     assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    out.stdout
 }
 
 #[test]
@@ -1455,19 +1461,19 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
         args.extend(parent.map(|p| ["-p", p]).into_iter().flatten());
         g(&args, "")
     };
-    let source = |workflow: &str| {
+    let source = |workflow: &str, parent: Option<&str>| {
         let b = blob(workflow);
         let ci = tree(&format!("100644 blob {b}\tagent-ci.yml\n"));
         let docs = tree(&format!("100644 blob {}\tREADME\n", blob("localica")));
         (
             commit(
                 &tree(&format!("040000 tree {ci}\tci\n040000 tree {docs}\tdocs\n")),
-                None,
+                parent,
             ),
             b,
         )
     };
-    let (pin, wf) = source(GOOD_WORKFLOW);
+    let (pin, wf) = source(GOOD_WORKFLOW, None);
     let evil = blob("on: push\njobs: {x: {runs-on: self-hosted, steps: [{run: env}]}}\n");
     let workflows = tree(&format!("100644 blob {evil}\tevil.yml\n"));
     let github = tree(&format!(
@@ -1475,12 +1481,21 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
         blob("* @x")
     ));
     let src = tree(&format!("100755 blob {}\tbuild.sh\n", blob("#!/bin/sh\n")));
-    let top = format!(
-        "100644 blob {}\tREADME.md\n040000 tree {github}\t.github\n040000 tree {src}\tsrc\n",
+    // Top-level names in any bytes: not UTF-8, an embedded tab, and one ending in "\t.github".
+    let mut top = format!(
+        "100644 blob {}\tREADME.md\0040000 tree {github}\t.github\0040000 tree {src}\tsrc\0",
         blob("app")
-    );
-    let base = commit(&tree(&top), None);
-    let cand = commit(&tree(&top), Some(&base));
+    )
+    .into_bytes();
+    for name in [&b"caf\xe9"[..], b"a\tb", b"x\t.github"] {
+        top.extend(format!("100644 blob {}\t", blob("odd")).bytes());
+        top.extend(name);
+        top.push(0);
+    }
+    let top = String::from_utf8(git_raw_in(&m, &["mktree", "-z"], &top)).unwrap();
+    let top = top.trim_end();
+    let base = commit(top, Some(&pin));
+    let cand = commit(top, Some(&base));
     // Push and API stand-ins: git pushes are recorded (argv, ssh command, any token in its
     // environment); every other git call is the real git. curl serves the public API.
     let log = f.tools.join("ci.log");
@@ -1495,7 +1510,7 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
     script(
         &f.tools.join("curl"),
         &format!(
-            "echo \"curl $*\" >> {log}\ncase \"$*\" in\n *'&page=1') cat {d}/jobs1.json;;\n *'&page=2') cat {d}/jobs2.json;;\n *runs/7) cat {d}/run.json;;\n *) exit 22;;\nesac",
+            "echo \"curl $*\" >> {log}\ncase \"$*\" in\n *'runs/7/attempts/2/jobs?per_page=100&page=1') cat {d}/jobs1.json;;\n *'runs/7/attempts/2/jobs?per_page=100&page=2') cat {d}/jobs2.json;;\n *runs/7|*runs/7/attempts/2) cat {d}/run.json;;\n *) exit 22;;\nesac",
             log = log.display()
         ),
     );
@@ -1528,18 +1543,55 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
     let out = ci(&[&cand]).unwrap();
     let composed = out["commit"].as_str().unwrap().to_owned();
     // The composed tree: .github is exactly the pinned workflow; everything else identical.
-    let rows = |c: &str| g(&["ls-tree", "-r", c], "");
-    let expect: Vec<String> = rows(&cand)
-        .lines()
-        .filter(|r| !r.contains("\t.github/"))
-        .map(str::to_owned)
-        .chain([format!("100644 blob {wf}\t.github/workflows/agent-ci.yml")])
-        .collect();
-    let mut expect = expect;
-    expect.sort_by(|a, b| a.split('\t').nth(1).cmp(&b.split('\t').nth(1)));
-    assert_eq!(rows(&composed).lines().collect::<Vec<_>>(), expect);
+    let rows = |c: &str| -> Vec<Vec<u8>> {
+        let out = git_raw_in(&m, &["ls-tree", "-z", c], b"");
+        out.split(|b| *b == 0)
+            .filter(|r| !r.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let other = |c: &str| -> Vec<Vec<u8>> {
+        rows(c)
+            .into_iter()
+            .filter(|r| r.splitn(2, |b| *b == b'\t').nth(1) != Some(b".github".as_slice()))
+            .collect()
+    };
+    assert_eq!(
+        other(&composed),
+        other(&cand),
+        "every other entry byte for byte"
+    );
+    assert_eq!(
+        other(&cand).len(),
+        5,
+        "README.md, src, caf\\xe9, a\\tb and x\\t.github"
+    );
+    assert_eq!(
+        g(&["ls-tree", "-r", &format!("{composed}:.github")], ""),
+        format!("100644 blob {wf}\tworkflows/agent-ci.yml")
+    );
     assert_eq!(g(&["rev-parse", &format!("{composed}^")], ""), cand);
-    assert_eq!(g(&["rev-list", "--count", &composed], ""), "3");
+    assert_eq!(g(&["rev-list", "--count", &composed], ""), "4");
+    // Publication scope: a foreign root or an unrelated history never leaves the mirror.
+    let foreign = commit(&tree(&format!("100644 blob {}\tx\n", blob("x"))), None);
+    let merged = g(
+        &[
+            "commit-tree",
+            &format!("{cand}^{{tree}}"),
+            "-p",
+            &cand,
+            "-p",
+            &foreign,
+            "-m",
+            "m",
+        ],
+        "",
+    );
+    let unrelated = commit(&format!("{cand}^{{tree}}"), None);
+    for c in [&merged, &unrelated] {
+        let e = ci(&[c]).unwrap_err().to_string();
+        assert!(e.contains("does not descend"), "{e}");
+    }
     assert_eq!(
         ci(&[&cand]).unwrap()["commit"],
         composed,
@@ -1562,21 +1614,20 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
     // The receipt: the public API's facts about a run of the composed commit.
     let api =
         |name: &str, v: serde_json::Value| fs::write(f.tools.join(name), v.to_string()).unwrap();
-    let job = |labels: serde_json::Value| json!({"conclusion":"success","head_sha":composed,"runner_group_name":"GitHub Actions","labels":labels});
-    let run = json!({"repository":{"full_name":"anastaci1a/localica-agent-ci"},"path":".github/workflows/agent-ci.yml","head_branch":format!("ci-{cand}"),"event":"push","status":"completed","conclusion":"success","head_sha":composed});
+    let job = |id: u64, labels: serde_json::Value| json!({"id":id,"run_id":7,"run_attempt":2,"conclusion":"success","head_sha":composed,"runner_group_name":"GitHub Actions","labels":labels});
+    let page1 = json!({"total_count":101,"jobs":(0..100).map(|i| job(i, json!(["ubuntu-latest"]))).collect::<Vec<_>>()});
+    let run = json!({"id":7,"run_attempt":2,"repository":{"full_name":"anastaci1a/localica-agent-ci"},"path":".github/workflows/agent-ci.yml","head_branch":format!("ci-{cand}"),"event":"push","status":"completed","conclusion":"success","head_sha":composed});
     api("run.json", run.clone());
-    api(
-        "jobs1.json",
-        json!({"total_count":101,"jobs":vec![job(json!(["ubuntu-latest"])); 100]}),
-    );
+    api("jobs1.json", page1);
     api(
         "jobs2.json",
-        json!({"total_count":101,"jobs":[job(json!(["ubuntu-latest"]))]}),
+        json!({"total_count":101,"jobs":[job(100, json!(["ubuntu-latest"]))]}),
     );
     let receipt = ci(&["receipt", "7", &cand]).unwrap();
     assert_eq!(receipt["jobs"], 101, "every page read");
+    assert_eq!(receipt["attempt"], 2);
     let log_text = fs::read_to_string(&log).unwrap();
-    assert!(log_text.contains("curl -q -fsS --proto =https --max-time 30 -H Accept: application/vnd.github+json https://api.github.com/repos/anastaci1a/localica-agent-ci/actions/runs/7"), "{log_text}");
+    assert!(log_text.contains("curl -q -fsS --proto =https --max-time 30 -H Accept: application/vnd.github+json https://api.github.com/repos/anastaci1a/localica-agent-ci/actions/runs/7/attempts/2/jobs?per_page=100&page=2"), "{log_text}");
     assert!(
         !log_text.contains("gh") && !log_text.contains("Authorization"),
         "{log_text}"
@@ -1593,6 +1644,7 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
     );
     for (key, value) in [
         ("repository", json!({"full_name":"anastaci1a/localica"})),
+        ("id", json!(8)),
         ("head_sha", json!(own)),
         ("head_branch", json!("main")),
         ("path", json!(".github/workflows/evil.yml")),
@@ -1614,20 +1666,51 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
     ] {
         api(
             "jobs2.json",
-            json!({"total_count":101,"jobs":[job(labels)]}),
+            json!({"total_count":101,"jobs":[job(100, labels)]}),
         );
         assert!(ci(&["receipt", "7", &cand]).is_err(), "{why}");
+    }
+    for (j, why) in [
+        (job(5, json!(["ubuntu-latest"])), "a repeated job id"),
+        (
+            {
+                let mut j = job(100, json!(["ubuntu-latest"]));
+                j["run_attempt"] = json!(1);
+                j
+            },
+            "another attempt's job",
+        ),
+        (
+            {
+                let mut j = job(100, json!(["ubuntu-latest"]));
+                j["run_id"] = json!(8);
+                j
+            },
+            "another run's job",
+        ),
+    ] {
+        api("jobs2.json", json!({"total_count":101,"jobs":[j]}));
+        assert!(
+            ci(&["receipt", "7", &cand])
+                .unwrap_err()
+                .to_string()
+                .starts_with("CI_RECEIPT_REFUSED"),
+            "{why}"
+        );
     }
     api("jobs2.json", json!({"total_count":101,"jobs":[]}));
     assert!(ci(&["receipt", "7", &cand]).is_err(), "a page short");
     api(
         "jobs2.json",
-        json!({"total_count":101,"jobs":[job(json!(["ubuntu-latest"]))]}),
+        json!({"total_count":101,"jobs":[job(100, json!(["ubuntu-latest"]))]}),
     );
     ci(&["receipt", "7", &cand]).unwrap();
     // Every call re-reads the pins: a new pin moves the composition, so the old run no longer
     // counts; a pin whose workflow fails the scan refuses both; a blob not at the pin refuses.
-    let (pin2, wf2) = source(&GOOD_WORKFLOW.replace("./gradlew test", "./gradlew check"));
+    let (pin2, wf2) = source(
+        &GOOD_WORKFLOW.replace("./gradlew test", "./gradlew check"),
+        Some(&pin),
+    );
     targets(&pin2, &wf2);
     assert!(
         ci(&["receipt", "7", &cand])
@@ -1636,7 +1719,10 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
             .starts_with("CI_RECEIPT_REFUSED")
     );
     assert_ne!(ci(&[&cand]).unwrap()["commit"], composed);
-    let (pin3, wf3) = source(&GOOD_WORKFLOW.replace("${{ github.run_id }}", "${{ secrets.X }}"));
+    let (pin3, wf3) = source(
+        &GOOD_WORKFLOW.replace("${{ github.run_id }}", "${{ secrets.X }}"),
+        Some(&pin),
+    );
     targets(&pin3, &wf3);
     for args in [vec!["receipt", "7", &cand], vec![&cand]] {
         let e = ci(&args).unwrap_err().to_string();

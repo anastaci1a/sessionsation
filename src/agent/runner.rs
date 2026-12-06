@@ -261,6 +261,17 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             ci.source_path
         );
         super::workflow::ci_workflow_ok(&git(&m, &["cat-file", "blob", &ci.blob], None, &[])?)?;
+        // Publication scope: only history of the source's main at the pin leaves the mirror.
+        let roots = |c: &str| -> Result<std::collections::BTreeSet<String>> {
+            let out = git(&m, &["rev-list", "--max-parents=0", c], None, &[])?;
+            Ok(out.lines().map(str::to_owned).collect())
+        };
+        ensure!(
+            roots(cand)?.is_subset(&roots(&ci.pin)?)
+                && git(&m, &["merge-base", cand, &ci.pin], None, &[]).is_ok(),
+            "RUNNER_REFUSED: {cand} does not descend from {} at the pin",
+            ci.source
+        );
         compose(&m, ci, cand)
     };
     match args {
@@ -305,10 +316,16 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             let (_, commit) = composed(cand)?;
             let api =
                 |path: &str| public_json(&format!("repos/{}/actions/runs/{run}{path}", ci.repo));
-            let r = api("")?;
+            // One attempt: its metadata and its jobs, every page bound to the run and attempt.
+            let id: u64 = run.parse().context("RUNNER_REFUSED: run id")?;
+            let attempt = api("")?["run_attempt"]
+                .as_u64()
+                .context("CI_RECEIPT_REFUSED: no run attempt")?;
+            let at = format!("/attempts/{attempt}");
+            let r = api(&at)?;
             let mut jobs = vec![];
             for page in 1.. {
-                let p = api(&format!("/jobs?per_page=100&page={page}"))?;
+                let p = api(&format!("{at}/jobs?per_page=100&page={page}"))?;
                 let (total, got) = (
                     p["total_count"].as_u64(),
                     p["jobs"].as_array().cloned().unwrap_or_default(),
@@ -324,8 +341,16 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
                     break;
                 }
             }
+            let mut ids = std::collections::BTreeSet::new();
+            ensure!(
+                jobs.iter()
+                    .all(|j| j["id"].as_u64().is_some_and(|i| ids.insert(i))),
+                "CI_RECEIPT_REFUSED: job ids missing or repeated"
+            );
             let hosted = |j: &Value| {
                 j["conclusion"] == "success"
+                    && j["run_id"] == id
+                    && j["run_attempt"] == attempt
                     && j["head_sha"] == commit.as_str()
                     && j["runner_group_name"] == "GitHub Actions"
                     && j["labels"].as_array().is_some_and(|l| {
@@ -338,7 +363,9 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
                 ci.repo
             );
             ensure!(
-                r["head_sha"] == commit.as_str()
+                r["id"] == id
+                    && r["run_attempt"] == attempt
+                    && r["head_sha"] == commit.as_str()
                     && r["head_branch"] == format!("ci-{cand}").as_str()
                     && r["path"] == ci.workflow.as_str()
                     && r["event"] == "push"
@@ -348,7 +375,9 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
                     && jobs.iter().all(hosted),
                 "CI_RECEIPT_REFUSED: run {run} is not a hosted, successful run of {commit}, composed now from {cand}"
             );
-            Ok(json!({"ci":"receipt","run":run,"sha":cand,"commit":commit,"jobs":jobs.len()}))
+            Ok(
+                json!({"ci":"receipt","run":run,"attempt":attempt,"sha":cand,"commit":commit,"jobs":jobs.len()}),
+            )
         }
         _ => bail!("RUNNER_REFUSED: ci <sha> | receipt <run> <sha>"),
     }
@@ -376,19 +405,33 @@ fn compose(m: &std::path::Path, ci: &Ci, cand: &str) -> Result<(String, String)>
         )?;
         entry = format!("040000 tree {tree}\t{dir}");
     }
-    let top = git(
-        m,
-        &["ls-tree", "-z", &format!("{cand}^{{tree}}")],
-        None,
-        &[],
-    )?;
-    let mut rows: Vec<&str> = top
-        .split('\0')
-        .filter(|r| !r.is_empty() && !r.ends_with("\t.github"))
+    // Raw records (`<mode> <type> <oid>\t<name>`, names in any bytes): the name is all after
+    // the first tab, and only the exact name `.github` is replaced.
+    let records = |tree: &str| -> Result<Vec<Vec<u8>>> {
+        let out = git_raw(m, &["ls-tree", "-z", tree], None, &[])?;
+        Ok(out
+            .split(|b| *b == 0)
+            .filter(|r| !r.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    };
+    let github = |r: &[u8]| r.splitn(2, |b| *b == b'\t').nth(1) == Some(b".github".as_slice());
+    let kept: Vec<Vec<u8>> = records(&format!("{cand}^{{tree}}"))?
+        .into_iter()
+        .filter(|r| !github(r))
         .collect();
-    rows.push(&entry);
-    let rows = rows.join("\0") + "\0";
-    let tree = git(m, &["mktree", "-z"], Some(rows.as_bytes()), &[])?;
+    let mut input = vec![];
+    for r in kept.iter().map(Vec::as_slice).chain([entry.as_bytes()]) {
+        input.extend_from_slice(r);
+        input.push(0);
+    }
+    let tree = git(m, &["mktree", "-z"], Some(&input), &[])?;
+    // Byte for byte: the composed tree is the candidate's other entries and the pinned one.
+    let (pinned, rest): (Vec<_>, Vec<_>) = records(&tree)?.into_iter().partition(|r| github(r));
+    ensure!(
+        rest == kept && pinned == [entry.as_bytes()],
+        "RUNNER_REFUSED: the composed tree differs from the candidate outside .github"
+    );
     let who = ["AUTHOR", "COMMITTER"].map(|r| {
         [
             (format!("GIT_{r}_NAME"), "sessionsation ci"),
@@ -410,13 +453,24 @@ fn compose(m: &std::path::Path, ci: &Ci, cand: &str) -> Result<(String, String)>
     )?;
     Ok((tree, commit))
 }
-/// Git in the root-owned bare mirror: no hooks, no fsmonitor, no user or system config.
+/// Git output as text (object ids, refs, the workflow): refused unless UTF-8.
 fn git(
     m: &std::path::Path,
     args: &[&str],
     input: Option<&[u8]>,
     env: &[(&str, &str)],
 ) -> Result<String> {
+    let out = String::from_utf8(git_raw(m, args, input, env)?)
+        .context("RUNNER_UNPREPARED: git output is not text")?;
+    Ok(out.trim_end_matches('\n').to_owned())
+}
+/// Git in the root-owned bare mirror: no hooks, no fsmonitor, no user or system config.
+fn git_raw(
+    m: &std::path::Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    env: &[(&str, &str)],
+) -> Result<Vec<u8>> {
     use std::{io::Write, process::Stdio};
     let mut child = std::process::Command::new(super::io::tool("git"))
         .env_clear()
@@ -452,9 +506,7 @@ fn git(
         args[0],
         String::from_utf8_lossy(&out.stderr).trim()
     );
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .trim_end_matches('\n')
-        .to_owned())
+    Ok(out.stdout)
 }
 /// The GitHub API without credentials: receipts read public facts only.
 fn public_json(path: &str) -> Result<Value> {
