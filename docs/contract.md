@@ -2897,6 +2897,50 @@ contacts a provider) carry `usage.meter`:
   the file under the lock, posting to `https://platform.claude.com/v1/oauth/token` and
   writing back atomically (0600) under `.storage-write.lock` with compare-and-swap.
 
+## Agent custody
+
+Contract 1.77.0, `capabilities.agent_custody`; inert while `<data_root>/agent.json` (root
+0600) is absent. A tagged account (`account add --platform P --config-dir <agent
+home>/P/NAME --run-as agent NAME`) belongs to the agent uid: it lives only in
+`registry/agent-accounts.json` (never `registry.db`, so older releases do not see it), is
+listed by `api state` with `confined: true` and no file-derived field, and is never swept,
+polled or linked to the shared Claude store. `account login` runs the provider's own login
+as the agent in a sandbox joined to an account network namespace.
+
+A tagged launch (`run_as`, `writable` in the launch request; Claude terminal sessions in
+this release, else `RUN_AS_UNSUPPORTED`) runs in a bwrap sandbox built by root: system trees
+and `agent.json` inputs read-only, the session home `<agent home>/sessions/<id>` (its
+`CLAUDE_CONFIG_DIR`) with the account allowlist bound in, the validated writable set
+(`WRITABLE_REFUSED`), the session's own network namespace (refused unless the host's raw
+`AGENT-NET` jump precedes any ACCEPT), seccomp (`clone3` ENOSYS, namespace and mount calls
+EPERM), the provider bound from its pinned, hashed descriptor. `launch-prep` seeds
+`.claude.json`, installs hooks and trusts the folder as the agent. Hook lines reach the
+supervisor only through the session's pipe (4 KiB per line, 1 MiB pending; another
+conversation's lines are dropped). Untagged launches into a `space_policy` Space need its
+`lead_account` and, for a fresh one, `api lead-rebind --space S --reserve` (`--session ID`
+rebinds to a live or stopped session; both journaled).
+
+Root never opens a path below an agent home: reads (observe, resume lookup) run as the agent
+inside the session's sandbox view without network (`AGENT_IO_TIMEOUT` after 5 s,
+`AGENT_IO_CAP` past 1 MiB, 16 MiB for transcripts); a passed socket must be served by the
+agent inside that session (`AGENT_IO_PEER`). Every agent process is recorded in
+`attest.json` before it runs; `api state.agent_custody.violations[]` lists agent-uid
+processes outside any record (their session's agent verbs and new tagged launches are
+refused, `INVARIANT_VIOLATED`; nothing is killed).
+
+The agent CLI (`SESSIONSATION_AGENT_SOCKET`) forwards argv and stdio to the supervisor,
+which attributes it from the kernel peer and runs only `capabilities`, `version`, `state
+--cached`, `caller`, `send`, `exec`, `append` and its own session's `observe`, `session`,
+`events` (no wait) and `answer` (`FORBIDDEN_FOR_ROLE`). `api caller [--pid P --start T]`
+returns `role` (`root`, `agent`, `unknown`), `session`, `via` and `lead` (`PID_MISMATCH`).
+`api exec --target K -- ARGS` runs a `runner/targets.json` script from its manifest-pinned
+tree for the caller (token arguments only; `lead_only` targets for LEAD); `api append
+--target K` appends one checked, stamped row from stdin. The `ci` target (`revalidate`,
+`<sha>`, `receipt <run> <sha>`) dispatches only while main's workflow blob is the validated
+one and accepts only a hosted, successful run of that blob for that candidate.
+`sandbox-exec --self-test` proves the sandbox with the installed binary (cutover
+pre-flight).
+
 ## Providers
 
 `capabilities.providers[]` reports `codex`, `claude`, `gemini` and `antigravity`

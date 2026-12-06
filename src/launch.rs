@@ -595,7 +595,7 @@ async fn validate(paths: &Paths, r: &Request, label: Option<&str>) -> Result<()>
             ensure!(a["run_as"] == who.as_str(), "RUN_AS_MISMATCH");
             ensure!(a["enabled"] == true, "ACCOUNT_UNAVAILABLE");
             ops::require(
-                r.hosted.is_none() && account.provider == crate::provider::ProviderId::Claude,
+                r.hosted.is_none() && crate::provider::resolve::tagged_sessions(account.provider),
                 "RUN_AS_UNSUPPORTED: tagged sessions are Claude terminal sessions in this release",
             )?;
             let table = crate::agent::required(paths)?;

@@ -2047,6 +2047,15 @@
         "reasoning_effort": {
           "description": "Revision 38, Codex accounts only: reasoning effort for this session.",
           "enum": ["none", "minimal", "low", "medium", "high", "xhigh"]
+        },
+        "run_as": {
+          "description": "1.77.0: the principal of a tagged (agent) account; required for one, refused for any other.",
+          "type": "string"
+        },
+        "writable": {
+          "description": "1.77.0, tagged launches: absolute paths under agent.json roots the sandboxed session may write (the directory must be one).",
+          "type": "array",
+          "items": {"type": "string"}
         }
       },
       "if": {

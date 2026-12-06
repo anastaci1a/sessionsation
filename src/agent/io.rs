@@ -350,6 +350,7 @@ pub fn child(op: &str, path: &Path, cap: u64) -> Result<()> {
                         stack.push((p, depth + 1));
                     } else if t.is_file() && entry.file_name().to_string_lossy().ends_with(&suffix)
                     {
+                        // raw-path: `p` was built by joining entries onto `path` (one spelling)
                         out.write_all(p.strip_prefix(path)?.as_os_str().as_encoded_bytes())?;
                         out.write_all(b"\0")?;
                     }

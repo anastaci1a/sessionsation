@@ -20,6 +20,7 @@ and package history are in Git.
 
 ## Versions
 
+- **1.77.0** Agent custody: tagged (`run_as`) agent accounts and Claude sessions in a root-built sandbox as the agent uid, READ-AS-AGENT, the agent socket, `api caller`/`exec`/`append`/`lead-rebind`, the CI gate ([agent custody](contract.md#agent-custody)).
 - **1.76.2** Stopping a loaded idle Codex terminal works again (1.76.1 refused it with `SOURCE_UNLOADED_UNSETTLED`); a settled stop's worker frees its lock first; refusals name a terminate job `stop`.
 - **1.76.1** Stopping a live Codex terminal whose idle conversation the app-server unloaded: a complete, closed history stops at once; otherwise `SOURCE_UNLOADED_UNSETTLED`.
 - **1.76.0** Launch admission: the receipt save is the commit; validate, dry-run and start free a reservation no receipt explains (validate and dry-run now take the admission lock); a replay returns the reconciled receipt; `expires_at` bounds the first start (`LAUNCH_EXPIRED`); `SESSION_NAME_EXISTS` names the owner; `capabilities.launch.admission` ([new-session launch](contract.md#new-session-launch)).

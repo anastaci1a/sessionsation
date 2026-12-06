@@ -103,6 +103,17 @@ pub fn login_args(provider: ProviderId) -> &'static [&'static str] {
         _ => &["auth", "login", "--claudeai"],
     }
 }
+/// The variable naming the provider's config home.
+pub fn home_var(provider: ProviderId) -> &'static str {
+    match provider {
+        ProviderId::Codex => "CODEX_HOME",
+        _ => "CLAUDE_CONFIG_DIR",
+    }
+}
+/// Tagged sessions in this release: Claude terminal sessions (`.claude.json` seed, hooks).
+pub fn tagged_sessions(provider: ProviderId) -> bool {
+    provider == ProviderId::Claude
+}
 /// The per-account names a session shares with its account.
 pub fn allowlist(provider: ProviderId) -> &'static [&'static str] {
     match provider {

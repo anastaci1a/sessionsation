@@ -518,7 +518,7 @@ pub fn session_plan(
     command: &std::process::Command,
     writable: &[PathBuf],
 ) -> Result<Plan> {
-    use crate::provider::{ProviderId, resolve};
+    use crate::provider::resolve;
     let table = super::required(paths)?;
     let user = table.user()?;
     let id = &session.id;
@@ -588,7 +588,7 @@ pub fn session_plan(
         .context("no directory")?
         .to_path_buf();
     let mut argv: Vec<PathBuf> = vec![exe.clone(), "launch-prep".into(), "--home".into(), sh];
-    if account.provider == ProviderId::Claude {
+    if resolve::tagged_sessions(account.provider) {
         let template = paths.root.join(super::TEMPLATE);
         plan.ro.push((template, TEMPLATE_IN.into()));
         let hooks = crate::provider::claude::hooks::command(&exe);
@@ -603,3 +603,64 @@ pub fn session_plan(
 }
 /// Where the root-owned `.claude.json` template appears in a sandbox.
 const TEMPLATE_IN: &str = "/run/sessionsation/claude-config.json";
+
+/// `sandbox-exec --session ID -- CMD…` (root; the gated suite runner): CMD as the agent in a
+/// fresh sandbox of that tagged session's home and writable set, on the session's network;
+/// inherited descriptors (the suite lease) stay open. `--self-test` (cutover pre-flight): the
+/// new binary proves the launcher, the agent uid and the seccomp filter on this host.
+pub fn exec_command(
+    paths: &crate::paths::Paths,
+    session: Option<&str>,
+    argv: &[String],
+) -> Result<i32> {
+    let table = super::required(paths)?;
+    let user = table.user()?;
+    let mut plan = Plan::new(&paths.root, "sandbox", session, &user);
+    match session {
+        Some(id) => {
+            let s = crate::catalog::find(paths, id)?;
+            let provider = crate::provider::ProviderId::parse(&s.provider)?;
+            let account = crate::provider::resolve::confined_account(paths, provider, &s.account)?
+                .context("RUN_AS_REQUIRED: not a tagged session")?;
+            let home = crate::provider::resolve::session_home(paths, id, &account)?;
+            plan.bind(home.base.fs());
+            plan.rw.extend(home.extra.iter().cloned());
+            let directory = s
+                .directory
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            for w in super::session_writable(paths, &s, &directory)? {
+                plan.bind(&w);
+            }
+            plan.ro
+                .extend(table.inputs.iter().map(|p| (p.clone(), p.clone())));
+            plan.masks = table.masks.clone();
+            plan.netns = Some(super::netns::up(
+                paths,
+                &table,
+                &super::netns::session_name(id),
+            )?);
+            plan.cwd = directory;
+            plan.argv = argv.iter().map(PathBuf::from).collect();
+        }
+        None => {
+            ensure!(argv.is_empty(), "usage: sandbox-exec --self-test");
+            let check = format!(
+                "test \"$(id -u)\" = {} && ! unshare -Urm true 2>/dev/null && grep -q 'Seccomp:.*2' /proc/self/status",
+                user.uid
+            );
+            plan.argv = ["/bin/sh", "-c", &check]
+                .iter()
+                .map(PathBuf::from)
+                .collect();
+        }
+    }
+    let mut command = std::process::Command::new(super::io::exe()?);
+    command
+        .arg("sandbox-enter")
+        .env_clear()
+        .env("SESSIONSATION_SANDBOX_PLAN", serde_json::to_string(&plan)?);
+    super::io::pass_test_env(&mut command);
+    Ok(command.status()?.code().unwrap_or(1))
+}

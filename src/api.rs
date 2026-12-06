@@ -23,9 +23,9 @@ use std::{
 pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
-pub const CONTRACT_MINOR: u32 = 76;
-pub const CONTRACT_PATCH: u32 = 2;
-pub const CONTRACT_VERSION: &str = "1.76.2";
+pub const CONTRACT_MINOR: u32 = 77;
+pub const CONTRACT_PATCH: u32 = 0;
+pub const CONTRACT_VERSION: &str = "1.77.0";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2219,6 +2219,7 @@ pub fn capabilities() -> Value {
         "sources":{"claude":"auth_status","codex":"usage_snapshot"},"persisted":{"claude":"account registry (last auth status observation)","codex":"account registry usage snapshot"},
         "names":{"claude":{"pro":"Claude Pro"},"codex":{"free":"ChatGPT Free","plus":"ChatGPT Plus","pro":"ChatGPT Pro","team":"ChatGPT Team","business":"ChatGPT Business","enterprise":"ChatGPT Enterprise"},"unknown_raw":"name null, raw kept"},
         "gemini":null,"antigravity":null,"cached_state":true,"credentials_read":false});
+    value["agent_custody"] = crate::agent::capability();
     value["usage_read"] = json!({"since_contract":"1.42.0","command":"usage","args":["--account","--cached"],"providers":["codex","claude","gemini","antigravity"],"all_providers_since_contract":"1.62.0","fields":["observed_at","age_seconds","short.observed_at","weekly.observed_at"],"windows_carried_until_own_reset":true,
         // Contract 1.65.0: after the reset, until a provider read shows the new cycle.
         "windows_after_own_reset":{"fresh":false,"reason":"window reset at <resets_at>; awaiting a post-reset read",
@@ -2995,6 +2996,11 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         "snapshot":{"observed_at":observed_at,"fresh":true,"cached":false},
         "timing":{"inventory_ms":inventory_ms,"account_status_ms":account_status_ms,"total_ms":started.elapsed().as_millis()},
         "capabilities":capabilities()});
+    // Contract 1.77.0: the custody tripwire (agent-uid processes outside any record).
+    if crate::agent::table(paths).is_ok_and(|t| t.is_some()) {
+        value["agent_custody"] =
+            json!({"violations":crate::agent::violations(paths).unwrap_or_default()});
+    }
     if let Ok((cut, stale)) = runs {
         value["cut"] = cut; // SR-1: the cut this roster was folded at
         if stale {

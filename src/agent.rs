@@ -334,11 +334,13 @@ pub fn validate_writable(table: &Table, user: &User, paths: &[PathBuf]) -> Resul
             .roots
             .iter()
             .find(|r| {
+                // raw-path: canonical /mnt/disk1 spelling is required (checked below, no symlink)
                 path.strip_prefix(&r.prefix)
                     .is_ok_and(|rest| (1..=r.max_depth).contains(&rest.components().count()))
             })
             .with_context(refused)?;
         ensure!(
+            // raw-path: the shfs spelling is refused outright, never aliased
             path.is_absolute() && !path.starts_with("/mnt/user"),
             refused()
         );
@@ -505,7 +507,7 @@ pub fn enroll(
 /// of that account's home joined to an account-level network namespace (never the host's),
 /// torn down afterwards. False for an untagged account.
 pub fn login(paths: &Paths, id: &crate::provider::AccountRef) -> Result<bool> {
-    use crate::provider::{ProviderId, resolve};
+    use crate::provider::resolve;
     let Some(account) = resolve::confined_account(paths, id.provider, &id.name)? else {
         return Ok(false);
     };
@@ -524,10 +526,7 @@ pub fn login(paths: &Paths, id: &crate::provider::AccountRef) -> Result<bool> {
     plan.pinned
         .push((install.binary.clone(), install.sha256.clone()));
     plan.netns = Some(netns::up(paths, &table, &ns)?);
-    let var = match id.provider {
-        ProviderId::Codex => "CODEX_HOME",
-        _ => "CLAUDE_CONFIG_DIR",
-    };
+    let var = resolve::home_var(id.provider);
     plan.env
         .push((var.into(), home.base.fs().display().to_string()));
     plan.cwd = home.base.fs().to_path_buf();
@@ -766,6 +765,26 @@ pub fn caller(paths: &Paths, pid: Option<u32>, start: Option<u64>) -> Result<Val
         json!({"uid":uid,"pid":pid,"process_start":stat.start_time,"role":role,"session":session,
         "via":session.as_ref().map(|_| via),"lead":lead}),
     )
+}
+
+/// `capabilities.agent_custody` (contract 1.77.0).
+pub fn capability() -> Value {
+    json!({"since_contract":"1.77.0","table":TABLE,"registry":AGENT_ACCOUNTS,"account_field":"run_as",
+        "launch_fields":["run_as","writable"],"launch_providers":["claude"],
+        "commands":["caller","exec","append","lead-rebind","sandbox-exec","account add --run-as","account login"],
+        "read_model":"read_as_agent","agent_io":{"caps":{"default":io::DEFAULT_CAP,"transcript":io::TRANSCRIPT_CAP},
+            "timeout_s":io::TIMEOUT.as_secs(),"in_session_sandbox":true,"network":false,"socket_peer":"agent_uid_in_session_namespace"},
+        "tagged_state_fields":"confined_only","session_home":"inverted","per_account_allowlist":{"claude":sandbox::CLAUDE_ALLOWLIST,"codex":sandbox::CODEX_ALLOWLIST},
+        "login_network":"account_netns","network":"per_session_netns+raw_prerouting",
+        "seccomp":{"clone3":"ENOSYS","namespaces":"EPERM","mount_family":"EPERM"},
+        "hook_ingest":{"transport":"per_session_pipe","line_max":HOOK_LINE_MAX,"pending_max":HOOK_PENDING_MAX},
+        "broker":{"socket":"<runtime>/agent/broker/control.sock","env":"SESSIONSATION_AGENT_SOCKET","fd_passing":true,
+            "allowed":["capabilities","version","state --cached","caller","send","exec","append","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
+        "lead_rebind":["session","reserve"],"ci_gate":["inputs.sha","all_checkouts","no_github_sha","hosted","no_secrets","read_only","blob_pinned","receipt"],
+        "errors":["RUN_AS_UNPREPARED","RUN_AS_MISMATCH","RUN_AS_REQUIRED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",
+            "TAGGED_HOME_CONFINED","AGENT_IO_TIMEOUT","AGENT_IO_CAP","AGENT_IO_PEER","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
+            "RUNNER_UNPREPARED","RUNNER_REFUSED","APPEND_UNKNOWN_TARGET","APPEND_REFUSED","CI_RECEIPT_REFUSED","PROVIDER_INSTALL_UNLISTED",
+            "ACCOUNT_NAME_COLLISION","INVARIANT_VIOLATED","LEAD_REBIND_REFUSED"]})
 }
 
 /// The error line of a refused agent request (the shape of the CLI's error envelope).

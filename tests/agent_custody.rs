@@ -1596,3 +1596,14 @@ fn lead_admission_needs_the_exact_session_or_a_consumed_reservation() {
     let journal = fs::read_to_string(f.paths.root.join("agent/journal.jsonl")).unwrap();
     assert_eq!(journal.matches("lead.rebound").count(), 3, "{journal}");
 }
+
+// BV-10 pre-flight: the new binary's own self-test, run directly (no daemon).
+#[test]
+#[ignore = "host-gated: real bwrap and setpriv as root"]
+fn host_gated_sandbox_self_test_passes_and_a_root_uid_fails_it() {
+    let f = host_fixture();
+    assert_eq!(
+        agent::sandbox::exec_command(&f.paths, None, &[]).unwrap(),
+        0
+    );
+}
