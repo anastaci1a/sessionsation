@@ -18,9 +18,9 @@
     "doc_bytes:docs/architecture.md": { "value": 7740 },
     "doc_bytes:docs/changelog.md": { "value": 22116 },
     "doc_bytes:docs/cli.md": { "value": 19151 },
-    "doc_bytes:docs/contract.md": { "value": 257743 },
+    "doc_bytes:docs/contract.md": { "value": 257811 },
     "doc_bytes:docs/operations.md": { "value": 23928 },
-    "doc_bytes_total": { "value": 344402 },
+    "doc_bytes_total": { "value": 344470 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "duration_literals": { "value": 189 },
     "env_scrub_sites": { "value": 42 },
@@ -127,9 +127,9 @@
     "doc_bytes:docs/architecture.md": { "value": 8000 },
     "doc_bytes:docs/changelog.md": { "value": 22116 },
     "doc_bytes:docs/cli.md": { "value": 20000 },
-    "doc_bytes:docs/contract.md": { "value": 257743 },
+    "doc_bytes:docs/contract.md": { "value": 257811 },
     "doc_bytes:docs/operations.md": { "value": 24200 },
-    "doc_bytes_total": { "value": 344402 },
+    "doc_bytes_total": { "value": 344470 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "inline_test_lines": { "value": 0 },
     "src_lines": { "value": 86976 }
@@ -3220,14 +3220,14 @@
     },
     {
       "counter": "doc_bytes:docs/contract.md",
-      "by": 2956,
+      "by": 3024,
       "reason": "contract 1.77.0: the Agent custody section and the 1.77.0 changelog line",
       "considered": "n/a",
       "step": "custody-1.77.0"
     },
     {
       "counter": "cap:doc_bytes:docs/contract.md",
-      "by": 2956,
+      "by": 3024,
       "reason": "contract 1.77.0: the Agent custody section and the 1.77.0 changelog line",
       "considered": "one section replaces the per-surface paragraphs; no superseded text existed to cut",
       "step": "custody-1.77.0",
@@ -3238,14 +3238,14 @@
     },
     {
       "counter": "doc_bytes_total",
-      "by": 3214,
+      "by": 3282,
       "reason": "contract 1.77.0: the Agent custody section and the 1.77.0 changelog line",
       "considered": "n/a",
       "step": "custody-1.77.0"
     },
     {
       "counter": "cap:doc_bytes_total",
-      "by": 3214,
+      "by": 3282,
       "reason": "contract 1.77.0: the Agent custody section and the 1.77.0 changelog line",
       "considered": "one section replaces the per-surface paragraphs; no superseded text existed to cut",
       "step": "custody-1.77.0",
