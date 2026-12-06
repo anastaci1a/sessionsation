@@ -20,6 +20,7 @@ and package history are in Git.
 
 ## Versions
 
+- **1.76.1** Stopping a live Codex terminal whose idle conversation the app-server unloaded: a complete, closed history stops at once; otherwise `SOURCE_UNLOADED_UNSETTLED`.
 - **1.76.0** Launch admission: the receipt save is the commit; validate, dry-run and start free a reservation no receipt explains (validate and dry-run now take the admission lock); a replay returns the reconciled receipt; `expires_at` bounds the first start (`LAUNCH_EXPIRED`); `SESSION_NAME_EXISTS` names the owner; `capabilities.launch.admission` ([new-session launch](contract.md#new-session-launch)).
 - **1.75.0** SR-1: `run_started`, `run_ended` and `run_gap` events for every provider (process-proven ends, held Codex threads, gaps), and `cut` on `api events` and every full `api state`; the 1.73.11 Codex/Antigravity `session_*` keep their instants ([session events](contract.md#session-events)). Changes for 1.73.11 consumers: a reboot ends `exited` at the observation (also with a new process of the same session); a switch back starts again; at upgrade, processes then running end normally, but one exiting between the last 1.74 and the first 1.75 observation gets no `session_ended`. `api events` now needs a writable data root (it can mint the epoch).
 - **1.74.0** Consolidation release (redesign pass 2 bundle): no behaviour or contract change; src_lines 84,352 → 83,496.

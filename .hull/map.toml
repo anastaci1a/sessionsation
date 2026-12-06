@@ -9,7 +9,7 @@ config = ["Cargo.toml#package", "rust-toolchain.toml#toolchain", "clippy.toml#di
 deps = ["guard"]
 public = ["command:cargo test --locked", "command:cargo clippy --locked --all-targets -- -D warnings"]
 uses = ["config:guard/baseline.json#caps", "config:guard/baseline.json#ledger"]
-budget = 816935
+budget = 817295
 page = "README.md"
 
 [components.guard]
@@ -22,7 +22,7 @@ config = ["guard/baseline.json#caps", "guard/baseline.json#ledger"]
 deps = []
 public = ["config:guard/baseline.json#caps", "config:guard/baseline.json#ledger"]
 uses = []
-budget = 34643
+budget = 35075
 page = "agents/README.md"
 
 [components.docs]
@@ -35,7 +35,7 @@ config = ["docs/contract/v1.json#properties"]
 deps = []
 public = ["command:python3 scripts/check_docs.py", "config:docs/contract/v1.json#properties"]
 uses = []
-budget = 68588
+budget = 68647
 page = "docs/README.md"
 
 [components.scripts]
