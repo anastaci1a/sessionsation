@@ -24,8 +24,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 77;
-pub const CONTRACT_PATCH: u32 = 0;
-pub const CONTRACT_VERSION: &str = "1.77.0";
+pub const CONTRACT_PATCH: u32 = 1;
+pub const CONTRACT_VERSION: &str = "1.77.1";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2604,8 +2604,10 @@ fn write_snapshot(paths: &Paths, filter: ArchiveFilter, value: &Value) {
 }
 /// The last full result of `filter`, when one was written and still parses.
 fn read_snapshot(paths: &Paths, filter: ArchiveFilter) -> Option<Value> {
-    crate::record::load::<Value>(&snapshot_file(paths, filter))
-        .filter(|v| v["observed_at"].is_i64() && v["sessions"].is_array())
+    let mut snapshot = crate::record::load::<Value>(&snapshot_file(paths, filter))
+        .filter(|v| v["observed_at"].is_i64() && v["sessions"].is_array())?;
+    drop_settled_rows(&mut snapshot); // 1.77.1: every snapshot reader, older snapshots too
+    Some(snapshot)
 }
 /// Non-cached `state`; when the refresh fails because the disk is full, the cached snapshot is
 /// served with a warning instead of the I/O error (contract 1.41.0). Without a snapshot the
@@ -2750,10 +2752,16 @@ fn overlay_codex_usage(value: &mut Value, status: Option<&Value>, now: i64, stal
 /// caller sees a stop that is still waiting for idle (and when it gives up).
 /// `kind` is `stop`, `pause`, `switch` or `restart`; `expires_at` is null unless
 /// the operation expires. 1.73.12: one waiting for an answer adds the question, its
-/// `confirmation_seq` and the `resolve` command (all null otherwise).
-fn pending_operations(jobs: &[external::Job], thread: &str) -> Value {
-    json!(
-        jobs.iter()
+/// `confirmation_seq` and the `resolve` command (all null otherwise). The journal-only
+/// `blocking` operation (an unfinished or uncertain resume, auto-recover, switch, ...) is
+/// listed too. 1.77.1: a handoff job's row comes from the `jobs` read alone (one revision),
+/// and a settled blocker (a job whose worker is still exiting) is never listed.
+fn pending_operations(
+    jobs: &[external::Job],
+    thread: &str,
+    blocking: Option<&crate::lifecycle::Pending>,
+) -> Value {
+    let mut rows = jobs.iter()
             .filter(|j| (j.pending() || j.stalled) && j.source.thread_id == thread)
             .map(|j| {
                 let p = j.blocker();
@@ -2761,8 +2769,24 @@ fn pending_operations(jobs: &[external::Job], thread: &str) -> Value {
                 json!({"id":j.id,"kind":p.kind,"phase":j.phase,"created_at":j.created_at,"expires_at":j.expires_at(),
                 "unresolved":p.recover,"question":p.answer.map(|_| &j.detail),"confirmation_seq":p.answer.map(|(seq, _)| seq),"resolve":resolve})
             })
-            .collect::<Vec<_>>()
-    )
+            .collect::<Vec<_>>();
+    if let Some(p) = blocking.filter(|p| !p.handoff && !external::job_settled(&p.phase)) {
+        rows.push(json!({"id":p.id,"kind":p.kind,"phase":p.phase,
+            "created_at":null,"expires_at":null,"unresolved":p.unresolved(),"question":null,"confirmation_seq":null,
+            "resolve":p.unresolved().then(|| format!("api recover {0}, or api abandon-operation --operation {0} --confirm {0} (operator)", p.id))}));
+    }
+    json!(rows)
+}
+/// A cached snapshot's row from before 1.77.1 may list a settled job whose worker was exiting;
+/// a settled row stays only when it needs recovery (`unresolved`, a stalled job).
+fn drop_settled_rows(snapshot: &mut Value) {
+    for session in snapshot["sessions"].as_array_mut().into_iter().flatten() {
+        if let Some(rows) = session["pending_operations"].as_array_mut() {
+            rows.retain(|r| {
+                r["unresolved"] == true || !r["phase"].as_str().is_some_and(external::job_settled)
+            });
+        }
+    }
 }
 pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Value> {
     let mut sample = provider::events::Observation::sample(); // SR-1: B and the boot at O
@@ -2917,7 +2941,6 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         let thread = session["conversation_id"]
             .as_str()
             .context("INVALID_CONVERSATION_ID")?;
-        let operations = pending_operations(&jobs, thread);
         let blocking = match &pending_index {
             Some(index) => index.get(thread)?,
             None => None,
@@ -2928,19 +2951,7 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
                 .find(|i| i.thread_id == thread)
                 .and_then(|i| i.move_id.clone())
         });
-        let mut operations = operations;
-        // Journaled operations that are not queued jobs (an unfinished or uncertain resume,
-        // auto-recover, switch, ...) are listed too, with their id, kind and phase.
-        if let Some(p) = &blocking
-            && !operations
-                .as_array()
-                .is_some_and(|o| o.iter().any(|j| j["id"] == p.id.as_str()))
-        {
-            operations.as_array_mut().unwrap().push(json!({"id":p.id,"kind":p.kind,"phase":p.phase,
-                "created_at":null,"expires_at":null,"unresolved":p.unresolved(),"question":null,"confirmation_seq":null,
-                "resolve":p.unresolved().then(|| format!("api recover {0}, or api abandon-operation --operation {0} --confirm {0} (operator)", p.id))}));
-        }
-        session["pending_operations"] = operations;
+        session["pending_operations"] = pending_operations(&jobs, thread, blocking.as_ref());
         if let Some(operation) = pending {
             session["pending_operation_id"] = json!(operation);
             let reason = blocking

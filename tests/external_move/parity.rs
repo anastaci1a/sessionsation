@@ -908,3 +908,48 @@ async fn codex_rows_bind_callers_to_the_serving_app_server_and_thread_id() {
     assert_eq!(gone["caller_binding_reason"], "NOT_RUNNING", "{gone}");
     assert_eq!(gone["pid"], Value::Null, "{gone}");
 }
+
+/// 1.77.1: a settled job whose worker still holds its lock (its final snapshot refresh) is
+/// never a pending operation, live or cached; admission still waits for that worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_settled_job_with_an_exiting_worker_is_not_a_pending_operation() {
+    use fs2::FileExt;
+    let f = Fixture::new().await;
+    let pane = f.live(ID, false);
+    let id = f.invoke(&["pause-session", "--pane", &pane])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.wait(&id, "complete").await;
+    // The worker's last step, its snapshot refresh, still holds the lock.
+    let jobs = f.paths.root.join(sessionsation::layout::HANDOFF_JOBS);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(jobs.join(format!("{id}.worker-lock")))
+        .unwrap();
+    lock.try_lock_exclusive().unwrap();
+    let live = session(&f);
+    assert_eq!(live["pending_operations"], json!([]), "{live}");
+    assert_eq!(live["pending_operation_id"], id, "{live}");
+    let (ok, cached) = run(&f, &["state", "--cached"], &[]);
+    assert!(ok, "{cached}");
+    let cached = cached["result"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["conversation_id"] == ID)
+        .unwrap()
+        .clone();
+    assert_eq!(cached["pending_operations"], json!([]), "{cached}");
+    let (ok, refused) = stop(&f, &[], &[]);
+    assert!(!ok, "{refused}");
+    assert_eq!(
+        refused["error"]["code"], "SESSION_OPERATION_IN_PROGRESS",
+        "{refused}"
+    );
+    drop(lock);
+    let (ok, stopped) = stop(&f, &["--wait"], &[]);
+    assert!(ok, "{stopped}");
+    assert_eq!(stopped["result"]["phase"], "complete", "{stopped}");
+}

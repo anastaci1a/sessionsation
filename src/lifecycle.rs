@@ -22,6 +22,8 @@ pub(crate) struct Pending {
     pub answer: Option<(u64, Option<i64>)>,
     /// 1.73.13: a handoff job whose worker is gone; `api recover ID` settles it.
     pub recover: bool,
+    /// 1.77.1: a handoff job, whose `pending_operations` row only the `jobs` read gives.
+    pub handoff: bool,
 }
 impl Pending {
     /// The command that answers a job waiting for an answer (1.73.12).
@@ -226,6 +228,7 @@ fn judge(
             phase: r["phase"].as_str().unwrap_or("unknown").into(),
             answer: None,
             recover: false,
+            handoff: directory == crate::layout::HANDOFF_JOBS, // raw-path: a journal directory constant
         })
     };
     // raw-path: a journal directory constant, not a filesystem path
@@ -358,6 +361,7 @@ pub(crate) fn ensure_no_handoff(paths: &Paths, thread: &str, own: Option<&str>) 
                     phase,
                     answer,
                     recover,
+                    handoff: true,
                 },
             };
             anyhow::bail!("{}", p.message());

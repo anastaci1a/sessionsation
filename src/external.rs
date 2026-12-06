@@ -2564,6 +2564,7 @@ impl Job {
             phase,
             answer,
             recover: self.stalled || self.worker_stopped(),
+            handoff: true,
         }
     }
     /// 1.73.13: young enough to start late: at most 120 s old and, for a stop, before `expires_at`.
