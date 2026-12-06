@@ -4521,3 +4521,21 @@ async fn terminate_stops_a_live_terminal_whose_idle_conversation_the_server_unlo
     drop(file); // an open writer is not idle evidence
     f.wait(id, "complete").await;
 }
+
+/// 1.76.2: a loaded idle source whose server holds its history open (every finished
+/// reviewer after a turn) stops; 1.76.1 refused it with SOURCE_UNLOADED_UNSETTLED.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminate_stops_a_loaded_idle_source_whose_server_holds_its_history_open() {
+    let f = Fixture::new().await;
+    let pane = f.live(ID, false);
+    // A turn completed after the terminal started; the server still holds the history.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let rollout = find_rollout(&f.paths.account("personal").unwrap(), ID).unwrap();
+    let turn = json!({"type":"event_msg","payload":{"type":"task_complete"}});
+    let mut writer = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+    writeln!(writer, "{turn}").unwrap();
+    f.a.lock().unwrap().retained_writer = Some(writer); // released by thread/archive
+    let job = f.invoke(&["terminate", "--pane", &pane]);
+    assert_eq!(job["source"]["shared_server"], true, "{job}");
+    f.wait(job["id"].as_str().unwrap(), "complete").await;
+}

@@ -1702,6 +1702,17 @@ fn worker_lock(paths: &Paths, id: &str) -> Result<File> {
 pub(crate) fn job_settled(phase: &str) -> bool {
     matches!(phase, "complete" | "failed" | "cancelled" | "recovered")
 }
+/// A job kind as `pending_operations` and refusals name it.
+pub(crate) fn public_kind(kind: &str) -> &'static str {
+    match kind {
+        "terminate" => "stop",
+        "account" => "switch",
+        "pause" => "pause",
+        "restart" => "restart",
+        "directory" => "directory",
+        _ => "move",
+    }
+}
 /// Parsed job records by file version (see [`crate::file_cache`]); the worker-liveness
 /// inference below is applied to a copy on every call, never cached.
 static JOB_RECORDS: crate::file_cache::FileCache<Job> = crate::file_cache::FileCache::new();
@@ -2534,14 +2545,7 @@ impl Job {
     }
     /// 1.73.12: this job as the blocker a refusal or `pending_operations` names (public kind).
     pub(crate) fn blocker(&self) -> crate::lifecycle::Pending {
-        let kind = match self.kind.as_str() {
-            "terminate" => "stop",
-            "account" => "switch",
-            "pause" => "pause",
-            "restart" => "restart",
-            "directory" => "directory",
-            _ => "move",
-        };
+        let kind = public_kind(&self.kind);
         // Only a question someone can still answer: a stop before expiry, else a live worker.
         let asks = match self.expires_at() {
             Some(_) => self.awaits_answer(),

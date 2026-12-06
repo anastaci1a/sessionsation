@@ -387,3 +387,38 @@ fn a_stop_awaiting_an_answer_is_named_with_how_to_answer_it() {
     assert!(root.join(format!("{thread}.lock")).exists());
     assert!(admit(&p, &thread, None).is_ok());
 }
+
+#[test]
+fn a_settled_stop_names_its_public_kind_while_its_worker_exits() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let thread = uuid::Uuid::new_v4().to_string();
+    let entry = handoff(&p, &thread, "failed");
+    let mut job: Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
+    job["kind"] = json!("terminate");
+    fs::write(&entry, job.to_string()).unwrap();
+    let lock = lock_file(&entry.with_extension("worker-lock")).unwrap();
+    lock.lock_exclusive().unwrap();
+    // 1.76.2: a terminate job is a `stop`, as in `pending_operations`, never `move`.
+    let want = "SESSION_OPERATION_IN_PROGRESS: operation move (stop, phase failed); retry when it finishes";
+    assert_eq!(format!("{:#}", admit(&p, &thread, None).unwrap_err()), want);
+    drop(lock);
+    assert!(admit(&p, &thread, None).is_ok());
+}
+
+#[test]
+fn a_failed_stop_whose_worker_is_exiting_admits_the_next_stop() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let thread = uuid::Uuid::new_v4().to_string();
+    let entry = handoff(&p, &thread, "failed");
+    let lock = lock_file(&entry.with_extension("worker-lock")).unwrap();
+    lock.lock_exclusive().unwrap();
+    // 1.76.2: the failed job's worker is still refreshing snapshots; it exits shortly.
+    let exiting = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(lock);
+    });
+    assert!(admit(&p, &thread, None).is_ok());
+    exiting.join().unwrap();
+}

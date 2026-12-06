@@ -115,6 +115,7 @@ fn reduced(full: Value) -> Value {
     json!({
         "id": full["id"],
         "phase": full["phase"],
+        "kind": full["kind"],
         "conversation_id": full["conversation_id"],
         "session": {"conversation_id": full["session"]["conversation_id"]},
         "source": {"thread_id": full["source"]["thread_id"]},
@@ -236,7 +237,10 @@ fn judge(
         {
             return match crate::background::worker_stopped(&entry.with_extension("worker-lock")) {
                 Ok(true) => None,
-                Ok(false) => Some(pending(id)),
+                Ok(false) => Some(pending(id).map(|mut p: Pending| {
+                    p.kind = crate::external::public_kind(r["kind"].as_str().unwrap_or(""));
+                    p
+                })),
                 Err(e) => Some(Err(e)),
             };
         }
@@ -304,10 +308,21 @@ impl PendingIndex {
     }
 }
 pub(crate) fn ensure_available(paths: &Paths, thread: &str, own: Option<&str>) -> Result<()> {
-    if let Some(p) = pending_detail(paths, thread, own)? {
-        anyhow::bail!("{}", p.message());
+    // 1.76.2: a settled job's worker ends with a snapshot refresh (seconds); wait for its
+    // lock (positive evidence, bounded) instead of refusing the next stop meanwhile.
+    let until =
+        std::time::Instant::now() + crate::timing::budget(std::time::Duration::from_secs(5));
+    loop {
+        match pending_detail(paths, thread, own)? {
+            Some(p)
+                if crate::external::job_settled(&p.phase) && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(crate::timing::scaled(std::time::Duration::from_millis(50)));
+            }
+            Some(p) => anyhow::bail!("{}", p.message()),
+            None => return Ok(()),
+        }
     }
-    Ok(())
 }
 /// Called after admission locking when the caller is not a handoff enqueue.
 /// Enqueue keeps its existing identical-request deduplication rules instead.

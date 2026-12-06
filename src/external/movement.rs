@@ -367,18 +367,15 @@ fn interrupted_or_empty(path: &Path) -> bool {
 
 /// A shared server can unload an idle conversation while its terminal stays open. A client
 /// at its startup prompt has loaded nothing, so history written after it started proves
-/// it is past startup: then only a complete, closed history is idle evidence.
-fn unloaded_after_load(file: &Path, source: &Instance) -> Result<bool> {
+/// it is past startup (`Some`): then only a complete, closed history is idle (`Some(true)`).
+/// Only a fact about an unloaded source: a loaded one's server holds its history open.
+fn unloaded_after_load(file: &Path, source: &Instance) -> Result<Option<bool>> {
     let written = std::os::unix::fs::MetadataExt::mtime(&fs::metadata(file)?);
     let started = crate::provider::claude::process_started_at(source.start_time);
     if started.is_none_or(|started| written <= started) {
-        return Ok(false);
+        return Ok(None);
     }
-    ensure!(
-        complete_rollout(file)? && !rollout_still_open(file)?,
-        "SOURCE_UNLOADED_UNSETTLED: Codex unloaded this conversation, but its saved history is unfinished or still open. Nothing was stopped; resume or stop it in its terminal."
-    );
-    Ok(true)
+    Ok(Some(complete_rollout(file)? && !rollout_still_open(file)?))
 }
 
 pub(super) async fn wait_idle(paths: &Paths, job: &mut Job) -> Result<Vec<PathBuf>> {
@@ -418,10 +415,15 @@ pub(super) async fn wait_idle(paths: &Paths, job: &mut Job) -> Result<Vec<PathBu
                 if *id == job.source.thread_id
                     && !job.source.inactive
                     && thread["status"]["type"] == "notLoaded"
-                    && !unloaded_after_load(file, &job.source)?
                 {
-                    provider_startup = true;
-                    continue;
+                    let Some(settled) = unloaded_after_load(file, &job.source)? else {
+                        provider_startup = true;
+                        continue;
+                    };
+                    ensure!(
+                        settled,
+                        "SOURCE_UNLOADED_UNSETTLED: Codex unloaded this conversation, but its saved history is unfinished or still open. Nothing was stopped; resume or stop it in its terminal."
+                    );
                 }
                 if *id == job.source.thread_id
                     && job.kind == "account"
@@ -999,7 +1001,7 @@ pub(super) async fn stop_source(
         source
             .verify_unloadable(
                 &job.source.thread_id,
-                unloaded_after_load(&job.source.rollout, &job.source)?,
+                unloaded_after_load(&job.source.rollout, &job.source)? == Some(true),
             )
             .await?;
         // Archival unloads only this conversation tree, leaving other sessions
