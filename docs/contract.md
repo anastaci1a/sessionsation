@@ -2941,10 +2941,13 @@ which attributes it from the kernel peer. It runs only `capabilities`, `version`
 only; `lead_only` targets for LEAD). `api append --target K` appends one checked, stamped
 row from stdin.
 
-The `ci` target (`revalidate`, `<branch> <sha>`, `receipt <run> <sha>`) dispatches at a
-branch pointing at the candidate, only while the workflow there and on main is the validated
-blob. A receipt needs the API's own facts: the run at exactly that sha, completed and
-successful, every job successful on a GitHub-hosted runner.
+The `ci` target (`revalidate`, `<sha>`, `receipt <run> <sha>`) dispatches at the tag
+`ci-<sha>`, created at the candidate, only while the workflow there and on main is the
+validated blob. That workflow is checked as parsed JSON: read-only permissions, hosted
+images, checkouts of the run's own head, no secrets.
+
+A receipt needs the API's own facts: the run at exactly that sha and tag, completed and
+successful, every job on a hosted runner.
 
 Every sandbox bind source is resolved once without symlinks and bound by its descriptor; a
 writable one must be the agent's. `sandbox-exec --self-test` proves the sandbox with the

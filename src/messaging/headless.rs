@@ -1141,6 +1141,8 @@ pub async fn dispatch_as(
     // match). Only native Claude envelopes use it; Codex and headless sends validate and
     // ignore it.
     let component = take_component(&mut v)?;
+    // Contract 1.77.0: an agent's text to a root (LEAD-side) session is plain text only.
+    crate::agent::sanitize_send(paths, &mut v);
     let headless =
         |v: Value| -> Result<Request> { serde_json::from_value(v).context("INVALID_REQUEST") };
     if v["mode"] == "new" {

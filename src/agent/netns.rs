@@ -56,8 +56,8 @@ pub const AGENT_NET: [(&str, &[&str]); 2] = [
     ),
     ("ip6tables", &["-N AGENT-NET", "-A AGENT-NET -j DROP"]),
 ];
-/// In both families the chain is exactly [`AGENT_NET`], and `raw PREROUTING` jumps to it for
-/// the session veths and the gated bridge before any ACCEPT or RETURN (DROPs tolerated).
+/// In both families the chain is exactly [`AGENT_NET`], and `raw PREROUTING` holds the two
+/// exact jumps to it (session veths, gated bridge) before any rule but a plain DROP.
 pub fn rules_ok() -> Result<()> {
     for (family, chain) in AGENT_NET {
         let rules = run(family, &["-t", "raw", "-S", "AGENT-NET"])?;
@@ -67,26 +67,30 @@ pub fn rules_ok() -> Result<()> {
             found == chain.iter().map(|l| words(l)).collect::<Vec<_>>(),
             "RUN_AS_UNPREPARED: {family} raw AGENT-NET is not the expected chain (H8)"
         );
-        let mut jumps = vec![];
-        for r in run(family, &["-t", "raw", "-S", "PREROUTING"])?
+        // Before both exact ingress jumps, PREROUTING may only DROP: any other verdict, jump
+        // or goto is an unverified control transfer.
+        let mut want: Vec<String> = ["-i sxa+", "-i br-gated"]
+            .map(|i| format!("-A PREROUTING {i} -j AGENT-NET"))
+            .to_vec();
+        let rules = run(family, &["-t", "raw", "-S", "PREROUTING"])?;
+        for r in rules
             .lines()
             .map(words)
+            .filter(|r| r.starts_with("-A PREROUTING"))
         {
-            if r.ends_with("-j AGENT-NET") {
-                jumps.push(r);
-                continue;
+            if want.is_empty() {
+                break;
             }
-            ensure!(
-                !r.starts_with("-A PREROUTING")
-                    || !(r.ends_with("-j ACCEPT") || r.ends_with("-j RETURN"))
-                    || jumps.len() == 2,
-                "RUN_AS_UNPREPARED: {family} raw PREROUTING accepts before AGENT-NET"
-            );
+            match want.iter().position(|w| *w == r) {
+                Some(i) => drop(want.remove(i)),
+                None => ensure!(
+                    r.ends_with(" -j DROP") && !r.contains(" -g "),
+                    "RUN_AS_UNPREPARED: {family} raw PREROUTING transfers control before AGENT-NET: {r}"
+                ),
+            }
         }
         ensure!(
-            ["-i sxa+", "-i br-gated"]
-                .iter()
-                .all(|i| jumps.contains(&format!("-A PREROUTING {i} -j AGENT-NET"))),
+            want.is_empty(),
             "RUN_AS_UNPREPARED: no {family} raw PREROUTING AGENT-NET jump (H8)"
         );
     }

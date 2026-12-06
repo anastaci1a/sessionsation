@@ -216,9 +216,9 @@
       "socket": "<runtime>/agent/socket/control.sock"
     },
     "ci_gate": [
-      "inputs.sha",
-      "all_checkouts",
-      "no_github_sha",
+      "json_workflow",
+      "dispatch_tag",
+      "own_head_checkout",
       "hosted",
       "no_secrets",
       "read_only",

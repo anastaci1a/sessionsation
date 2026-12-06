@@ -189,8 +189,8 @@ pub fn append(paths: &Paths, key: &str) -> Result<Value> {
 // --------------------------------------------------------------------------- CI gate
 
 /// `ci` (LEAD only): `revalidate` checks the trusted workflow on `main` and records its blob.
-/// `<ref> <sha>` dispatches it at the candidate: the branch must point at `sha`, and the
-/// workflow there and on main must be the recorded blob. `receipt <run id> <sha>` accepts only
+/// `<sha>` dispatches it at the tag `ci-<sha>` (created at the candidate, never moved) while
+/// the workflow there and on main is the recorded blob. `receipt <run id> <sha>` accepts only
 /// the GitHub API's own facts: that run at exactly `sha`, the recorded workflow path and blob,
 /// completed successfully, every job (all pages) successful on a GitHub-hosted runner. A missing
 /// field refuses. Read-only permissions and withheld secrets are properties of the pinned blob.
@@ -218,31 +218,35 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             crate::record::store(&pin, &json!({"blob":blob,"at":crate::timing::now()}))?;
             Ok(json!({"ci":"validated","blob":blob}))
         }
-        [branch, sha] if sha_ok(sha) && !sha_ok(branch) => {
+        [sha] if sha_ok(sha) => {
             ensure!(
                 pinned("main")? && pinned(sha)?,
                 "RUNNER_UNPREPARED: the workflow on main changed or was never validated (api exec --target ci -- revalidate)"
             );
-            let head = gh_json(&format!("repos/{repo}/git/ref/heads/{branch}"))?;
+            // The run's ref is the tag naming the candidate, created at it once and never moved:
+            // the workflow checks out its own head, which the receipt then reads from the API.
+            let tag = format!("ci-{sha}");
+            let at = |t: &str| gh_json(&format!("repos/{repo}/git/ref/tags/{t}")).ok();
+            if at(&tag).is_none() {
+                let (r, s) = (format!("ref=refs/tags/{tag}"), format!("sha={sha}"));
+                gh(&[
+                    "-X",
+                    "POST",
+                    &format!("repos/{repo}/git/refs"),
+                    "-f",
+                    &r,
+                    "-f",
+                    &s,
+                ])?;
+            }
             ensure!(
-                head["object"]["sha"] == sha.as_str(),
-                "RUNNER_REFUSED: {branch} is not at {sha}"
+                at(&tag).is_some_and(|t| t["object"]["sha"] == sha.as_str()),
+                "RUNNER_REFUSED: tag {tag} does not name {sha}"
             );
             let id = wf.rsplit('/').next().unwrap_or(wf);
-            let (r, s) = (format!("ref={branch}"), format!("inputs[sha]={sha}"));
             let path = format!("repos/{repo}/actions/workflows/{id}/dispatches");
-            gh(&[
-                "-X",
-                "POST",
-                &path,
-                "-f",
-                &r,
-                "-f",
-                &s,
-                "-f",
-                "inputs[runner]=hosted",
-            ])?;
-            Ok(json!({"ci":"dispatched","ref":branch,"sha":sha,"blob":recorded}))
+            gh(&["-X", "POST", &path, "-f", &format!("ref={tag}")])?;
+            Ok(json!({"ci":"dispatched","ref":tag,"sha":sha,"blob":recorded}))
         }
         [cmd, run, sha]
             if cmd == "receipt" && sha_ok(sha) && run.bytes().all(|b| b.is_ascii_digit()) =>
@@ -278,6 +282,7 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             };
             ensure!(
                 r["head_sha"] == sha.as_str()
+                    && r["head_branch"] == format!("ci-{sha}").as_str()
                     && r["path"] == wf
                     && r["event"] == "workflow_dispatch"
                     && r["status"] == "completed"
@@ -289,40 +294,59 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             );
             Ok(json!({"ci":"receipt","run":run,"sha":sha,"blob":recorded,"jobs":jobs.len()}))
         }
-        _ => bail!("RUNNER_REFUSED: ci revalidate | <branch> <sha> | receipt <run> <sha>"),
+        _ => bail!("RUNNER_REFUSED: ci revalidate | <sha> | receipt <run> <sha>"),
     }
 }
-/// G-CI: the workflow binds every check and receipt to the dispatched candidate.
+/// G-CI, checked on the parsed workflow (written as JSON, which is YAML): a manual dispatch
+/// trigger; read-only permissions at the top and in every job; every job on a GitHub-hosted
+/// image; every checkout of the run's own head (no other `ref` or `repository`); no secret
+/// referenced anywhere. The tested HEAD is then the run's `head_sha`, which the receipt reads.
 pub fn ci_workflow_ok(text: &str) -> Result<()> {
-    let lines: Vec<&str> = text.lines().collect();
     let refuse = |why: &str| anyhow::anyhow!("RUNNER_UNPREPARED: prototype workflow: {why}");
+    let w: Value = serde_json::from_str(text).map_err(|_| refuse("not JSON-form YAML"))?;
+    let read_only = |p: &Value| match p {
+        Value::String(s) => s == "read-all",
+        Value::Object(m) => m.values().all(|v| v == "read" || v == "none"),
+        _ => false,
+    };
     ensure!(
-        text.contains("workflow_dispatch:") && lines.iter().any(|l| l.trim() == "sha:"),
-        refuse("no inputs.sha")
+        w["on"].get("workflow_dispatch").is_some(),
+        refuse("no workflow_dispatch")
     );
     ensure!(
-        !text.contains("github.sha"),
-        refuse("github.sha used (the dispatch sha, not the candidate)")
-    );
-    for (i, l) in lines.iter().enumerate() {
-        let near = lines[i..(i + 6).min(lines.len())].join("\n");
-        let checkout = l.contains("actions/checkout") && !near.contains("ref: ${{ inputs.sha }}");
-        let runner =
-            l.contains("runs-on:") && l.contains("self-hosted") && !l.contains("inputs.runner");
-        let secret = l.contains("secrets.") && !l.contains("inputs.sha == ''");
-        let checks = [
-            (checkout, "checkout without inputs.sha"),
-            (runner, "self-hosted runner not chosen by inputs.runner"),
-            (secret, "secret not withheld for a candidate run"),
-        ];
-        if let Some((_, why)) = checks.iter().find(|(bad, _)| *bad) {
-            return Err(refuse(&format!("{why} at line {}", i + 1)));
-        }
-    }
-    ensure!(
-        lines.iter().any(|l| l.starts_with("permissions:")) && !text.contains(": write"),
+        read_only(&w["permissions"]),
         refuse("permissions must be read-only")
     );
+    let jobs = w["jobs"]
+        .as_object()
+        .filter(|j| !j.is_empty())
+        .ok_or_else(|| refuse("no jobs"))?;
+    for (name, job) in jobs {
+        let image = job["runs-on"].as_str().unwrap_or_default();
+        let hosted = ["ubuntu-", "windows-", "macos-"]
+            .iter()
+            .any(|p| image.starts_with(p));
+        ensure!(
+            hosted,
+            refuse(&format!("job {name} not on a GitHub-hosted image"))
+        );
+        let perms = job.get("permissions").is_none_or(read_only);
+        ensure!(
+            perms,
+            refuse(&format!("job {name} permissions must be read-only"))
+        );
+        for step in job["steps"].as_array().into_iter().flatten() {
+            let checkout = step["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/checkout@"));
+            let own_head = step["with"]["ref"].is_null() && step["with"]["repository"].is_null();
+            ensure!(
+                !checkout || own_head,
+                refuse(&format!("job {name} checks out another ref"))
+            );
+        }
+    }
+    ensure!(!text.contains("secrets."), refuse("a secret is referenced"));
     Ok(())
 }
 fn gh(args: &[&str]) -> Result<String> {

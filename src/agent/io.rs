@@ -121,19 +121,24 @@ pub(crate) fn call(
     crate::background::no_inherited_fds(&mut command);
     let mut child = command.spawn().context("AGENT_IO_FAILED: spawn")?;
     drop(command);
-    let start = crate::proc::identity::start_time(child.id())?;
+    // One deadline covers the input, the output, the error text and the exit; past it the
+    // child is killed through its pidfd (never a reused pid) and the call fails.
+    let pidfd = crate::proc::identity::Pidfd::open(child.id()).context("AGENT_IO_FAILED: pidfd")?;
+    let deadline = Instant::now() + crate::timing::budget(TIMEOUT);
     let done = (|| -> Result<Vec<u8>> {
-        if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
-            stdin.write_all(bytes)?;
+        if let (Some(bytes), Some(stdin)) = (input, child.stdin.take()) {
+            write_bounded(OwnedFd::from(stdin), bytes, deadline)?;
         }
-        let deadline = Instant::now() + crate::timing::budget(TIMEOUT);
         let out = child.stdout.take().context("AGENT_IO_FAILED: no output")?;
         let bytes = read_bounded(OwnedFd::from(out), cap, deadline)?;
+        let err = child
+            .stderr
+            .take()
+            .context("AGENT_IO_FAILED: no error output")?;
+        let error = String::from_utf8_lossy(&read_bounded(OwnedFd::from(err), 64 << 10, deadline)?)
+            .into_owned();
+        wait_ready(pidfd.as_raw_fd(), libc::POLLIN, deadline)?;
         let status = child.wait()?;
-        let mut error = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.by_ref().take(4096).read_to_string(&mut error);
-        }
         ensure!(
             status.success(),
             "{}",
@@ -146,7 +151,7 @@ pub(crate) fn call(
     })();
     if done.is_err() {
         // The launcher became the bwrap monitor; the agent dies with it.
-        let _ = crate::proc::identity::signal_exact(child.id(), start, libc::SIGKILL);
+        let _ = pidfd.signal(libc::SIGKILL);
         let _ = child.wait();
     }
     done
@@ -159,11 +164,11 @@ pub(crate) fn pass_test_env(command: &mut Command) {
         }
     }
 }
-fn wait_readable(fd: i32, deadline: Instant) -> Result<()> {
+fn wait_ready(fd: i32, events: libc::c_short, deadline: Instant) -> Result<()> {
     let left = deadline.saturating_duration_since(Instant::now());
     let mut poll = libc::pollfd {
         fd,
-        events: libc::POLLIN,
+        events,
         revents: 0,
     };
     // SAFETY: poll on one valid descriptor.
@@ -174,13 +179,28 @@ fn wait_readable(fd: i32, deadline: Instant) -> Result<()> {
     );
     Ok(())
 }
+/// Write all of `bytes` without blocking past the deadline.
+fn write_bounded(fd: OwnedFd, mut bytes: &[u8], deadline: Instant) -> Result<()> {
+    // SAFETY: fcntl on an owned descriptor.
+    unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let mut file = std::fs::File::from(fd);
+    while !bytes.is_empty() {
+        wait_ready(file.as_raw_fd(), libc::POLLOUT, deadline)?;
+        match file.write(bytes) {
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
 /// Read until EOF, failing past `cap` bytes or the deadline.
 fn read_bounded(fd: OwnedFd, cap: u64, deadline: Instant) -> Result<Vec<u8>> {
     let mut file = std::fs::File::from(fd);
     let mut bytes = vec![];
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        wait_readable(file.as_raw_fd(), deadline)?;
+        wait_ready(file.as_raw_fd(), libc::POLLIN, deadline)?;
         let n = file.read(&mut buf)?;
         if n == 0 {
             return Ok(bytes);

@@ -680,11 +680,66 @@ pub fn capability() -> Value {
         "hook_ingest":{"transport":"per_session_pipe","line_max":HOOK_LINE_MAX,"pending_max":HOOK_PENDING_MAX},
         "broker":{"socket":"<runtime>/agent/socket/control.sock","env":"SESSIONSATION_AGENT_SOCKET","fd_passing":true,
             "allowed":["capabilities","version","state --cached","caller","send","exec","append","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
-        "lead_rebind":["session","reserve"],"ci_gate":["inputs.sha","all_checkouts","no_github_sha","hosted","no_secrets","read_only","blob_pinned","receipt"],
+        "lead_rebind":["session","reserve"],"ci_gate":["json_workflow","dispatch_tag","own_head_checkout","hosted","no_secrets","read_only","blob_pinned","receipt"],
         "errors":["RUN_AS_UNPREPARED","RUN_AS_MISMATCH","RUN_AS_REQUIRED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",
             "TAGGED_HOME_CONFINED","AGENT_IO_TIMEOUT","AGENT_IO_CAP","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
             "RUNNER_UNPREPARED","RUNNER_REFUSED","APPEND_UNKNOWN_TARGET","APPEND_REFUSED","CI_RECEIPT_REFUSED","PROVIDER_INSTALL_UNLISTED",
             "ACCOUNT_NAME_COLLISION","LEAD_REBIND_REFUSED"]})
+}
+
+/// The agent→LEAD send sanitiser. When this process forwards an agent's `send` and the target
+/// is not a tagged (agent) session, the text keeps no escape sequence (CSI/OSC/single, which
+/// covers the bracketed-paste markers), no C0 but newline and tab, no DEL or C1, and no line
+/// starts with `!` or `/` (shell and slash commands). The sender line is composed by
+/// sessionsation from the attested session, never taken from the body.
+pub fn sanitize_send(paths: &Paths, request: &mut Value) {
+    if attested_session(paths, std::process::id()).is_none() {
+        return;
+    }
+    let target = request["session_id"]
+        .as_str()
+        .and_then(|s| crate::catalog::find(paths, s).ok());
+    let agent_target = target.is_some_and(|s| {
+        crate::provider::resolve::confined_of(paths, &s).is_ok_and(|a| a.is_some())
+    });
+    if let (false, Some(text)) = (agent_target, request["text"].as_str()) {
+        request["text"] = json!(sanitize(text));
+    }
+}
+pub fn sanitize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                // CSI (incl. ESC[200~ / ESC[201~): parameters up to a final byte @..~.
+                Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
+                // OSC / DCS / PM / APC / SOS: up to BEL or ST.
+                Some(']' | 'P' | '^' | '_' | 'X') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.split('\n')
+        .map(|l| {
+            let body = l.trim_start();
+            format!(
+                "{}{}",
+                &l[..l.len() - body.len()],
+                body.trim_start_matches(['!', '/'])
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The error line of a refused agent request (the shape of the CLI's error envelope).

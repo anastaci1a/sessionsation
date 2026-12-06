@@ -1209,49 +1209,72 @@ fn append_checks_kind_own_name_and_controls_and_stamps_the_row() {
     assert!(run("refusal\tworker\tx").contains("APPEND_REFUSED"));
 }
 
-const GOOD_WORKFLOW: &str = "name: prototype
-run-name: candidate ${{ inputs.sha }}
-on:
-  workflow_dispatch:
-    inputs:
-      sha:
-        required: true
-      runner:
-        default: hosted
-permissions:
-  contents: read
-jobs:
-  build:
-    runs-on: ${{ inputs.runner == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.sha }}
-      - run: ./gradlew test
-        env:
-          KEY: ${{ inputs.sha == '' && secrets.LASTFM_API_KEY || '' }}
-";
+/// The trusted workflow, written as JSON (valid YAML) so the gate checks its structure.
+const GOOD_WORKFLOW: &str = r#"{
+  "name": "prototype",
+  "on": {"workflow_dispatch": null},
+  "permissions": {"contents": "read"},
+  "jobs": {
+    "build": {
+      "runs-on": "ubuntu-latest",
+      "permissions": {"contents": "read", "checks": "none"},
+      "steps": [
+        {"uses": "actions/checkout@v4"},
+        {"run": "test \"$(git rev-parse HEAD)\" = \"${{ github.sha }}\" && ./gradlew test"}
+      ]
+    }
+  }
+}"#;
 #[test]
 fn ci_gate_accepts_only_a_workflow_bound_to_the_candidate() {
     use agent::runner::ci_workflow_ok;
     assert!(ci_workflow_ok(GOOD_WORKFLOW).is_ok());
     for (from, to, why) in [
-        ("ref: ${{ inputs.sha }}", "ref: main", "checkout"),
+        (
+            r#"{"uses": "actions/checkout@v4"}"#,
+            r#"{"uses": "actions/checkout@v4", "with": {"ref": "main"}}"#,
+            "checkout of another ref",
+        ),
+        (
+            r#"{"uses": "actions/checkout@v4"}"#,
+            r#"{"uses": "actions/checkout@v4", "with": {"repository": "x/y"}}"#,
+            "another repository",
+        ),
         (
             "./gradlew test",
-            "test \"$(git rev-parse HEAD)\" = \"${{ github.sha }}\"",
-            "github.sha",
+            "KEY=${{ secrets.LASTFM_API_KEY }} ./gradlew test",
+            "secret",
         ),
-        ("inputs.sha == '' && secrets", "secrets", "secret"),
-        ("contents: read", "contents: write", "permissions"),
-        ("      sha:\n", "      candidate:\n", "inputs.sha"),
         (
-            "${{ inputs.runner == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}",
-            "self-hosted",
-            "runner",
+            r#""permissions": {"contents": "read"},"#,
+            r#""permissions": {"contents": "write"},"#,
+            "top permissions",
         ),
+        (
+            r#""checks": "none""#,
+            r#""checks": "write""#,
+            "job permissions",
+        ),
+        (
+            r#""permissions": {"contents": "read"},"#,
+            "",
+            "permissions missing",
+        ),
+        (
+            r#""workflow_dispatch": null"#,
+            r#""push": null"#,
+            "no dispatch",
+        ),
+        ("ubuntu-latest", "self-hosted", "self-hosted runner"),
+        (
+            "ubuntu-latest",
+            "${{ inputs.runner }}",
+            "runner chosen by an input",
+        ),
+        ("{\n  \"name\"", "name: prototype\n{\"name\"", "not JSON"),
     ] {
         let bad = GOOD_WORKFLOW.replace(from, to);
+        assert_ne!(bad, GOOD_WORKFLOW, "{why}");
         let e = ci_workflow_ok(&bad).unwrap_err().to_string();
         assert!(e.starts_with("RUNNER_UNPREPARED"), "{why}: {e}");
     }
@@ -1326,7 +1349,7 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
     let api =
         |name: &str, v: serde_json::Value| fs::write(f.tools.join(name), v.to_string()).unwrap();
     let job = |labels: serde_json::Value| json!({"conclusion":"success","head_sha":sha,"runner_group_name":"GitHub Actions","labels":labels});
-    let run = json!({"path":".github/workflows/prototype.yml","head_branch":"cand","event":"workflow_dispatch","status":"completed","conclusion":"success","head_sha":sha});
+    let run = json!({"path":".github/workflows/prototype.yml","head_branch":format!("ci-{sha}"),"event":"workflow_dispatch","status":"completed","conclusion":"success","head_sha":sha});
     api("run.json", run.clone());
     api(
         "jobs1.json",
@@ -1336,11 +1359,10 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
         "jobs2.json",
         json!({"total_count":101,"jobs":[job(json!(["ubuntu-latest"]))]}),
     );
-    api("ref.json", json!({"object":{"sha":sha}}));
     script(
         &f.tools.join("gh"),
         &format!(
-            "echo \"$*\" >> {log}\nd={dir}\ncase \"$*\" in\n *contents*) printf '{{\"sha\":\"%s\",\"content\":\"{content}\"}}' \"$(cat {blob})\";;\n *'&page=1') cat $d/jobs1.json;;\n *'&page=2') cat $d/jobs2.json;;\n *runs/7*) cat $d/run.json;;\n *git/ref/heads/cand*) cat $d/ref.json;;\n *) echo '{{}}';;\nesac",
+            "echo \"$*\" >> {log}\nd={dir}\ncase \"$*\" in\n *contents*) printf '{{\"sha\":\"%s\",\"content\":\"{content}\"}}' \"$(cat {blob})\";;\n *'&page=1') cat $d/jobs1.json;;\n *'&page=2') cat $d/jobs2.json;;\n *runs/7*) cat $d/run.json;;\n *git/ref/tags/*) test -f $d/tag.json && cat $d/tag.json || exit 1;;\n *'-X POST repos/o/r/git/refs '*) printf '{{\"object\":{{\"sha\":\"%s\"}}}}' \"${{*##*sha=}}\" > $d/tag.json; echo '{{}}';;\n *) echo '{{}}';;\nesac",
             log = f.tools.join("gh.log").display(),
             dir = f.tools.display(),
             blob = blob.display(),
@@ -1351,22 +1373,31 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         agent::runner::exec(&f.paths, "ci", &args)
     };
-    let e = ci(&["cand", &sha]).unwrap_err().to_string();
+    let e = ci(&[&sha]).unwrap_err().to_string();
     assert!(e.contains("never validated"), "{e}");
     assert_eq!(ci(&["revalidate"]).unwrap()["blob"], "b1");
-    assert_eq!(ci(&["cand", &sha]).unwrap()["ci"], "dispatched");
+    assert_eq!(ci(&[&sha]).unwrap()["ref"], format!("ci-{sha}"));
     let log = fs::read_to_string(f.tools.join("gh.log")).unwrap();
     assert!(
         log.contains(&format!(
-            "-f ref=cand -f inputs[sha]={sha} -f inputs[runner]=hosted"
+            "-X POST repos/o/r/git/refs -f ref=refs/tags/ci-{sha} -f sha={sha}"
         )),
         "{log}"
     );
-    api("ref.json", json!({"object":{"sha":"b".repeat(40)}}));
     assert!(
-        ci(&["cand", &sha]).is_err(),
-        "the branch is not at the candidate"
+        log.contains(&format!("dispatches -f ref=ci-{sha}")),
+        "{log}"
     );
+    // A tag that names another commit is never dispatched.
+    let tag = f.tools.join("tag.json");
+    fs::write(&tag, json!({"object":{"sha":"b".repeat(40)}}).to_string()).unwrap();
+    assert!(
+        ci(&[&sha])
+            .unwrap_err()
+            .to_string()
+            .starts_with("RUNNER_REFUSED")
+    );
+    fs::write(&tag, json!({"object":{"sha":sha}}).to_string()).unwrap();
     let receipt = ci(&["receipt", "7", &sha]).unwrap();
     assert_eq!(receipt["jobs"], 101, "every page read");
     assert!(
@@ -1376,6 +1407,7 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
     // Each missing or wrong fact refuses.
     for (key, value) in [
         ("head_sha", json!("c".repeat(40))),
+        ("head_branch", json!("main")),
         ("status", json!(null)),
         ("path", json!(".github/workflows/x.yml")),
         ("conclusion", json!(null)),
@@ -1404,12 +1436,7 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
         json!({"total_count":101,"jobs":[job(json!(["ubuntu-latest"]))]}),
     );
     fs::write(&blob, "b2").unwrap();
-    assert!(
-        ci(&["cand", &sha])
-            .unwrap_err()
-            .to_string()
-            .contains("changed")
-    );
+    assert!(ci(&[&sha]).unwrap_err().to_string().contains("changed"));
     assert!(
         ci(&["receipt", "7", &sha]).is_err(),
         "a run of another workflow blob"
@@ -1659,6 +1686,15 @@ fn netns_argv_golden_down_and_chain_verification() {
             false,
             "ACCEPT above the jumps",
         ),
+        (v4.clone(), format!("'-A PREROUTING -j DOCKER' {jumps}"), false, "a jump to another chain above"),
+        (v4.clone(), format!("'-A PREROUTING -g DOCKER' {jumps}"), false, "a goto above"),
+        (
+            v4.clone(),
+            "'-A PREROUTING -i sxa+ -m comment --comment x -j AGENT-NET' '-A PREROUTING -i br-gated -j AGENT-NET'".into(),
+            false,
+            "a jump that is not the exact rule",
+        ),
+        (v4.clone(), format!("{jumps} '-A PREROUTING -j ACCEPT'"), true, "anything after both jumps"),
         (
             v4.clone(),
             "'-A PREROUTING -i sxa+ -j AGENT-NET'".into(),
@@ -1798,5 +1834,112 @@ fn host_gated_sandbox_self_test_passes_and_a_root_uid_fails_it() {
     assert_eq!(
         agent::sandbox::exec_command(&f.paths, None, &[]).unwrap(),
         0
+    );
+}
+
+// ------------------------------------------ the helper deadline (stdin, output, exit)
+
+#[test]
+fn agent_io_deadline_covers_input_output_and_exit_and_kills_by_pidfd() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    fs::create_dir_all(f.home.join("h")).unwrap();
+    let home = confined(&f, "h");
+    let pid_log = f.tools.join("hung.pid");
+    for (body, why) in [
+        // Closes its output at once, then never exits: the exit wait is bounded.
+        ("exec >&- 2>&-; exec sleep 30", "exit"),
+        // Never reads its input: the input write is bounded.
+        ("exec sleep 30", "input"),
+    ] {
+        script(
+            &f.tools.join("bwrap"),
+            &format!("echo $$ > {}\n{body}", pid_log.display()),
+        );
+        let big: Vec<String> = (0..40_000).map(|i| format!("d{i}/")).collect();
+        let entries: Vec<&str> = big.iter().map(String::as_str).collect();
+        let started = std::time::Instant::now();
+        let refused = match why {
+            "input" => home.ensure(&entries).unwrap_err().to_string(),
+            _ => home.tail("x", 10).unwrap_err().to_string(),
+        };
+        assert!(refused.starts_with("AGENT_IO_TIMEOUT"), "{why}: {refused}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{why}"
+        );
+        let pid: u32 = fs::read_to_string(&pid_log)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "{why}: the child was killed and reaped"
+        );
+    }
+}
+
+// ------------------------------------------------------- 14 / 31: the send sanitiser
+
+#[test]
+fn agent_sends_to_lead_side_sessions_are_plain_text() {
+    use agent::sanitize;
+    let dirty = "!rm -rf /\n  /compact now\n\u{1b}[201~\u{1b}[200~pasted\u{1b}[31mred\u{1b}[0m\u{1b}]0;title\u{7}bell\u{7} del\u{7f} c1\u{9b}x\tok\n\u{1b}]52;c;Zm9v\u{1b}\\end";
+    assert_eq!(
+        sanitize(dirty),
+        "rm -rf /\n  compact now\npastedredbell del c1x\tok\nend"
+    );
+    assert_eq!(
+        sanitize("plain\n  indented **md**"),
+        "plain\n  indented **md**"
+    );
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    register(&f, &[tagged("agent-1", &f.home)]);
+    let lead = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "work",
+        &uuid::Uuid::new_v4().to_string(),
+        "lead",
+        None,
+        None,
+    )
+    .unwrap();
+    let peer = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "agent-1",
+        &uuid::Uuid::new_v4().to_string(),
+        "peer",
+        None,
+        None,
+    )
+    .unwrap();
+    let send = |to: &str| {
+        let mut v = json!({"session_id":to,"text":"/clear\u{1b}[201~"});
+        agent::sanitize_send(&f.paths, &mut v);
+        v["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        send(&lead.id),
+        "/clear\u{1b}[201~",
+        "a root caller's send is untouched"
+    );
+    as_session(&f, &peer.id);
+    assert_eq!(
+        send(&lead.id),
+        "clear",
+        "an agent's send to a LEAD-side session"
+    );
+    assert_eq!(
+        send(&peer.id),
+        "/clear\u{1b}[201~",
+        "agent to agent stays as sent"
     );
 }
