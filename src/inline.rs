@@ -150,6 +150,8 @@ pub fn begin_new(
             permissions: None,
             model: None,
             reasoning_effort: None,
+            run_as: None,
+            writable: vec![],
         },
         phase: "starting_provider".into(),
         detail: None,

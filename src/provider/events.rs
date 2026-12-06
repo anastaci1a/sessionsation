@@ -498,7 +498,10 @@ fn ingest_file(
 
 fn claude_homes(paths: &Paths) -> Vec<PathBuf> {
     let enrolled = super::claude::enrolled(paths).unwrap_or_default();
-    enrolled.into_iter().map(|a| a.home).collect()
+    let mut homes: Vec<PathBuf> = enrolled.into_iter().map(|a| a.home).collect();
+    // Contract 1.77.0: tagged sessions' hook lines arrive through their pipes.
+    homes.extend(crate::agent::drain_hooks(paths));
+    homes
 }
 fn ingest_homes(paths: &Paths, state: &mut State, homes: &[PathBuf], fresh: &mut Vec<Event>) {
     for home in homes {

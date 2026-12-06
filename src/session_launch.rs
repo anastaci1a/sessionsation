@@ -328,6 +328,8 @@ fn request(args: &Args, id: &str) -> Result<launch::Request> {
         permissions: args.permissions,
         model: Some(args.model.clone()),
         reasoning_effort: args.effort.clone(),
+        run_as: None,
+        writable: vec![],
     })
 }
 

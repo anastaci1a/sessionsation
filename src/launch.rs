@@ -8,7 +8,7 @@ use crate::{
         ops::{self, ModelGrammar},
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,12 @@ pub struct Request {
     /// Revision 38, Codex only: reasoning effort for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// Contract 1.77.0: the principal of a tagged account (`agent`) and the paths the
+    /// sandboxed session may write besides its own home (the directory must be one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writable: Vec<PathBuf>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -569,15 +575,40 @@ async fn validate(paths: &Paths, r: &Request, label: Option<&str>) -> Result<()>
     let account = AccountRef::parse(&r.account_id)?;
     crate::accounts::ensure_available(paths, account.provider, &account.name)?;
     let state = daemon::call(paths, "status", json!({})).await?;
-    ensure!(
-        state["accounts"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|a| a["name"] == account.name.as_str()
-                && a["provider"].as_str().unwrap_or("codex") == account.provider.as_str()
-                && a["enabled"] == true
-                && a["auth_required"] == false)),
-        "ACCOUNT_UNAVAILABLE"
-    );
+    let row = |key: &str| {
+        state[key].as_array().and_then(|a| {
+            a.iter()
+                .find(|a| {
+                    a["name"] == account.name.as_str()
+                        && a["provider"].as_str().unwrap_or("codex") == account.provider.as_str()
+                })
+                .cloned()
+        })
+    };
+    // Contract 1.77.0: a tagged account launches only tagged (and the reverse), sandboxed.
+    match (&r.run_as, row("confined_accounts")) {
+        (None, None) => ensure!(
+            row("accounts").is_some_and(|a| a["enabled"] == true && a["auth_required"] == false),
+            "ACCOUNT_UNAVAILABLE"
+        ),
+        (Some(who), Some(a)) => {
+            ensure!(a["run_as"] == who.as_str(), "RUN_AS_MISMATCH");
+            ensure!(a["enabled"] == true, "ACCOUNT_UNAVAILABLE");
+            ops::require(
+                r.hosted.is_none() && account.provider == crate::provider::ProviderId::Claude,
+                "RUN_AS_UNSUPPORTED: tagged sessions are Claude terminal sessions in this release",
+            )?;
+            let table = crate::agent::required(paths)?;
+            let mut writable = r.writable.clone();
+            writable.push(r.directory.path.clone());
+            crate::agent::validate_writable(&table, &table.user()?, &writable)?;
+            crate::agent::ensure_clean(paths, None)?;
+        }
+        _ => bail!("RUN_AS_MISMATCH: run_as must match the account's tag"),
+    }
+    if let (None, Space::Existing { id }) = (&r.run_as, &r.space) {
+        crate::agent::admit_untagged(paths, Some(id), &r.account_id, None, &r.request_id)?;
+    }
     let spaces = host_call(&r.host, &["workspace", "list"]).await?;
     let spaces = spaces["workspaces"].as_array().context("HOST_PROTOCOL")?;
     match &r.space {
@@ -1053,6 +1084,8 @@ pub fn attached(
         r.generation = Some(session.generation());
         Ok(())
     })?;
+    // Contract 1.77.0: a launch that consumed a `lead-rebind --reserve` becomes LEAD.
+    crate::agent::bind_reserved(paths, id, &session.id)?;
     Ok(session)
 }
 /// Operator abandon of a launch left `uncertain` whose worker has stopped (terminal; starts and

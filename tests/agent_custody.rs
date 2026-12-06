@@ -490,3 +490,352 @@ async fn observe_returns_each_sessions_own_turn_on_a_reused_account_for_both_pro
         );
     }
 }
+
+// ------------------------------------------------------------- 60: seccomp table
+
+#[test]
+fn seccomp_program_is_the_reviewed_table() {
+    use agent::sandbox::{SECCOMP, seccomp_program};
+    let p = seccomp_program();
+    assert_eq!(p.len(), 6 + 2 * SECCOMP.len() + 5);
+    // arch check, x32 bit, then one jeq/ret pair per syscall, clone flags last.
+    assert_eq!(p[1], (0x15, 1, 0, 0xC000_003E));
+    assert_eq!(p[4], (0x45, 0, 1, 0x4000_0000));
+    let ret = |nr: u32| {
+        let i = p.iter().position(|i| *i == (0x15, 0, 1, nr)).unwrap();
+        p[i + 1].3
+    };
+    assert_eq!(
+        ret(435),
+        0x0005_0000 | libc::ENOSYS as u32,
+        "clone3 must be ENOSYS"
+    );
+    for nr in [272, 308, 165, 166, 155, 428, 429, 430, 431, 432, 433, 442] {
+        assert_eq!(ret(nr), 0x0005_0000 | libc::EPERM as u32, "syscall {nr}");
+    }
+    let tail = &p[p.len() - 5..];
+    assert_eq!(tail[0], (0x15, 0, 3, 56));
+    assert_eq!(tail[2], (0x45, 0, 1, 0x7E02_0000));
+    assert_eq!(tail[4].3, 0x7FFF_0000);
+}
+
+// ------------------------------- 59 / 65: the session plan and launch-prep as the agent
+
+fn provider_install(f: &Fixture) -> PathBuf {
+    let bin = f.tools.join("claude-bin");
+    script(&bin, "echo provider \"$@\"");
+    let sha = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(fs::read(&bin).unwrap())
+    );
+    let mut table: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.paths.root.join("agent.json")).unwrap()).unwrap();
+    table["provider_installs"] = json!([{"provider":"claude","binary":bin,"sha256":sha}]);
+    table["roots"] = json!([{"prefix":f.home.parent().unwrap().join("work")}]);
+    fs::write(f.paths.root.join("agent.json"), table.to_string()).unwrap();
+    bin
+}
+#[test]
+fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let bin = provider_install(&f);
+    let a = tagged("agent-1", &f.home);
+    fs::create_dir_all(f.home.join("claude/agent-1")).unwrap();
+    fs::create_dir_all(f.home.join("sessions")).unwrap();
+    register(&f, std::slice::from_ref(&a));
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "agent-1",
+        &uuid::Uuid::new_v4().to_string(),
+        "s",
+        None,
+        None,
+    )
+    .unwrap();
+    let mut command = std::process::Command::new("claude");
+    command.arg("--session-id").arg("x").current_dir("/");
+    let plan = agent::sandbox::session_plan(&f.paths, &s, &a, &command, &[]).unwrap();
+    let sh = f.home.join("sessions").join(&s.id);
+    // The agent made the session dir and every bind destination.
+    for name in agent::sandbox::CLAUDE_ALLOWLIST {
+        assert!(sh.join(name.trim_end_matches('/')).exists(), "{name}");
+        assert!(
+            f.home
+                .join("claude/agent-1")
+                .join(name.trim_end_matches('/'))
+                .exists()
+        );
+    }
+    let args: Vec<String> = plan
+        .bwrap_args((5, 6, 7), &[(8, bin.clone())])
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let text = args.join(" ");
+    for name in agent::sandbox::CLAUDE_ALLOWLIST {
+        let n = name.trim_end_matches('/');
+        let acct = f.home.join("claude/agent-1").join(n);
+        assert!(
+            text.contains(&format!(
+                "--bind-try {} {}",
+                acct.display(),
+                sh.join(n).display()
+            )),
+            "{n}"
+        );
+    }
+    assert!(text.contains(&format!("--ro-bind-fd 8 {}", bin.display())));
+    assert!(text.contains(&format!("--setenv CLAUDE_CONFIG_DIR {}", sh.display())));
+    assert!(text.contains("--setenv SESSIONSATION_HOOK_SPOOL /run/sessionsation/hooks"));
+    assert!(
+        !text.contains("--unshare-net"),
+        "a session joins its own netns"
+    );
+    assert!(!text.contains(&f.paths.root.join("agent.json").display().to_string()));
+    let tail = &args[args.iter().position(|a| a == "launch-prep").unwrap()..];
+    assert_eq!(tail[1..3], ["--home".to_owned(), sh.display().to_string()]);
+    assert!(tail.ends_with(&[bin.display().to_string(), "--session-id".into(), "x".into()]));
+    assert_eq!(
+        plan.netns.as_deref(),
+        Some(format!("ssn-{}", s.id).as_str())
+    );
+}
+
+#[test]
+fn launch_prep_seeds_the_template_once_installs_hooks_and_execs() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("s1");
+    fs::create_dir(&home).unwrap();
+    let template = d.path().join("template.json");
+    fs::write(&template, b"{\"seed\":1}").unwrap();
+    let run = |marker: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sessionsation"))
+            .args(["launch-prep", "--home"])
+            .arg(&home)
+            .arg("--template")
+            .arg(&template)
+            .args([
+                "--hooks",
+                "/x/sessionsation provider-hook claude-event",
+                "--",
+            ])
+            .args(["/bin/sh", "-c", &format!("echo {marker}")])
+            .output()
+            .unwrap()
+    };
+    let out = run("first");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "first\n");
+    assert_eq!(
+        fs::read(home.join(".claude.json")).unwrap(),
+        b"{\"seed\":1}"
+    );
+    let settings = fs::read_to_string(home.join("settings.json")).unwrap();
+    assert!(
+        settings.contains("provider-hook claude-event"),
+        "{settings}"
+    );
+    fs::write(home.join(".claude.json"), b"{\"agent\":2}").unwrap();
+    assert!(run("again").status.success());
+    assert_eq!(
+        fs::read(home.join(".claude.json")).unwrap(),
+        b"{\"agent\":2}",
+        "seeded once"
+    );
+    // The template is opened O_NOFOLLOW: a planted link aborts before the provider runs.
+    fs::remove_file(&template).unwrap();
+    symlink("/etc/hostname", &template).unwrap();
+    fs::remove_file(home.join(".claude.json")).unwrap();
+    let out = run("never");
+    assert!(!out.status.success() && out.stdout.is_empty());
+}
+
+// ------------------------------------------------------- 68: hook pipe ingestion
+
+#[test]
+fn hook_pipe_accepts_only_this_sessions_bounded_lines_and_appends() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let conv = uuid::Uuid::new_v4().to_string();
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "agent-1",
+        &conv,
+        "s",
+        None,
+        None,
+    )
+    .unwrap();
+    let pipe = agent::hook_pipe(&f.paths, &s.id).unwrap();
+    let mode = fs::metadata(&pipe).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o666);
+    let mut w = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&pipe)
+        .unwrap();
+    use std::io::Write;
+    let ok = json!({"session_id":conv,"at_ms":1,"event":"Stop"}).to_string();
+    let other = json!({"session_id":"someone-else","at_ms":1}).to_string();
+    let big = json!({"session_id":conv,"pad":"x".repeat(5000)}).to_string();
+    write!(w, "{ok}\nnot json\n{other}\n{big}\n").unwrap();
+    let homes = agent::drain_hooks(&f.paths);
+    assert_eq!(homes.len(), 1);
+    let file = sessionsation::provider::events::hook_file(&homes[0]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), format!("{ok}\n"));
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // The agent writes only to its pipe: a second batch appends, never rewrites.
+    writeln!(w, "{ok}").unwrap();
+    agent::drain_hooks(&f.paths);
+    assert_eq!(fs::read_to_string(&file).unwrap(), format!("{ok}\n{ok}\n"));
+}
+
+// ------------------------------------------------------------ host-gated (BV rows)
+//
+// Run on the host as root after the host steps, with the CLI built for the host:
+//   SESSIONSATION_AGENT_EXE=<cli> <agent_custody test binary> --ignored host_gated_ --test-threads 1
+
+/// A real fixture: no stand-ins, the host bwrap and setpriv, the agent uid 1500.
+fn host_fixture() -> Fixture {
+    let f = fixture();
+    unsafe {
+        std::env::remove_var("SESSIONSATION_AGENT_TOOLS");
+        if let Some(exe) = std::env::var_os("SESSIONSATION_HOST_EXE") {
+            std::env::set_var("SESSIONSATION_AGENT_EXE", exe);
+        }
+    }
+    // The fixture's parents must be traversable by bwrap's bind sources only; the agent sees
+    // nothing above the binds.
+    f
+}
+fn sandbox_run(f: &Fixture, session: &str, script: &str) -> (String, std::process::ExitStatus) {
+    let exe = PathBuf::from(std::env::var_os("SESSIONSATION_AGENT_EXE").unwrap());
+    let user = agent::User {
+        uid: AGENT_UID,
+        gid: 100,
+        home: f.home.clone(),
+    };
+    let mut plan = agent::sandbox::Plan::new(&f.paths.root, "sandbox", Some(session), &user);
+    plan.bind(&f.home.join("sessions").join(session));
+    plan.ro.push((exe.clone(), exe.clone()));
+    plan.argv = vec!["/bin/sh".into(), "-c".into(), script.into()];
+    let out = std::process::Command::new(&exe)
+        .arg("sandbox-enter")
+        .env_clear()
+        .env(
+            "SESSIONSATION_SANDBOX_PLAN",
+            serde_json::to_string(&plan).unwrap(),
+        )
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+        out.status,
+    )
+}
+
+// BV-1/BV-9 adjunct: every agent_io op stays inside the session view.
+#[test]
+#[ignore = "host-gated: real bwrap and setpriv as root"]
+fn host_gated_agent_io_denies_out_of_session_paths_for_every_op() {
+    let f = host_fixture();
+    let a = tagged("agent-1", &f.home);
+    for d in ["sessions/s1", "sessions/s2", "claude/agent-1"] {
+        fs::create_dir_all(f.home.join(d)).unwrap();
+    }
+    fs::write(f.home.join("sessions/s1/own"), b"own").unwrap();
+    fs::write(f.home.join("sessions/s2/secret"), b"peer history").unwrap();
+    symlink(f.home.join("sessions/s2"), f.home.join("sessions/s1/peer")).unwrap();
+    symlink(&f.paths.root, f.home.join("sessions/s1/root")).unwrap();
+    let chown = |p: &Path| std::os::unix::fs::lchown(p, Some(AGENT_UID), Some(100)).unwrap();
+    for e in [
+        "",
+        "sessions",
+        "sessions/s1",
+        "sessions/s1/own",
+        "sessions/s1/peer",
+        "sessions/s1/root",
+        "sessions/s2",
+        "sessions/s2/secret",
+    ] {
+        chown(&f.home.join(e));
+    }
+    let home = resolve::session_home(&f.paths, "s1", &a).unwrap();
+    assert_eq!(home.read("own", 64).unwrap(), b"own");
+    for rel in [
+        "peer/secret",
+        "root/agent.json",
+        "root/registry/registry.db",
+    ] {
+        assert!(home.read(rel, 64).is_err(), "read {rel}");
+        assert!(home.tail(rel, 64).is_err(), "tail {rel}");
+        assert!(home.stat(rel).is_err(), "stat {rel}");
+        assert!(home.write(rel, b"x").is_err(), "write {rel}");
+        assert!(home.unlink(rel).is_err(), "unlink {rel}");
+        assert!(home.truncate(rel).is_err(), "truncate {rel}");
+        assert!(home.connect(rel).is_err(), "connect {rel}");
+    }
+    assert!(home.list("peer").is_err() && home.list("root").is_err());
+    assert_eq!(
+        fs::read(f.home.join("sessions/s2/secret")).unwrap(),
+        b"peer history"
+    );
+}
+
+// BV-2: the final seccomp table (and BV-7 for whatever provider binaries the host has).
+#[test]
+#[ignore = "host-gated: real bwrap, seccomp and node as uid 1500"]
+fn host_gated_seccomp_blocks_namespaces_and_keeps_threads() {
+    let f = host_fixture();
+    fs::create_dir_all(f.home.join("sessions/s1")).unwrap();
+    let (out, status) = sandbox_run(
+        &f,
+        "s1",
+        "id -u; unshare -Urm true 2>&1; echo unshare=$?; \
+         node -e \"new (require('worker_threads').Worker)('1',{eval:true}).on('exit',()=>console.log('worker ok'))\"; \
+         node -e \"console.log(require('child_process').execSync('echo child ok').toString().trim())\"; \
+         npm --version >/dev/null && echo npm ok; grep Seccomp: /proc/self/status",
+    );
+    assert!(status.success(), "{out}");
+    for want in [
+        "1500",
+        "unshare=1",
+        "Operation not permitted",
+        "worker ok",
+        "child ok",
+        "npm ok",
+        "Seccomp:\t2",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+}
+
+// BV-3 / test 69: the recorded namespace is the sandbox child's, never the host's.
+#[test]
+#[ignore = "host-gated: real bwrap --info-fd"]
+fn host_gated_sandbox_child_namespace_is_recorded_and_not_the_hosts() {
+    let f = host_fixture();
+    fs::create_dir_all(f.home.join("sessions/s1")).unwrap();
+    let (out, status) = sandbox_run(&f, "s1", "readlink /proc/self/ns/pid; sleep 1");
+    assert!(status.success(), "{out}");
+    let recorded: Vec<agent::Attest> =
+        serde_json::from_slice(&fs::read(f.paths.root.join("agent/attest.json")).unwrap()).unwrap();
+    let ns = recorded[0].pid_ns.unwrap();
+    assert_ne!(Some(ns), agent::pid_ns(1));
+    assert!(out.contains(&format!("pid:[{ns}]")), "{out}");
+    assert_eq!(recorded[0].session.as_deref(), Some("s1"));
+}

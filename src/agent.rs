@@ -352,8 +352,25 @@ pub fn validate_writable(table: &Table, user: &User, paths: &[PathBuf]) -> Resul
     Ok(())
 }
 
-/// The session's hook pipe `<runtime>/agent/spool/<id>/hooks` (root, 0622, in a 0700 dir):
-/// bound into that session's sandbox only, so the line's session is the receiver's fact.
+/// The writable set of a tagged session: its launch request's `writable` plus the directory,
+/// re-validated at every start (a resume has the recorded directory only).
+pub fn session_writable(
+    paths: &Paths,
+    session: &crate::catalog::Session,
+    cwd: &Path,
+) -> Result<Vec<PathBuf>> {
+    let table = required(paths)?;
+    let mut set = crate::launch::status(paths, &session.id)
+        .map(|r| r.request.writable)
+        .unwrap_or_default();
+    set.push(cwd.to_path_buf());
+    validate_writable(&table, &table.user()?, &set)?;
+    Ok(set)
+}
+
+/// The session's hook pipe `<runtime>/agent/spool/<id>/hooks` (root, 0666 so a writer opens it
+/// read-write and never blocks, in a 0700 dir): bound into that session's sandbox only, so the
+/// line's session is the receiver's fact.
 pub fn hook_pipe(paths: &Paths, session: &str) -> Result<PathBuf> {
     crate::paths::validate_name(session)?;
     let dir = paths.runtime.join("agent").join("spool").join(session);
@@ -366,9 +383,84 @@ pub fn hook_pipe(paths: &Paths, session: &str) -> Result<PathBuf> {
             unsafe { libc::mkfifo(c.as_ptr(), 0o600) } == 0,
             "SANDBOX_FAILED: hook pipe"
         );
-        std::fs::set_permissions(&pipe, std::fs::Permissions::from_mode(0o622))?;
+        std::fs::set_permissions(&pipe, std::fs::Permissions::from_mode(0o666))?;
     }
     Ok(pipe)
+}
+
+/// Hook lines of one tagged session: at most this much per line (one atomic pipe write) and
+/// this much accepted but not yet ingested.
+const HOOK_LINE_MAX: usize = 4096;
+const HOOK_PENDING_MAX: u64 = 1 << 20;
+/// Move each tagged session's hook lines from its pipe into a root-only journal: the session
+/// is the pipe's (the receiver's fact), a line naming another conversation or over the line
+/// cap is dropped, and nothing is accepted past the pending cap. An agent can only add lines;
+/// accepted records are root's. Returns the journal homes the existing hook ingest reads.
+pub fn drain_hooks(paths: &Paths) -> Vec<PathBuf> {
+    let spool = paths.runtime.join("agent").join("spool");
+    let Ok(entries) = std::fs::read_dir(&spool) else {
+        return vec![];
+    };
+    let sessions = crate::catalog::list(paths).unwrap_or_default();
+    let mut homes = vec![];
+    for e in entries.flatten() {
+        let id = e.file_name().to_string_lossy().into_owned();
+        let Some(s) = sessions.iter().find(|s| s.id == id) else {
+            continue;
+        };
+        let home = paths.root.join("agent").join("hooks").join(&id);
+        if let Err(e) = drain_one(&e.path().join("hooks"), &s.conversation_id, &home) {
+            eprintln!("hook pipe of {id}: {e:#}");
+        }
+        homes.push(home);
+    }
+    homes
+}
+fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(pipe)?;
+    let m = f.metadata()?;
+    ensure!(m.file_type().is_fifo() && m.uid() == 0, "not root's pipe");
+    let mut bytes = vec![];
+    let mut buf = [0u8; 65536];
+    while (bytes.len() as u64) < HOOK_PENDING_MAX {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let file = crate::provider::events::hook_file(home);
+    crate::paths::private_dir(file.parent().context("hook dir")?)?;
+    let _lock = crate::record::lock_exclusive(&crate::provider::events::hook_lock(home))?;
+    let mut room = HOOK_PENDING_MAX.saturating_sub(std::fs::metadata(&file).map_or(0, |m| m.len()));
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&file)?;
+    for line in bytes
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty() && l.len() <= HOOK_LINE_MAX)
+    {
+        let ours =
+            serde_json::from_slice::<Value>(line).is_ok_and(|v| v["session_id"] == conversation);
+        if ours && room > line.len() as u64 {
+            out.write_all(&[line, b"\n"].concat())?;
+            room -= line.len() as u64 + 1;
+        }
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------ attestation registry

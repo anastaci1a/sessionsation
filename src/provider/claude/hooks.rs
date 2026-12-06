@@ -205,6 +205,22 @@ pub fn ensure(home: &Path) {
 pub fn event_hook() -> i32 {
     let mut input = vec![];
     let _ = std::io::stdin().take(1024 * 1024).read_to_end(&mut input);
+    // Contract 1.77.0: inside a sandbox the session's pipe is the only way out (one write).
+    if let Some(pipe) = std::env::var_os("SESSIONSATION_HOOK_SPOOL") {
+        let now_ms = crate::messaging::claude_steer::terminal::now_ms();
+        if let Some(line) = serde_json::from_slice::<Value>(&input)
+            .ok()
+            .and_then(|v| crate::provider::events::hook_line(&v, now_ms))
+            && let Ok(mut f) = std::os::unix::fs::OpenOptionsExt::custom_flags(
+                std::fs::OpenOptions::new().read(true).write(true),
+                libc::O_NONBLOCK,
+            )
+            .open(pipe)
+        {
+            let _ = f.write_all(format!("{line}\n").as_bytes());
+        }
+        return 0;
+    }
     let Some(home) = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
