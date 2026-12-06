@@ -1,29 +1,75 @@
-//! Contract 1.78.0 succession rules over the journal, with a table standing in for the jobs.
+//! Contract 1.78.0 succession rules over the journal. A table stands in for handoff jobs, and
+//! `Stops` counts provider invocations: a `Dispatch` admission is the only way to reach one.
 use super::*;
 use std::collections::BTreeMap;
 
-const S: (&str, &str) = ("s1", "g1");
-type Ops = std::cell::RefCell<BTreeMap<String, Value>>;
-
-fn setup() -> (tempfile::TempDir, Paths, Ops) {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
-    (tmp, paths, Ops::default())
+type Table = std::cell::RefCell<BTreeMap<String, Value>>;
+struct Stops {
+    _tmp: tempfile::TempDir,
+    paths: Paths,
+    jobs: Table,
+    invoked: std::cell::Cell<usize>,
 }
-/// An op as `lookup` reads it: a job of the table, else the record's settled result.
-fn run(
-    paths: &Paths,
-    ops: &Ops,
-    r: &str,
-    p: Option<&str>,
-    session: (&str, &str),
-) -> Result<Admission> {
-    admit(paths, r, p, session, None, |id| {
-        Ok(ops.borrow().get(id).cloned().or(recorded(paths, id)?))
-    })
+const PID: (u32, u64) = (4242, 7); // the session's attached process
+fn me() -> (u32, u64) {
+    let pid = std::process::id();
+    (pid, process_info(pid).unwrap().start_time)
 }
-fn stop(phase: &str, session: &str) -> Value {
-    json!({"kind":"terminate","phase":phase,"source_session_id":session})
+/// Another live request (pid 1 always runs) and a request whose process is gone.
+fn other() -> (u32, u64) {
+    (1, process_info(1).unwrap().start_time)
+}
+fn gone() -> (u32, u64) {
+    (me().0, me().1 + 1)
+}
+fn caller(owner: (u32, u64)) -> Caller<'static> {
+    Caller {
+        session: "s1",
+        generation: "g1",
+        attachment: Some(PID),
+        owner,
+    }
+}
+impl Stops {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+        Stops {
+            _tmp: tmp,
+            paths,
+            jobs: Table::default(),
+            invoked: 0.into(),
+        }
+    }
+    fn admit(&self, r: &str, p: Option<&str>, caller: &Caller) -> Result<Admission> {
+        admit(&self.paths, r, p, caller, |id| {
+            Ok(self
+                .jobs
+                .borrow()
+                .get(id)
+                .cloned()
+                .or(recorded(&self.paths, id)?))
+        })
+    }
+    /// Admit and, on `Dispatch`, invoke the provider once (the caller's stop body).
+    fn stop(&self, r: &str, p: Option<&str>, caller: &Caller) -> Result<Admission> {
+        let admission = self.admit(r, p, caller)?;
+        if matches!(admission, Admission::Dispatch(_)) {
+            self.invoked.set(self.invoked.get() + 1);
+        }
+        Ok(admission)
+    }
+    fn job(&self, id: &str, phase: &str) {
+        let job = json!({"kind":"terminate","phase":phase,"source_session_id":"s1","pid":PID.0,"process_start":PID.1});
+        self.jobs.borrow_mut().insert(id.into(), job);
+    }
+    fn records(&self) -> usize {
+        let dir = self.paths.root.join(crate::layout::STOP_RETIREMENTS);
+        let names = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name());
+        names
+            .filter(|n| n.to_string_lossy().starts_with("op-"))
+            .count()
+    }
 }
 fn dispatched(a: Admission) -> StopRequest {
     match a {
@@ -37,181 +83,187 @@ fn replayed(a: Admission) -> Value {
         Admission::Dispatch(r) => panic!("dispatched {}", r.id),
     }
 }
-fn records(paths: &Paths) -> usize {
-    let dir = paths.root.join(crate::layout::STOP_RETIREMENTS);
-    fs::read_dir(dir).map_or(0, |d| {
-        d.flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("op-"))
-            .count()
-    })
+fn refused(a: Result<Admission>, code: &str) {
+    let e = a.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.starts_with(code), "expected {code}, got {e:?}");
 }
 
 #[test]
-fn a_first_stop_is_journaled_before_dispatch_and_replays_by_its_one_id() {
-    let (_t, paths, ops) = setup();
-    let first = dispatched(run(&paths, &ops, "R", None, S).unwrap());
-    assert_eq!(
-        first.echo,
-        json!({"id":"R","op":first.id,"succeeds":null,"session":"s1","generation":"g1"})
+fn a_live_synchronous_request_and_a_replay_reach_the_provider_once() {
+    let s = Stops::new();
+    let first = dispatched(s.stop("R", None, &caller(me())).unwrap());
+    let echo = json!({"id":"R","op":first.id,"succeeds":null,"session":"s1","generation":"g1"});
+    assert_eq!(first.echo, echo);
+    // A lost acknowledgement while the first request still runs: in progress, no invocation.
+    refused(
+        s.stop("R", None, &caller(other())),
+        "SESSION_OPERATION_IN_PROGRESS",
     );
-    // Lost acknowledgement while still dispatching: the same id resumes, no second record.
-    assert_eq!(
-        dispatched(run(&paths, &ops, "R", None, S).unwrap()).id,
-        first.id
-    );
-    assert_eq!(records(&paths), 1);
     settle(
-        &paths,
+        &s.paths,
         &first,
-        Ok(&json!({"id":first.id,"phase":"complete","kind":"terminate"})),
+        Ok(&json!({"phase":"complete","replayed":false})),
     )
     .unwrap();
-    let v = replayed(run(&paths, &ops, "R", None, S).unwrap());
+    let v = replayed(s.stop("R", None, &caller(other())).unwrap());
     assert_eq!(
         (v["id"].as_str(), v["phase"].as_str()),
         (Some(first.id.as_str()), Some("complete"))
     );
-    // The same retirement for another session or generation is refused.
-    for other in [("s2", "g1"), ("s1", "g2")] {
-        let e = run(&paths, &ops, "R", None, other)
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(e.starts_with(MISMATCH), "{e}");
-    }
+    assert!(
+        v.get("replayed").is_none(),
+        "the stored op never carries a request's replayed"
+    );
+    assert_eq!((s.invoked.get(), s.records()), (1, 1));
+    // The same retirement for another session or generation, or after a reattachment.
+    let mut c = caller(other());
+    c.generation = "g2";
+    refused(s.stop("R", None, &c), MISMATCH);
+    c.generation = "g1";
+    c.attachment = Some((4243, 8));
+    refused(s.stop("R", None, &c), MISMATCH);
 }
 
 #[test]
-fn the_index_before_record_cut_resumes_dispatch_once_under_the_indexed_id() {
-    let (_t, paths, ops) = setup();
-    let first = dispatched(run(&paths, &ops, "R", None, S).unwrap());
-    fs::remove_file(record_path(&paths, &first.id).unwrap()).unwrap(); // crash before the record
-    let again = dispatched(run(&paths, &ops, "R", None, S).unwrap());
-    assert_eq!(again.id, first.id);
-    assert_eq!(records(&paths), 1);
-    // Job-backed: once the job exists (same id) it is the op; no further dispatch.
-    ops.borrow_mut()
-        .insert(first.id.clone(), stop("waiting_for_idle", "s1"));
-    assert_eq!(
-        replayed(run(&paths, &ops, "R", None, S).unwrap())["phase"],
-        "waiting_for_idle"
-    );
-    // Synchronous: a crash after the record (still dispatching) resumes the same id.
-    let (_t2, paths2, ops2) = setup();
-    let sync = dispatched(run(&paths2, &ops2, "R", None, S).unwrap());
-    assert_eq!(
-        dispatched(run(&paths2, &ops2, "R", None, S).unwrap()).id,
-        sync.id
-    );
+fn both_cuts_resume_one_invocation_under_the_indexed_id_for_both_backends() {
+    for job_backed in [true, false] {
+        // Cut 1: the index names the child, its record is missing (crash between them).
+        let s = Stops::new();
+        let first = dispatched(s.stop("R", None, &caller(gone())).unwrap());
+        s.invoked.set(0); // that request crashed before reaching the provider
+        fs::remove_file(record_path(&s.paths, &first.id).unwrap()).unwrap();
+        // Cut 2 is the same request's record left claimed by a process that is gone.
+        for cut in ["index-before-record", "claimed-by-gone"] {
+            if cut == "claimed-by-gone" {
+                let path = record_path(&s.paths, &first.id).unwrap();
+                let mut record: Record = crate::record::load(&path).unwrap();
+                record.owner = Some(gone());
+                crate::record::store(&path, &record).unwrap();
+                s.invoked.set(0);
+            }
+            let again = dispatched(s.stop("R", None, &caller(me())).unwrap());
+            assert_eq!(again.id, first.id, "{cut}");
+            refused(
+                s.stop("R", None, &caller(other())),
+                "SESSION_OPERATION_IN_PROGRESS",
+            );
+            assert_eq!(s.invoked.get(), 1, "{cut}: exactly one provider invocation");
+            assert_eq!(s.records(), 1, "{cut}");
+        }
+        // Settle: the job exists (job-backed) or the synchronous record is settled.
+        if job_backed {
+            s.job(&first.id, "complete");
+        } else {
+            settle(&s.paths, &first, Ok(&json!({"phase":"complete"}))).unwrap();
+        }
+        assert_eq!(
+            replayed(s.stop("R", None, &caller(other())).unwrap())["phase"],
+            "complete"
+        );
+        assert_eq!(s.invoked.get(), 1);
+    }
 }
 
 #[test]
 fn one_successor_per_failed_predecessor_and_the_recorded_child_replays_first() {
-    let (_t, paths, ops) = setup();
-    let first = dispatched(run(&paths, &ops, "R", None, S).unwrap());
-    let p1 = first.id.clone();
-    // Unsettled: no successor.
-    ops.borrow_mut()
-        .insert(p1.clone(), stop("awaiting_background_approval", "s1"));
-    let e = run(&paths, &ops, "R", Some(&p1), S)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(e.starts_with("SESSION_OPERATION_IN_PROGRESS"), "{e}");
-    // Expired (the job reader settles it cancelled) or failed: exactly one successor.
-    ops.borrow_mut().insert(p1.clone(), stop("cancelled", "s1"));
-    let second = dispatched(run(&paths, &ops, "R", Some(&p1), S).unwrap());
-    assert_eq!(
-        dispatched(run(&paths, &ops, "R", Some(&p1), S).unwrap()).id,
-        second.id
+    let s = Stops::new();
+    let p1 = dispatched(s.stop("R", None, &caller(me())).unwrap()).id;
+    s.job(&p1, "awaiting_background_approval");
+    refused(
+        s.stop("R", Some(&p1), &caller(me())),
+        "SESSION_OPERATION_IN_PROGRESS",
     );
+    // Expired (the job reader settles it cancelled) or failed: exactly one successor.
+    s.job(&p1, "cancelled");
+    let second = dispatched(s.stop("R", Some(&p1), &caller(me())).unwrap());
     assert_eq!(second.echo["succeeds"], p1);
-    ops.borrow_mut()
-        .insert(second.id.clone(), stop("failed", "s1"));
-    let third = dispatched(run(&paths, &ops, "R", Some(&second.id), S).unwrap());
-    ops.borrow_mut()
-        .insert(third.id.clone(), stop("complete", "s1"));
+    s.job(&second.id, "failed");
+    let third = dispatched(s.stop("R", Some(&second.id), &caller(me())).unwrap());
+    s.job(&third.id, "complete");
     // Child first, even after a later successor: P1's child is the second stop.
-    let v = replayed(run(&paths, &ops, "R", Some(&p1), S).unwrap());
+    let v = replayed(s.stop("R", Some(&p1), &caller(me())).unwrap());
     assert_eq!(
         (v["phase"].as_str(), v["latest"].as_str()),
         (Some("failed"), Some(third.id.as_str()))
     );
-    // The completed latest replays as already stopped when named as a predecessor.
     assert_eq!(
-        replayed(run(&paths, &ops, "R", Some(&third.id), S).unwrap())["already_stopped"],
+        replayed(s.stop("R", Some(&third.id), &caller(me())).unwrap())["already_stopped"],
         true
     );
+    // A later predecessor must be a member of R.
+    s.job("outsider", "failed");
+    refused(s.stop("R", Some("outsider"), &caller(me())), MISMATCH);
+    assert_eq!(s.invoked.get(), 3);
 }
 
 #[test]
-fn a_saved_failed_stop_binds_a_fresh_retirement_and_nothing_else_does() {
-    let (_t, paths, ops) = setup();
-    let mut table = ops.borrow_mut();
-    table.insert("saved".into(), stop("failed", "s1"));
-    table.insert("running".into(), stop("waiting_for_idle", "s1"));
-    table.insert("other-session".into(), stop("failed", "s2"));
+fn a_failed_stop_of_this_generation_binds_one_retirement_and_nothing_else_binds() {
+    let s = Stops::new();
+    s.job("saved", "failed");
+    s.job("running", "waiting_for_idle");
+    s.job("complete", "complete");
+    let mut table = s.jobs.borrow_mut();
+    let failed = |session: &str, kind: &str, pid: u32| json!({"kind":kind,"phase":"failed","source_session_id":session,"pid":pid,"process_start":PID.1});
+    table.insert("other-session".into(), failed("s2", "terminate", PID.0));
+    table.insert("not-a-stop".into(), failed("s1", "account", PID.0));
     table.insert(
-        "not-a-stop".into(),
-        json!({"kind":"account","phase":"failed","source_session_id":"s1"}),
+        "other-generation".into(),
+        failed("s1", "terminate", PID.0 + 1),
     );
-    table.insert("complete".into(), stop("complete", "s1"));
-    table.insert("other-retirement".into(), stop("failed", "s1"));
     drop(table);
-    // `other-retirement` is already a member of R2.
-    let r2 = dispatched(run(&paths, &ops, "R2", None, S).unwrap());
-    let mut index: Index = crate::record::load(&dir(&paths).unwrap().join("R2.json")).unwrap();
-    index.ops[0].id = "other-retirement".into();
-    crate::record::store(&dir(&paths).unwrap().join("R2.json"), &index).unwrap();
-    let before = records(&paths);
-    for p in [
+    // A failed stop of R2 (an indexed member, record prefix `op-`) belongs to R2 for good.
+    let r2 = dispatched(s.stop("R2", None, &caller(me())).unwrap());
+    s.job(&r2.id, "failed");
+    let refused_ids = [
         "unknown",
         "running",
+        "complete",
         "other-session",
         "not-a-stop",
-        "complete",
-        "other-retirement",
-    ] {
-        let e = run(&paths, &ops, "R", Some(p), S)
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(e.starts_with(MISMATCH), "{p}: {e}");
+        "other-generation",
+        &r2.id,
+    ];
+    for p in refused_ids {
+        refused(s.stop("R", Some(p), &caller(me())), MISMATCH);
     }
     assert_eq!(
-        records(&paths),
-        before,
+        (s.invoked.get(), s.records()),
+        (1, 1),
         "a refused binding dispatches nothing"
     );
-    assert!(!dir(&paths).unwrap().join("R.json").exists());
-    let successor = dispatched(run(&paths, &ops, "R", Some("saved"), S).unwrap());
+    let successor = dispatched(s.stop("R", Some("saved"), &caller(me())).unwrap());
     assert_eq!(successor.id, child_id("R", Some("saved")));
-    assert_ne!(successor.id, r2.id);
-    // Bound: a later successor must name a member of R.
-    ops.borrow_mut()
-        .insert(successor.id.clone(), stop("failed", "s1"));
-    let e = run(&paths, &ops, "R", Some("other-session"), S)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(e.starts_with(MISMATCH), "{e}");
+    // Bound for good: R3 cannot take it, even once R settles.
+    refused(s.stop("R3", Some("saved"), &caller(me())), MISMATCH);
 }
 
 #[test]
-fn another_process_of_the_session_is_a_reattachment() {
-    let (_t, paths, ops) = setup();
-    let lookup = |id: &str| Ok(ops.borrow().get(id).cloned());
-    let first = dispatched(admit(&paths, "R", None, S, Some((1, 10)), lookup).unwrap());
-    // The same process, or none left (stopped): the same retirement.
-    for current in [Some((1, 10)), None] {
-        assert_eq!(
-            dispatched(admit(&paths, "R", None, S, current, lookup).unwrap()).id,
-            first.id
-        );
-    }
-    let e = admit(&paths, "R", None, S, Some((2, 20)), lookup)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(e.starts_with(MISMATCH), "{e}");
+fn two_retirements_claiming_one_predecessor_concurrently_leave_one_owner() {
+    let s = Stops::new();
+    s.job("saved", "failed");
+    let jobs = s.jobs.borrow().clone();
+    let paths = s.paths.clone();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let racers: Vec<_> = ["RA", "RB"]
+        .into_iter()
+        .map(|r| {
+            let (paths, jobs, barrier) = (paths.clone(), jobs.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                let lookup = |id: &str| Ok(jobs.get(id).cloned().or(recorded(&paths, id)?));
+                admit(&paths, r, Some("saved"), &caller(me()), lookup)
+                    .map(|a| matches!(a, Admission::Dispatch(_)))
+            })
+        })
+        .collect();
+    let results: Vec<_> = racers.into_iter().map(|t| t.join().unwrap()).collect();
+    let won = results.iter().filter(|r| matches!(r, Ok(true))).count();
+    let lost = results
+        .iter()
+        .filter(|r| {
+            r.as_ref()
+                .is_err_and(|e| e.to_string().starts_with(MISMATCH))
+        })
+        .count();
+    assert_eq!((won, lost), (1, 1), "{results:?}");
 }

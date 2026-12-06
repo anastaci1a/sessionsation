@@ -5162,3 +5162,81 @@ async fn stop_of_an_archived_session_is_already_stopped() {
         assert_eq!(stopped["session_id"], id.as_str());
     }
 }
+
+/// 1.78.0, host-gated (root, a writable cgroup2 mount, `SESSIONSATION_HOST_CGROUP=1`): the public
+/// stop of one Claude generation reaps exactly that generation's leaf, descendants included,
+/// and spares a process in another generation's leaf of the same session. Every cgroup is in
+/// a test-owned subtree and every process is the test's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "host-gated: root and a writable cgroup2 mount; SESSIONSATION_HOST_CGROUP=1"]
+async fn host_gated_public_stop_reaps_its_generation_and_spares_another() {
+    assert_eq!(
+        std::env::var("SESSIONSATION_HOST_CGROUP").as_deref(),
+        Ok("1")
+    );
+    let root = PathBuf::from(format!(
+        "/sys/fs/cgroup/sessionsation-host-test-claude-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let f = fixture().await;
+    let home = claude_account(&f);
+    let mut child = f
+        .command(&["run", "--account", "claude:personal"])
+        .env("SESSIONSATION_CGROUP_ROOT", &root)
+        .current_dir(&f.project)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    wait_for("fake claude launch", || {
+        home.join("sessions").join(format!("{pid}.json")).exists()
+    });
+    let conversation = read(&home.join("fake-launch-new"))
+        .lines()
+        .find_map(|l| l.strip_prefix("session="))
+        .unwrap()
+        .to_owned();
+    let s = by_conversation(&f, &conversation);
+    let session = root.join("sessionsation").join(s["id"].as_str().unwrap());
+    let leaf = session.join(format!("{pid}-{}", proc_start(pid)));
+    let procs = std::fs::read_to_string(leaf.join("cgroup.procs")).unwrap();
+    assert!(procs.lines().any(|l| l == pid.to_string()), "{procs}");
+    // Another generation's leaf of the same session, holding a test-owned sentinel.
+    let other = session.join("1-1");
+    std::fs::create_dir(&other).unwrap();
+    let join = format!(
+        "echo $$ > {}/cgroup.procs && exec sleep 600",
+        other.display()
+    );
+    let mut sentinel = Command::new("sh").args(["-c", &join]).spawn().unwrap();
+    wait_for("sentinel joined", || {
+        std::fs::read_to_string(other.join("cgroup.procs"))
+            .is_ok_and(|p| p.lines().any(|l| l == sentinel.id().to_string()))
+    });
+    let args = stop_args(&s);
+    let mut all = vec!["api"];
+    all.extend(args.iter().map(String::as_str));
+    let out = f
+        .command(&all)
+        .env("SESSIONSATION_CGROUP_ROOT", &root)
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let reap = &v["result"]["reap"];
+    assert_eq!(reap["state"], "closed", "{v}");
+    assert_eq!(reap["boundary"], "root_payload", "{v}");
+    assert_eq!(reap["generation"]["pid"], pid, "{v}");
+    assert!(!leaf.exists(), "the stopped generation's leaf is removed");
+    child.wait().unwrap();
+    assert!(
+        sentinel.try_wait().unwrap().is_none(),
+        "the other generation was spared"
+    );
+    sentinel.kill().unwrap();
+    sentinel.wait().unwrap();
+    for dir in [&other, &session, &root.join("sessionsation"), &root] {
+        std::fs::remove_dir(dir).unwrap();
+    }
+}

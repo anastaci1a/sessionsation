@@ -1200,15 +1200,16 @@ Every result has the same keys (`capabilities.stop_result`): `id`, `kind`,
 ### Retirement stops and generation reaping (1.78.0)
 
 - **Leaf:** each Claude and Antigravity launch joins a cgroup v2 leaf before its provider starts. Every descendant is a member.
-- **Reap:** a stop then kills the leaf and waits up to 10 s for `populated 0`. It journals that proof before removing the leaf.
+- **Reap:** a stop binds to its launch (session, pid, start) before signalling, kills only that leaf, waits up to 10 s for `populated 0`, then journals the proof.
 - **`reap` field:** every stop result has `{state, reason, leaf, observed_at, boundary}`. `state` is `closed`, `failed` or `unconfined`.
 - **Failed:** `STOP_REAP_TIMEOUT`, `REAP_REPOPULATED` or `REAP_UNPROVEN` fails the stop and keeps the leaf. A missing leaf alone never reads closed.
 - **Unconfined:** a launch known to have no leaf: `PRE_1_78_LAUNCH`, `SHARED_SERVER` (untagged Codex tools) or `NO_CGROUP2`.
 - **Boundary:** `sandbox` (tagged) or `root_payload`, which can leave its leaf. Only `closed` with `sandbox` proves the generation closed.
 - **Retirement:** `--retirement R [--succeeds P]` journals one stop per (R, P) before dispatch. A repeat returns that stop with `replayed:true`.
-- **Binding:** R keeps its first session, generation and process. A different one, or a P that is not a failed stop free to bind, is `STOP_SUCCESSION_MISMATCH`.
+- **Binding:** R keeps its first session, generation and process. A different one, or a P that is no failed stop of that process free of every retirement, is `STOP_SUCCESSION_MISMATCH`.
 - **Successor:** a later P must be the failed, cancelled or expired latest stop of R. An unsettled P is `SESSION_OPERATION_IN_PROGRESS`.
-- **Echo:** submit, replay and `api operations` carry `retirement` `{id, op, succeeds, session, generation}`. `replayed` is on `api stop` only.
+- **Echo:** submit, replay and `api operations` carry the indexed `id` and `retirement` `{id, op, succeeds, session, generation}`. `replayed` is on `api stop` only.
+- **Discovery:** `capabilities.stop.succession` and `capabilities.stop.reap`.
 
 `api restart` (Codex only) replaces the terminal client on its selected account,
 keeping the recorded permissions and the account server. Claude and Antigravity

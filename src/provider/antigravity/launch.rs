@@ -60,7 +60,7 @@ fn exec(p: &Paths, home: &Path, cwd: &Path, argv: &[String], s: &catalog::Sessio
     crate::provider::set_session_env(&mut command, &s.id);
     command.envs(crate::provider::session_tmp_of(p, s)?);
     command.args(&argv[1..]).current_dir(cwd);
-    crate::external::reap::enter(p, &s.id, None, false); // 1.78.0
+    crate::external::reap::enter(p, &s.id, None, false)?; // 1.78.0
     Err(command.exec()).context("could not launch Antigravity CLI")
 }
 

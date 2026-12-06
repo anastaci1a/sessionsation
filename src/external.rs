@@ -1671,7 +1671,7 @@ async fn run_account_thread_inner(
     let name = home.file_name().unwrap_or_default().to_string_lossy();
     let tmp = crate::provider::session_tmp_env(paths, crate::provider::ProviderId::Codex, &name)?;
     // 1.78.0: tools run in the shared account server, outside any leaf of this session.
-    reap::enter(paths, &session_id, Some("SHARED_SERVER"), false);
+    reap::enter(paths, &session_id, Some("SHARED_SERVER"), false)?;
     let error = Command::new(&config.codex_binary)
         .args(["resume", id, "--remote"])
         .arg(control_uri(&home))
@@ -2288,7 +2288,7 @@ fn enqueue_with_id(
     if !source.inactive && !matches!(kind, "terminate" | "pause") {
         hosting::retain(&source.pane, true)?;
     }
-    if let Some(id) = automatic_id {
+    if let Some(id) = automatic_id.or(requested.as_ref().map(|r| r.id.as_str())) {
         ensure!(
             !job_path(paths, id)?.exists(),
             "automatic job already journaled; do not replay"

@@ -1063,6 +1063,19 @@ pub(super) async fn stop_source(
                 hosting::retain(&job.source.pane, false)?;
             }
         }
+        // 1.78.0: the stopped generation is bound to its launch identity before the signal.
+        let thread = &job.source.thread_id;
+        let session = match job.kind == "terminate" {
+            true => crate::catalog::list(paths)?
+                .into_iter()
+                .find(|s| &s.conversation_id == thread),
+            false => None,
+        }
+        .map(|s| s.id);
+        let target = Some((info.pid, info.start_time));
+        let bound = session
+            .as_ref()
+            .and_then(|s| super::reap::bind(paths, s, target));
         stop_exact_process(info)?;
         wait_stopped(info).await?;
         // The host saw the stop: a terminated pane is gone, or it is dead, or its process is
@@ -1081,15 +1094,11 @@ pub(super) async fn stop_source(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         ensure!(observed()?, "tmux has not observed the stopped source yet");
-        if job.kind == "terminate" {
-            // 1.78.0: the generation (every descendant) is proven closed before `verified`.
-            let thread = &job.source.thread_id;
-            let sessions = crate::catalog::list(paths)?.into_iter();
-            if let Some(s) = sessions.into_iter().find(|s| &s.conversation_id == thread) {
-                job.reap = Some(super::reap::reap(paths, &s.id).await);
-                save_job(paths, job)?;
-                super::reap::checked(job.reap.clone().unwrap_or_default())?;
-            }
+        if let Some(session) = session {
+            // Every descendant of that generation is proven closed before `verified`.
+            job.reap = Some(super::reap::reap(paths, &session, bound).await);
+            save_job(paths, job)?;
+            super::reap::checked(&job.id, job.reap.clone().unwrap_or_default())?;
         }
     }
     phase(

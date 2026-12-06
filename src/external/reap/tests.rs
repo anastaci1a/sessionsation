@@ -1,5 +1,6 @@
-//! Emulated leaves (plain directories): the journal and replay rules of 1.78.0 closure. The
-//! kernel behaviour (kill, `populated`, membership) is the host-gated tests' job.
+//! Emulated leaves (plain directories that the kernel would remove with the cgroup): the
+//! identity, journal and replay rules of 1.78.0 closure. The kernel behaviour (kill,
+//! `populated`, membership, removal) is the host-gated tests' job.
 use super::*;
 
 fn setup() -> (tempfile::TempDir, Paths, PathBuf) {
@@ -9,10 +10,9 @@ fn setup() -> (tempfile::TempDir, Paths, PathBuf) {
     fs::create_dir_all(&root).unwrap();
     (tmp, paths, root)
 }
-fn leaf(root: &Path) -> PathBuf {
-    let dir = session_dir(root, "s1");
-    let leaves = fs::read_dir(&dir).unwrap().flatten().map(|e| e.path());
-    leaves.into_iter().next().unwrap()
+fn me() -> (u32, u64) {
+    let pid = std::process::id();
+    (pid, process_info(pid).unwrap().start_time)
 }
 fn events(leaf: &Path, populated: u8) {
     fs::write(
@@ -26,89 +26,118 @@ fn launch(paths: &Paths) -> Launch {
 }
 
 #[tokio::test]
-async fn a_launch_joins_a_leaf_and_a_stop_proves_it_closed_before_removing_it() {
+async fn a_launch_records_and_joins_its_leaf_and_a_stop_proves_exactly_it_closed() {
     let (_t, paths, root) = setup();
-    enter_at(&root, &paths, "s1", None, true);
-    let leaf = leaf(&root);
+    enter_at(&root, &paths, "s1", None, true).unwrap();
+    let leaf = leaf_of(&root, "s1", me());
     assert_eq!(fs::read_to_string(leaf.join("cgroup.procs")).unwrap(), "0");
     assert_eq!(launch(&paths).scope, "leaf");
+    // The stop of this launch binds to it before signalling (the target is this process).
+    let bound = bind(&paths, "s1", Some(me()));
+    assert_eq!(bound, Some(me()));
     events(&leaf, 0);
-    let reap = reap_at(&root, &paths, "s1").await;
-    assert_eq!(reap["state"], "closed", "{reap}");
-    assert_eq!(reap["boundary"], "sandbox");
-    assert_eq!(fs::read_to_string(leaf.join("cgroup.kill")).ok(), None); // removed with it
-    assert!(!leaf.exists());
-    assert_eq!(launch(&paths).closed, Some(reap.clone()));
-    // Replay after removal (the cut between rmdir and `verified`): the journaled proof.
-    assert_eq!(reap_at(&root, &paths, "s1").await, reap);
-}
-
-#[tokio::test]
-async fn a_still_populated_leaf_fails_bound_and_is_kept_for_a_successor() {
-    let (_t, paths, root) = setup();
-    enter_at(&root, &paths, "s1", None, false);
-    let leaf = leaf(&root);
-    events(&leaf, 1);
-    let reap = reap_at(&root, &paths, "s1").await;
-    assert_eq!(reap["state"], "failed", "{reap}");
-    assert_eq!(reap["reason"], "STOP_REAP_TIMEOUT");
-    assert_eq!(fs::read_to_string(leaf.join("cgroup.kill")).unwrap(), "1");
-    assert!(leaf.exists() && launch(&paths).closed.is_none());
-    // A successor repeats the kill and closes it once it empties.
-    events(&leaf, 0);
-    let reap = reap_at(&root, &paths, "s1").await;
+    let reap = reap_at(&root, &paths, "s1", bound).await;
     assert_eq!(
         (reap["state"].as_str(), reap["boundary"].as_str()),
-        (Some("closed"), Some("root_payload"))
+        (Some("closed"), Some("sandbox")),
+        "{reap}"
     );
-}
-
-#[tokio::test]
-async fn replay_between_proof_and_removal_removes_only_an_empty_leaf() {
-    let (_t, paths, root) = setup();
-    enter_at(&root, &paths, "s1", None, false);
-    let leaf = leaf(&root);
-    let proof = json!({"state":"closed","reason":null,"leaf":"x","observed_at":1,"boundary":"root_payload"});
-    let mut l = launch(&paths);
-    l.closed = Some(proof.clone());
-    crate::record::store(&record(&paths, "s1").unwrap(), &l).unwrap(); // crash after the proof
-    events(&leaf, 1);
-    let reap = reap_at(&root, &paths, "s1").await;
-    assert_eq!(reap["reason"], "REAP_REPOPULATED", "{reap}");
-    assert!(leaf.exists());
-    events(&leaf, 0);
-    assert_eq!(reap_at(&root, &paths, "s1").await, proof);
-    assert!(!leaf.exists());
-}
-
-#[tokio::test]
-async fn a_missing_leaf_never_reads_closed_and_unconfined_is_only_a_known_launch() {
-    let (_t, paths, root) = setup();
-    let reap = reap_at(&root, &paths, "s1").await; // no launch record: before 1.78
     assert_eq!(
-        (reap["state"].as_str(), reap["reason"].as_str()),
-        (Some("unconfined"), Some("PRE_1_78_LAUNCH"))
+        reap["generation"],
+        json!({"pid":me().0,"process_start":me().1})
     );
-    enter_at(&root, &paths, "s1", None, false);
-    fs::remove_dir_all(leaf(&root)).unwrap(); // lost without a proof
-    let reap = reap_at(&root, &paths, "s1").await;
+    assert_eq!(fs::read_to_string(leaf.join("cgroup.kill")).unwrap(), "1");
+    assert_eq!(launch(&paths).closed, Some(reap.clone()));
+    // Replay after the proof (removal is the kernel's; here the emulated leaf stays empty).
+    assert_eq!(reap_at(&root, &paths, "s1", bound).await, reap);
+}
+
+#[tokio::test]
+async fn another_generation_or_a_leftover_leaf_never_proves_the_target_closed() {
+    let (_t, paths, root) = setup();
+    enter_at(&root, &paths, "s1", None, false).unwrap();
+    let leaf = leaf_of(&root, "s1", me());
+    events(&leaf, 0);
+    // A stop of another (live) process of the session is not bound to this launch.
+    assert_eq!(
+        bind(&paths, "s1", Some((1, process_info(1).unwrap().start_time))),
+        None
+    );
+    let reap = reap_at(&root, &paths, "s1", None).await;
+    assert_eq!(reap["reason"], "REAP_UNPROVEN", "{reap}");
+    assert_eq!(
+        fs::read_to_string(leaf.join("cgroup.kill")).ok(),
+        None,
+        "nothing was killed"
+    );
+    // The target's leaf is missing; a leftover leaf of another generation does not stand in.
+    fs::remove_dir_all(&leaf).unwrap();
+    let leftover = leaf_of(&root, "s1", (1, 1));
+    fs::create_dir_all(&leftover).unwrap();
+    events(&leftover, 0);
+    let reap = reap_at(&root, &paths, "s1", Some(me())).await;
     assert_eq!(
         (reap["state"].as_str(), reap["reason"].as_str()),
         (Some("failed"), Some("REAP_UNPROVEN"))
     );
-    enter_at(&root, &paths, "s1", Some("SHARED_SERVER"), false);
-    let reap = reap_at(&root, &paths, "s1").await;
+    assert!(fs::read_to_string(leftover.join("cgroup.kill")).is_err());
+}
+
+#[tokio::test]
+async fn a_still_populated_leaf_fails_bound_and_replays_check_the_proof_first() {
+    let (_t, paths, root) = setup();
+    enter_at(&root, &paths, "s1", None, false).unwrap();
+    let leaf = leaf_of(&root, "s1", me());
+    events(&leaf, 1);
+    let reap = reap_at(&root, &paths, "s1", Some(me())).await;
+    assert_eq!(
+        (reap["state"].as_str(), reap["reason"].as_str()),
+        (Some("failed"), Some("STOP_REAP_TIMEOUT"))
+    );
+    assert!(
+        launch(&paths).closed.is_none(),
+        "no proof without populated 0"
+    );
+    events(&leaf, 0);
+    let proof = reap_at(&root, &paths, "s1", Some(me())).await;
+    assert_eq!(
+        (proof["state"].as_str(), proof["boundary"].as_str()),
+        (Some("closed"), Some("root_payload"))
+    );
+    // The cut between proof and removal: a repopulated leaf is never certified.
+    events(&leaf, 1);
+    assert_eq!(
+        reap_at(&root, &paths, "s1", Some(me())).await["reason"],
+        "REAP_REPOPULATED"
+    );
+    events(&leaf, 0);
+    assert_eq!(reap_at(&root, &paths, "s1", Some(me())).await, proof);
+}
+
+#[tokio::test]
+async fn unconfined_is_only_a_recorded_launch_and_an_unrecorded_launch_fails() {
+    let (_t, paths, root) = setup();
+    let reap = reap_at(&root, &paths, "s1", None).await; // no launch record: before 1.78
+    assert_eq!(
+        (reap["state"].as_str(), reap["reason"].as_str()),
+        (Some("unconfined"), Some("PRE_1_78_LAUNCH"))
+    );
+    enter_at(&root, &paths, "s1", Some("SHARED_SERVER"), false).unwrap();
+    let reap = reap_at(&root, &paths, "s1", Some(me())).await;
     assert_eq!(
         (reap["state"].as_str(), reap["reason"].as_str()),
         (Some("unconfined"), Some("SHARED_SERVER"))
     );
-    // A root where no leaf can be made: the launch records why.
     let file = root.join("not-a-dir");
     fs::write(&file, "").unwrap();
-    enter_at(&file, &paths, "s1", None, false);
+    enter_at(&file, &paths, "s1", None, false).unwrap();
     assert_eq!(launch(&paths).scope, "unconfined:NO_CGROUP2");
+    // The record must exist before exec: a launch that cannot write it fails.
+    let blocked = paths.root.join(crate::layout::GENERATIONS);
+    fs::remove_dir_all(&blocked).unwrap();
+    fs::write(&blocked, "").unwrap();
+    assert!(enter_at(&root, &paths, "s1", None, false).is_err());
 }
-
 // Host-gated (1.78.0 H1-H6): the real kernel, as root, with SESSIONSATION_HOST_CGROUP=1. Every
 // cgroup is under a test-owned subtree `<mount>/sessionsation-host-test-<pid>` and every
 // process is the test's own; nothing else on the host is read or written.
@@ -249,7 +278,7 @@ async fn host_gated_reap_kills_every_descendant_and_no_sentinel() {
     let members = h.members("sessionsation/s1/7-7");
     assert!(members.len() >= 4, "{members:?}");
     h.launched("s1", "7-7", false, "leaf");
-    let reap = reap_at(&h.root, &h.paths, "s1").await;
+    let reap = reap_at(&h.root, &h.paths, "s1", Some((7, 7))).await;
     assert_eq!(
         (reap["state"].as_str(), reap["boundary"].as_str()),
         (Some("closed"), Some("root_payload")),
@@ -277,7 +306,7 @@ async fn host_gated_tagged_namespace_is_reaped_whole() {
     let members = h.members("sessionsation/s2/8-8");
     assert!(members.len() >= 4, "{members:?}");
     h.launched("s2", "8-8", true, "leaf");
-    let reap = reap_at(&h.root, &h.paths, "s2").await;
+    let reap = reap_at(&h.root, &h.paths, "s2", Some((8, 8))).await;
     assert_eq!(
         (reap["state"].as_str(), reap["boundary"].as_str()),
         (Some("closed"), Some("sandbox")),
@@ -306,7 +335,7 @@ async fn host_gated_a_root_payload_can_leave_its_leaf_and_is_reported_root_paylo
     let escaped = h.members("escaped");
     assert_eq!(escaped.len(), 1, "{escaped:?}");
     h.launched("s3", "9-9", false, "leaf");
-    let reap = reap_at(&h.root, &h.paths, "s3").await;
+    let reap = reap_at(&h.root, &h.paths, "s3", Some((9, 9))).await;
     assert_eq!(
         (reap["state"].as_str(), reap["boundary"].as_str()),
         (Some("closed"), Some("root_payload")),
@@ -327,14 +356,41 @@ async fn host_gated_a_stale_generation_is_reaped_and_an_unconfined_one_untouched
     let orphans = h.members("sessionsation/s5/5-5");
     assert_eq!(orphans.len(), 1, "{orphans:?}");
     h.launched("s5", "5-5", false, "leaf");
-    assert_eq!(reap_at(&h.root, &h.paths, "s5").await["state"], "closed");
+    assert_eq!(
+        reap_at(&h.root, &h.paths, "s5", Some((5, 5))).await["state"],
+        "closed"
+    );
     assert!(!alive(orphans[0]));
     let untouched = h.spawn("sessionsation/s6/6-6", "sleep 600");
     h.launched("s6", "6-6", false, "unconfined:SHARED_SERVER");
-    let reap = reap_at(&h.root, &h.paths, "s6").await;
+    let reap = reap_at(&h.root, &h.paths, "s6", Some((6, 6))).await;
     assert_eq!(
         (reap["state"].as_str(), reap["reason"].as_str()),
         (Some("unconfined"), Some("SHARED_SERVER"))
     );
     assert!(alive(untouched));
+}
+
+/// Two generations of one session: the stop of the recorded one kills exactly its leaf; a
+/// process in the other generation's leaf (the sentinel) survives.
+#[tokio::test]
+#[ignore = "host-gated: root and a writable cgroup2 mount; SESSIONSATION_HOST_CGROUP=1"]
+async fn host_gated_a_stop_kills_only_its_own_generation_of_the_session() {
+    let mut h = Host::new();
+    let other_generation = h.spawn("sessionsation/s7/11-11", "sleep 600");
+    let target = h.spawn(
+        "sessionsation/s7/10-10",
+        "(setsid sleep 600 &); exec sleep 600",
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let members = h.members("sessionsation/s7/10-10");
+    h.launched("s7", "10-10", false, "leaf");
+    let reap = reap_at(&h.root, &h.paths, "s7", Some((10, 10))).await;
+    assert_eq!(reap["state"], "closed", "{reap}");
+    assert!(members.iter().all(|p| !alive(*p)) && !alive(target));
+    assert!(
+        alive(other_generation),
+        "the other generation's process was killed"
+    );
+    assert!(h.root.join("sessionsation/s7/11-11").exists());
 }
