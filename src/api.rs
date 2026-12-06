@@ -438,6 +438,34 @@ pub enum Command {
         #[arg(long)]
         answers: Option<String>,
     },
+    /// Contract 1.77.0: who is calling, from the kernel (uid, pid, start) and `attest.json`.
+    Caller {
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long)]
+        start: Option<u64>,
+    },
+    /// Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller.
+    Exec {
+        #[arg(long)]
+        target: String,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Contract 1.77.0: append one row (stdin) to a root table from `runner/append.json`.
+    Append {
+        #[arg(long)]
+        target: String,
+    },
+    /// Contract 1.77.0 (root): which session is LEAD of a policy Space.
+    LeadRebind {
+        #[arg(long)]
+        space: String,
+        #[arg(long, conflicts_with = "reserve", required_unless_present = "reserve")]
+        session: Option<String>,
+        #[arg(long)]
+        reserve: bool,
+    },
     /// Read a versioned Submit/Queue/Resume/explicit Steer request from stdin.
     Send,
     Receipt {
@@ -3439,6 +3467,37 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
             expected_generation,
         } => attachment(paths, &session, &expected_generation)?,
         Command::Capabilities => capabilities(),
+        Command::Caller { pid, start } => crate::agent::caller(paths, pid, start)?,
+        Command::Exec { target, args } => crate::agent::runner::exec(paths, &target, &args)?,
+        Command::Append { target } => crate::agent::runner::append(paths, &target)?,
+        Command::LeadRebind {
+            space,
+            session,
+            reserve: _,
+        } => {
+            let found = match &session {
+                Some(id) => Some(catalog::find(paths, id)?),
+                None => None,
+            };
+            let key = |s: &catalog::Session| format!("{}:{}", s.provider, s.account);
+            let tagged = |s: &catalog::Session| {
+                provider::resolve::confined_account(
+                    paths,
+                    ProviderId::parse(&s.provider)?,
+                    &s.account,
+                )
+                .map(|a| a.is_some())
+            };
+            let found = match &found {
+                Some(s) => Some((s.id.as_str(), key(s), tagged(s)?)),
+                None => None,
+            };
+            crate::agent::lead_rebind(
+                paths,
+                &space,
+                found.as_ref().map(|(id, k, t)| (*id, k.as_str(), *t)),
+            )?
+        }
         Command::Placements => {
             inventory(paths).await?;
             catalog::placement::project(paths, &catalog::list(paths)?)?

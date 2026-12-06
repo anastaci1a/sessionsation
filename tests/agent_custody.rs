@@ -839,3 +839,148 @@ fn host_gated_sandbox_child_namespace_is_recorded_and_not_the_hosts() {
     assert!(out.contains(&format!("pid:[{ns}]")), "{out}");
     assert_eq!(recorded[0].session.as_deref(), Some("s1"));
 }
+
+// ------------------------------------------- 3 / 4 / 15: the agent socket and api caller
+
+#[test]
+fn agent_allowlist_admits_only_own_session_reads_sends_and_runner_verbs() {
+    use agent::broker::admit;
+    let v = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    for ok in [
+        "api caller",
+        "api version",
+        "api capabilities",
+        "api send",
+        "api state --cached",
+        "api observe --session s1 --expected-generation g",
+        "api session --session s1",
+        "api events --session s1",
+        "api exec --target gated-run -- x",
+        "api append --target guard.refusals",
+    ] {
+        assert!(admit(&v(ok), "s1").is_ok(), "{ok}");
+    }
+    for no in [
+        "api state",
+        "api state --cached --watch",
+        "api observe --session s2 --expected-generation g",
+        "api events",
+        "api events --session s1 --wait 5",
+        "api launch start",
+        "api account list",
+        "api stop --session s1 --expected-generation g",
+        "api lead-rebind --space localica --reserve",
+        "--data-dir /x api caller",
+        "account list",
+        "api --api-version 1 caller",
+    ] {
+        let e = admit(&v(no), "s1").unwrap_err().to_string();
+        assert!(e.starts_with("FORBIDDEN_FOR_ROLE"), "{no}: {e}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
+    if !as_root() || !Path::new("/usr/bin/setpriv").exists() {
+        return;
+    }
+    let f = fixture();
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "agent-1",
+        &uuid::Uuid::new_v4().to_string(),
+        "s",
+        None,
+        None,
+    )
+    .unwrap();
+    let server = tokio::spawn(agent::broker::serve(f.paths.clone()));
+    let sock = agent::broker::socket(&f.paths);
+    for _ in 0..100 {
+        if sock.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // Each client is recorded as the session's sandbox before it becomes the agent (as the
+    // launcher does), then released.
+    let (paths, id) = (f.paths.clone(), s.id.clone());
+    let run = move |args: &[&str]| {
+        use std::io::Write;
+        // In a sandbox the socket dir is bound in; here its 0700 parents (re-forced by every
+        // root CLI) are opened for traversal.
+        for dir in sock.ancestors().skip(1).take(3) {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o711)).unwrap();
+        }
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(
+                "read _ && exec /usr/bin/setpriv --reuid 1500 --regid 100 --clear-groups -- \"$@\"",
+            )
+            .arg("sh")
+            .arg(env!("CARGO_BIN_EXE_sessionsation"))
+            .args(args)
+            .env("SESSIONSATION_AGENT_SOCKET", &sock)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stat = fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let start = stat
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(19)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let rec = agent::Attest {
+            pid: child.id(),
+            start,
+            kind: "sandbox".into(),
+            session: Some(id.clone()),
+            pid_ns: None,
+            container: None,
+        };
+        agent::attest(&paths, rec).unwrap();
+        writeln!(child.stdin.take().unwrap()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = tokio::task::spawn_blocking(move || {
+        (
+            run(&["api", "caller"]),
+            run(&[
+                "api",
+                "observe",
+                "--session",
+                "other",
+                "--expected-generation",
+                "g",
+            ]),
+        )
+    })
+    .await
+    .unwrap();
+    let (caller, refused) = out;
+    assert!(
+        caller.status.success(),
+        "{}",
+        String::from_utf8_lossy(&caller.stderr)
+    );
+    let v: serde_json::Value =
+        serde_json::from_slice::<serde_json::Value>(&caller.stdout).unwrap()["result"].clone();
+    assert_eq!(v["role"], "agent", "{v}");
+    assert_eq!(v["session"], s.id.as_str());
+    assert_eq!(v["lead"], false);
+    assert_eq!(
+        v["uid"], 0,
+        "the forward runs as root, attributed to the agent"
+    );
+    assert!(!refused.status.success());
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(err.contains("FORBIDDEN_FOR_ROLE"), "{err}");
+    server.abort();
+}

@@ -32,14 +32,24 @@ fn inside_managed_session(paths: &Paths) -> bool {
     let Ok(sessions) = catalog::list(paths) else {
         return false;
     };
-    find_session(
-        &sessions,
-        std::process::id(),
-        proc_stat,
-        std::env::var(CODEX_THREAD_VAR).ok(),
-        proc_codex_thread,
-    )
-    .is_some()
+    session_of(paths, &sessions, std::process::id()).is_some()
+}
+
+/// The managed session `pid` runs under: a recorded agent process's own session (contract
+/// 1.77.0, from `attest.json`, never an environment), else the catalog ancestry, else (this
+/// process only) its `CODEX_THREAD_ID`.
+pub fn session_of<'a>(
+    paths: &Paths,
+    sessions: &'a [catalog::Session],
+    pid: u32,
+) -> Option<&'a catalog::Session> {
+    if let Some(id) = crate::agent::attested_session(paths, pid) {
+        return sessions.iter().find(|s| s.id == id);
+    }
+    let own = (pid == std::process::id())
+        .then(|| std::env::var(CODEX_THREAD_VAR).ok())
+        .flatten();
+    find_session(sessions, pid, proc_stat, own, proc_codex_thread)
 }
 
 /// The managed session a process runs under: its ancestry reaches a catalog attachment, or (Codex
@@ -130,13 +140,7 @@ fn managed_sender(paths: &Paths) -> Option<Sender> {
 }
 
 fn managed_in(paths: &Paths, sessions: &[catalog::Session]) -> Option<Sender> {
-    let s = find_session(
-        sessions,
-        std::process::id(),
-        proc_stat,
-        std::env::var(CODEX_THREAD_VAR).ok(),
-        proc_codex_thread,
-    )?;
+    let s = session_of(paths, sessions, std::process::id())?;
     let mode = session_mode(s, proc_args, |s| codex_permissions(paths, s));
     Some(Sender {
         name: s.name.clone(),

@@ -636,6 +636,60 @@ pub fn ensure_clean(paths: &Paths, session: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// `api caller [--pid P --start T]`: role from the uid (an agent forward is `agent` whatever
+/// its uid), session from `attest.json` or the catalog ancestry; `lead` only for uid 0 by
+/// ancestry on a policy's exact `lead_session`.
+pub fn caller(paths: &Paths, pid: Option<u32>, start: Option<u64>) -> Result<Value> {
+    let pid = pid.unwrap_or_else(std::process::id);
+    let stat = crate::proc::identity::stat(pid).context("PID_MISMATCH: no such process")?;
+    ensure!(
+        start.is_none_or(|s| s == stat.start_time),
+        "PID_MISMATCH: process {pid} started at {}",
+        stat.start_time
+    );
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+    let uid: u32 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|u| u.split_whitespace().next()?.parse().ok())
+        .context("unreadable uid")?;
+    let agent_uid = table(paths)?.and_then(|t| t.user().ok()).map(|u| u.uid);
+    let sessions = crate::catalog::list(paths)?;
+    let attested = attested_session(paths, pid);
+    let (role, via) = match (attested.is_some(), uid) {
+        (true, _) => ("agent", "attest"),
+        (false, 0) => ("root", "ancestry"),
+        (false, u) if Some(u) == agent_uid => ("agent", "none"),
+        _ => ("unknown", "none"),
+    };
+    let session = match role {
+        "agent" => attested.clone(),
+        "root" => crate::caller_origin::session_of(paths, &sessions, pid).map(|s| s.id.clone()),
+        _ => None,
+    };
+    let lead = role == "root"
+        && table(paths)?.is_some_and(|t| {
+            t.space_policy
+                .values()
+                .any(|p| p.lead_session.is_some() && p.lead_session == session)
+        });
+    Ok(
+        json!({"uid":uid,"pid":pid,"process_start":stat.start_time,"role":role,"session":session,
+        "via":session.as_ref().map(|_| via),"lead":lead}),
+    )
+}
+
+/// The error line of a refused agent request (the shape of the CLI's error envelope).
+pub(crate) fn envelope(e: &anyhow::Error) -> Value {
+    let text = format!("{e:#}");
+    let code = text
+        .split(':')
+        .next()
+        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+        .unwrap_or("INTERNAL_ERROR");
+    json!({"api_version":1,"ok":false,"error":{"code":code,"message":text,"retryable":false}})
+}
+
 // ------------------------------------------------------------------- LEAD admission
 
 /// Admission of an untagged launch, resume or recovery into a policy Space: only

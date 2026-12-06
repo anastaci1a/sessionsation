@@ -550,6 +550,15 @@ pub async fn serve(paths: Paths) -> Result<()> {
             eprintln!("startup state snapshot failed: {e:#}");
         }
     });
+    // Contract 1.77.0: the agent socket exists only while agent.json does.
+    if let Ok(Some(_)) = crate::agent::table(&paths) {
+        let agent_paths = paths.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::agent::broker::serve(agent_paths).await {
+                eprintln!("agent socket: {e:#}");
+            }
+        });
+    }
     let automatic_task = tokio::spawn(crate::automatic::monitor(paths.clone()));
     let auto_recover_task = tokio::spawn(crate::auto_recover::monitor(paths.clone()));
     let compaction_task = tokio::spawn(crate::messaging::compaction::monitor(paths.clone()));

@@ -1,10 +1,195 @@
-//! placeholder
-pub fn client(_args: &[String]) -> Option<i32> {
-    None
-}
-pub fn dir(paths: &crate::paths::Paths) -> std::path::PathBuf {
+//! The agent socket (contract 1.77.0). An agent CLI never opens the data root: it sends its
+//! argv and stdio descriptors (`SCM_RIGHTS`) to `<runtime>/agent/broker/control.sock`, bound
+//! read-only into each sandbox. The supervisor admits only the agent uid, resolves the caller's
+//! session from `attest.json` (kernel pid and start, never the environment), checks the verb
+//! against a closed allowlist scoped to that session, then runs the same CLI as a root child
+//! with those descriptors, recorded as that session's `forward` before it may run.
+use super::Attest;
+use crate::{api::Command as C, paths::Paths};
+use anyhow::{Context, Result, bail, ensure};
+use clap::Parser;
+use std::{
+    io::{BufRead as _, Write as _},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    path::PathBuf,
+};
+
+pub fn dir(paths: &Paths) -> PathBuf {
     paths.runtime.join("agent").join("broker")
 }
-pub fn socket(paths: &crate::paths::Paths) -> std::path::PathBuf {
+pub fn socket(paths: &Paths) -> PathBuf {
     dir(paths).join("control.sock")
+}
+
+/// `sessionsation api …` as the agent parses it.
+#[derive(Parser)]
+#[command(no_binary_name = true)]
+struct Forwarded {
+    #[command(subcommand)]
+    api: Api,
+}
+#[derive(clap::Subcommand)]
+enum Api {
+    Api {
+        #[command(subcommand)]
+        command: C,
+    },
+}
+/// The closed allowlist: reads of the caller's own session, sends, caller, exec and append.
+/// Everything else (launch, accounts, global flags, other sessions) is `FORBIDDEN_FOR_ROLE`.
+pub fn admit(argv: &[String], session: &str) -> Result<()> {
+    let Ok(Forwarded {
+        api: Api::Api { command },
+    }) = Forwarded::try_parse_from(argv)
+    else {
+        bail!("FORBIDDEN_FOR_ROLE: not an allowed api command");
+    };
+    let own = |s: &str| s == session;
+    let ok = match &command {
+        C::Capabilities | C::Version | C::Send | C::Caller { .. } => true,
+        C::Exec { .. } | C::Append { .. } => true,
+        C::State { watch, cached, .. } => !watch && *cached,
+        C::Observe { session, .. } | C::Answer { session, .. } => own(session),
+        C::Session {
+            session: Some(s),
+            action: None,
+            ..
+        } => own(s),
+        C::Events {
+            session: Some(s),
+            wait,
+            ..
+        } => own(s) && *wait == 0,
+        _ => false,
+    };
+    ensure!(ok, "FORBIDDEN_FOR_ROLE: not allowed for an agent session");
+    Ok(())
+}
+
+/// Serve the agent socket (only while `agent.json` exists).
+pub async fn serve(paths: Paths) -> Result<()> {
+    let table = super::required(&paths)?;
+    let user = table.user()?;
+    let dir = dir(&paths);
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::paths::private_dir(&dir)?;
+    let listener = tokio::net::UnixListener::bind(socket(&paths))?;
+    // Reachable only through the read-only bind into a sandbox (the runtime dir is 0700).
+    std::fs::set_permissions(
+        socket(&paths),
+        std::os::unix::fs::PermissionsExt::from_mode(0o666),
+    )?;
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let Ok(cred) = stream.peer_cred() else {
+            continue;
+        };
+        if cred.uid() != user.uid {
+            continue;
+        }
+        let (paths, pid) = (paths.clone(), cred.pid().unwrap_or(0) as u32);
+        let stream = stream.into_std()?;
+        tokio::task::spawn_blocking(move || {
+            let status = forward(&paths, &stream, pid).unwrap_or_else(|e| {
+                eprintln!("{}", super::envelope(&e));
+                1
+            });
+            let _ = (&stream).write_all(format!("{{\"status\":{status}}}\n").as_bytes());
+        });
+    }
+}
+fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, pid: u32) -> Result<i32> {
+    use std::os::unix::process::CommandExt as _;
+    stream.set_nonblocking(false)?;
+    let mut buf = vec![0u8; 65536];
+    let (n, fds) = super::recv_fds(stream.as_raw_fd(), &mut buf, 3)?;
+    let argv: Vec<String> = serde_json::from_slice(&buf[..n])?;
+    let [stdin, stdout, stderr]: [OwnedFd; 3] = fds
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("BROKER_PROTOCOL: three descriptors"))?;
+    // The caller is resolved from the kernel peer pid; an unresolvable one is refused.
+    let session =
+        super::attested_session(paths, pid).context("FORBIDDEN_FOR_ROLE: unknown caller")?;
+    let report = |e: anyhow::Error| {
+        let mut err = std::fs::File::from(stderr.try_clone()?);
+        writeln!(err, "{}", super::envelope(&e))?;
+        Ok::<_, anyhow::Error>(1)
+    };
+    if let Err(e) = admit(&argv, &session).and_then(|()| super::ensure_clean(paths, Some(&session)))
+    {
+        return report(e);
+    }
+    let exe = super::io::exe()?;
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 fills two new descriptors.
+    ensure!(
+        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } == 0,
+        "gate pipe"
+    );
+    // SAFETY: both new and owned here.
+    let (gate_r, gate_w) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let raw = gate_r.as_raw_fd();
+    let mut child = std::process::Command::new(&exe);
+    child
+        .args(["exec-gate", "--"])
+        .arg(&exe)
+        .arg("--data-dir")
+        .arg(&paths.root)
+        .args(&argv)
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .current_dir("/")
+        .stdin(std::fs::File::from(stdin))
+        .stdout(std::fs::File::from(stdout))
+        .stderr(std::fs::File::from(stderr));
+    super::io::pass_test_env(&mut child);
+    // SAFETY: dup2 is async-signal-safe; fd 3 becomes the gate.
+    unsafe {
+        child.pre_exec(move || match libc::dup2(raw, 3) {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let mut child = child.spawn()?;
+    drop(gate_r);
+    let start = crate::proc::identity::start_time(child.id())?;
+    let recorded = Attest {
+        pid: child.id(),
+        start,
+        kind: "forward".into(),
+        session: Some(session),
+        pid_ns: None,
+        container: None,
+    };
+    if super::attest(paths, recorded).is_ok() {
+        // SAFETY: one byte to the gate we own.
+        unsafe { libc::write(gate_w.as_raw_fd(), b"g".as_ptr().cast(), 1) };
+    }
+    drop(gate_w);
+    let status = child.wait()?;
+    super::unattest(paths, child.id(), start);
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Client mode: a non-root CLI with `SESSIONSATION_AGENT_SOCKET` forwards its argv and stdio.
+pub fn client(args: &[String]) -> Option<i32> {
+    let socket = std::env::var_os("SESSIONSATION_AGENT_SOCKET")?;
+    // SAFETY: geteuid has no failure mode.
+    if unsafe { libc::geteuid() } == 0 {
+        return None;
+    }
+    let run = || -> Result<i32> {
+        let stream = std::os::unix::net::UnixStream::connect(&socket)
+            .context("BROKER_UNREACHABLE: the agent socket does not answer")?;
+        let argv = serde_json::to_vec(&args[1..])?;
+        super::send_fds(stream.as_raw_fd(), &argv, &[0, 1, 2])?;
+        let mut line = String::new();
+        std::io::BufReader::new(&stream).read_line(&mut line)?;
+        let v: serde_json::Value = serde_json::from_str(&line).context("BROKER_UNREACHABLE")?;
+        Ok(v["status"].as_i64().unwrap_or(1) as i32)
+    };
+    Some(run().unwrap_or_else(|e| {
+        eprintln!("{}", super::envelope(&e));
+        1
+    }))
 }
