@@ -150,6 +150,28 @@ pub async fn observe_command(
     use crate::provider::{ProviderId, conversation, native};
     let session = catalog::resolve(paths, id, generation)?;
     let history = history.map(|n| n.clamp(1, conversation::MAX_TURNS));
+    // Contract 1.77.0: a tagged session is read as the agent, from its own home only.
+    if let Some((home, transcript)) = crate::agent::session_transcript(paths, &session)? {
+        let provider = ProviderId::parse(&session.provider)?;
+        let running = session
+            .attachment
+            .as_ref()
+            .is_some_and(|a| !crate::external::attachment_definitely_gone(a.pid, a.process_start));
+        let now = crate::daemon::now();
+        let mut value = project(
+            &session,
+            json!({"state":if running {"unknown"} else {"disconnected"},
+                "reason":if running {"agent_session"} else {"no_live_process"},"observed_at":now,
+                "valid_until":now+5,"native_sending_enabled":false,
+                "process_state":if running {"running"} else {"exited"},"process_observed_at":now}),
+            false,
+            now,
+        );
+        value["delivery_semantics"] = json!("api_send");
+        let tail = transcript.map(|rel| move |limit| home.tail_lines(&rel, limit));
+        value["conversation"] = conversation::observe_tail(provider, tail, history);
+        return Ok(value);
+    }
     let Some(provider) = native::of(&session.provider) else {
         let mut value = observe_public(paths, id, generation).await?;
         let home = crate::layout::account_home(&paths.root, ProviderId::Codex, &session.account);

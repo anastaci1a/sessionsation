@@ -2759,29 +2759,28 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
     let ((items, inventory_ms), (status, account_status_ms)) =
         tokio::join!(inventory_task, status_task);
     let items = items?;
-    let (accounts, source) = match status {
-        Ok(v) => (
-            v["accounts"]
-                .as_array()
-                .context("INVALID_SUPERVISOR_RESPONSE")?
-                .clone(),
-            "supervisor",
-        ),
+    let (status, source) = match status {
+        Ok(v) => (v, "supervisor"),
         Err(_) if paths.root.join(layout::REGISTRY_DB).exists() => {
             let state = store::load_state_snapshot(paths)?;
             let config = store::load_config(paths)?;
             let v = daemon::status(paths, &state, &config, "unavailable");
-            (
-                v["accounts"]
-                    .as_array()
-                    .context("INVALID_SUPERVISOR_RESPONSE")?
-                    .clone(),
-                "offline_snapshot",
-            )
+            (v, "offline_snapshot")
         }
-        Err(_) => (vec![], "uninitialized"),
+        Err(_) => (json!({"accounts":[]}), "uninitialized"),
     };
-    let accounts = project_accounts(paths, accounts)?;
+    let accounts = status["accounts"]
+        .as_array()
+        .context("INVALID_SUPERVISOR_RESPONSE")?
+        .clone();
+    let mut accounts = project_accounts(paths, accounts)?;
+    // Contract 1.77.0: agent accounts are listed, never read (no file-derived field).
+    accounts.extend(
+        status["confined_accounts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+    );
     let clock = boot_clock();
     let now = daemon::now();
     let (observed, failed) = native::reconcile_scopes(paths);

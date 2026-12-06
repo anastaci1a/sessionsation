@@ -644,6 +644,11 @@ fn own_home() -> Option<PathBuf> {
 }
 /// The (alias-aware canonical) `CODEX_HOME` a Codex process runs with.
 pub fn process_home(pid: u32) -> Result<PathBuf> {
+    // Contract 1.77.0: an agent process's environment is agent-controlled; never a home.
+    ensure!(
+        crate::proc::own_process(pid),
+        "process {pid} runs as another user"
+    );
     let raw = fs::read(format!("/proc/{pid}/environ"))?;
     let vars = raw.split(|b| *b == 0);
     let home = vars.clone().find_map(|v| v.strip_prefix(b"CODEX_HOME="));
@@ -847,6 +852,10 @@ pub fn instances() -> Result<Vec<Instance>> {
         let Ok(info) = process_info(pid) else {
             continue;
         };
+        // Contract 1.77.0: an agent-uid Codex is a tagged session's, served by its own home.
+        if !crate::proc::own_process(pid) {
+            continue;
+        }
         let mut reason: Option<String> = None;
         let home = process_home(pid).unwrap_or_default();
         let discovered = rollout_for(pid).ok().flatten().or_else(|| {

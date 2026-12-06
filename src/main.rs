@@ -715,6 +715,8 @@ fn main() {
     // Before the runtime starts a thread: no provider, worker or pane command we start resolves
     // tools through the FUSE share (contract 1.67.0).
     alias::normalize_process_path();
+    // Contract 1.77.0: agent-side entry points run before any data root is opened.
+    sessionsation::agent::early(&std::env::args().collect::<Vec<_>>());
     run_main();
 }
 #[tokio::main]

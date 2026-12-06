@@ -49,7 +49,9 @@ impl Fx {
     }
     fn adopted(&mut self, name: &str, dir: &Path) {
         let mut a = Account::with_provider(ProviderId::Claude, name.into(), String::new());
-        a.config_home = Some(dir.to_path_buf());
+        a.config_home = Some(crate::provider::resolve::ConfigHome::adopt(
+            dir.to_path_buf(),
+        ));
         self.state.insert_account(a);
         self.store.save(&self.state, 1, "test", name).unwrap();
     }

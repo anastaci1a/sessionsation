@@ -720,6 +720,8 @@ pub const TABLES_DIGEST: &str = "07ccb5811d87d051cd5a5c3a578f105deb84dd0e24b9d80
 /// file in neither `MODULES` nor here fails `every_production_file_is_listed`.
 pub const UNLISTED_OK: &[&str] = &[
     "src/account_deletion",
+    "src/agent",
+    "src/provider/resolve",
     "src/account_rename",
     "src/auto_recover",
     "src/automatic",

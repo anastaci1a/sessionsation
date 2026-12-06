@@ -88,7 +88,9 @@ fn adoption_requires_an_existing_unshared_directory_outside_the_root() {
     let mut state = State::default();
     let mut a = crate::model::Account::new("other".into(), String::new());
     a.provider = ProviderId::Claude;
-    a.config_home = Some(external.clone());
+    a.config_home = Some(crate::provider::resolve::ConfigHome::adopt(
+        external.clone(),
+    ));
     state.accounts.insert("other".into(), a);
     let nested = external.join("nested");
     fs::create_dir(&nested).unwrap();

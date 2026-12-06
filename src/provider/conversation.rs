@@ -211,10 +211,14 @@ fn fold(events: Vec<Event>, whole: bool) -> Facts {
     }
     f
 }
-fn read(format: Format, path: &Path, wanted_turns: usize) -> Option<Facts> {
+fn read(
+    format: Format,
+    tail: impl Fn(u64) -> Option<(String, bool)>,
+    wanted_turns: usize,
+) -> Option<Facts> {
     let mut last = None;
     for limit in TAILS {
-        let (body, whole) = super::session_meters::tail(path, limit)?;
+        let (body, whole) = tail(limit)?;
         let events = body.lines().flat_map(|l| format.events(l)).collect();
         let f = fold(events, whole);
         let complete = f.last_reply.is_some()
@@ -251,12 +255,16 @@ pub fn unknown(supported: bool, reason: &str, history: Option<usize>) -> Value {
     out
 }
 
-fn block(format: Format, path: Option<&Path>, history: Option<usize>) -> Value {
-    let Some(path) = path.filter(|p| p.is_file()) else {
+fn block(
+    format: Format,
+    tail: Option<impl Fn(u64) -> Option<(String, bool)>>,
+    history: Option<usize>,
+) -> Value {
+    let Some(tail) = tail else {
         return unknown(true, NO_FILE, history);
     };
     let wanted = history.unwrap_or(0).min(MAX_TURNS);
-    let Some(f) = read(format, path, wanted) else {
+    let Some(f) = read(format, tail, wanted) else {
         return unknown(true, UNREADABLE, history);
     };
     let src = format.source();
@@ -324,8 +332,19 @@ fn block(format: Format, path: Option<&Path>, history: Option<usize>) -> Value {
 
 /// The conversation block of one session. `path` is the provider file (see [`history_file`]).
 pub fn observe(provider: ProviderId, path: Option<&Path>, history: Option<usize>) -> Value {
+    let tail = |p: &Path, limit| super::session_meters::tail(p, limit);
+    let path = path.filter(|p| p.is_file());
+    observe_tail(provider, path.map(|p| move |limit| tail(p, limit)), history)
+}
+/// [`observe`] over any tail reader (`(text from the first whole line, whole file)` for a
+/// byte limit): a file, or a tagged session's transcript read as the agent.
+pub fn observe_tail(
+    provider: ProviderId,
+    tail: Option<impl Fn(u64) -> Option<(String, bool)>>,
+    history: Option<usize>,
+) -> Value {
     match Format::of(provider) {
-        Some(format) => block(format, path, history),
+        Some(format) => block(format, tail, history),
         None => unknown(false, GEMINI_UNSUPPORTED, history),
     }
 }

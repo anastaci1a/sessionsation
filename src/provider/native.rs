@@ -106,7 +106,8 @@ pub(crate) fn enrolled_in(
     crate::store::load_state_snapshot(paths)?
         .accounts
         .values()
-        .filter(|a| a.provider == provider)
+        // Contract 1.77.0: agent accounts are served by `confined_account`, never swept.
+        .filter(|a| a.provider == provider && a.run_as.is_none())
         .map(|a| {
             Ok(Enrolled {
                 name: a.name.clone(),

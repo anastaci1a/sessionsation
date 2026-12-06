@@ -236,6 +236,16 @@ pub fn carries_session(id: &str) -> Option<bool> {
     }
     Some(false)
 }
+/// Every uid of `pid` (real, effective, saved, fs) is ours. An agent-uid process's
+/// environment and home are agent-controlled, so root never derives a path from them.
+pub fn own_process(pid: u32) -> bool {
+    let me = unsafe { libc::geteuid() }.to_string();
+    std::fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .is_some_and(|u| u.split_whitespace().all(|v| v == me))
+    })
+}
 /// The pid a `/proc` entry names; None for a name that is not a decimal `u32`.
 pub fn entry_pid(entry: &std::fs::DirEntry) -> Option<u32> {
     entry.file_name().to_str()?.parse().ok()

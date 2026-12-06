@@ -18,6 +18,7 @@ pub mod gemini;
 pub mod hooks;
 pub mod native;
 pub mod ops;
+pub mod resolve;
 pub mod send;
 pub mod session_meters;
 pub mod stop_shape;
@@ -189,13 +190,9 @@ pub fn collision(existing: &Account) -> anyhow::Error {
 }
 
 /// Where the provider's isolated configuration/credentials live.
+/// A tagged account's home is confined: `TAGGED_HOME_CONFINED` (see [`resolve`]).
 pub fn account_home(paths: &Paths, account: &Account) -> Result<PathBuf> {
-    match account.provider {
-        ProviderId::Codex => codex::home(paths, &account.name),
-        ProviderId::Claude => claude::home(paths, &account.name, account.config_home.as_deref()),
-        ProviderId::Gemini => gemini::home(paths, &account.name),
-        ProviderId::Antigravity => antigravity::home(paths, &account.name),
-    }
+    resolve::home(paths, account)?.path()
 }
 
 /// Contract 1.62.0 (SM7): the environment variable every provider process that

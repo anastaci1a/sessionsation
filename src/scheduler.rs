@@ -28,6 +28,7 @@ pub fn pressure(account: &Account, config: &Config) -> f64 {
 pub fn eligible(account: &Account, config: &Config, now: i64) -> bool {
     let usage = &account.usage;
     if !account.enabled
+        || account.run_as.is_some()
         || account.auth_required
         || !usage.observed_fresh(now, config.stale_seconds)
         || usage.spend_control_reached == Some(true)

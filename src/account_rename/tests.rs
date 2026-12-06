@@ -214,7 +214,9 @@ fn collisions_are_per_provider_and_exact_case() {
         .to_string();
     assert!(e.starts_with("ACCOUNT_HOME_EXISTS"), "{e}");
     let mut adopted = Account::with_provider(ProviderId::Claude, "ext".into(), String::new());
-    adopted.config_home = Some("/somewhere/else".into());
+    adopted.config_home = Some(crate::provider::resolve::ConfigHome::adopt(
+        "/somewhere/else".into(),
+    ));
     f.state.insert_account(adopted);
     let g = account_generation(f.state.account(ProviderId::Claude, "ext").unwrap());
     let e = f

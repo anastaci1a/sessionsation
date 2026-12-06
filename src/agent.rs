@@ -1,0 +1,783 @@
+//! Agent custody (contract 1.77.0). A tagged account (`run_as`) runs as the agent uid inside
+//! a sandbox; root reaches its home only through [`io`] (READ-AS-AGENT), and every agent
+//! process is recorded in `attest.json` before it runs. Inert while `<root>/agent.json` is
+//! absent: no socket, no sandbox, untagged accounts unchanged.
+pub mod broker;
+pub mod io;
+pub mod netns;
+pub mod runner;
+pub mod sandbox;
+
+use crate::paths::Paths;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+pub const TABLE: &str = "agent.json";
+/// Tagged accounts live only here (root 600); `registry.db` never holds them, so a release
+/// before 1.77 does not know they exist.
+pub const AGENT_ACCOUNTS: &str = "registry/agent-accounts.json";
+/// Root-owned `.claude.json` seed, bound read-only into each sandbox and copied by `launch-prep`.
+pub const TEMPLATE: &str = "templates/claude-config.json";
+const DEFAULT_HOME: &str = "/mnt/disk1/appdata/agent-home";
+
+/// `<root>/agent.json` (root 600), the one custody table.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Table {
+    pub agent_user: String,
+    /// Fixed ids (else `getpwnam(agent_user)`).
+    #[serde(default)]
+    pub uid: Option<u32>,
+    #[serde(default)]
+    pub gid: Option<u32>,
+    #[serde(default)]
+    pub home: Option<PathBuf>,
+    /// Writable-set prefixes a launch may name with `--writable`.
+    #[serde(default)]
+    pub roots: Vec<Root>,
+    /// Required inputs, bound read-only; `masks` hide paths inside them (dir: tmpfs, file: /dev/null).
+    #[serde(default)]
+    pub inputs: Vec<PathBuf>,
+    #[serde(default)]
+    pub masks: Vec<PathBuf>,
+    #[serde(default)]
+    pub space_policy: BTreeMap<String, SpacePolicy>,
+    #[serde(default)]
+    pub provider_installs: Vec<Install>,
+    /// Per-session network namespaces (host step H9); absent ⇒ tagged sessions refuse to start.
+    #[serde(default)]
+    pub netns: Option<netns::Config>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Root {
+    pub prefix: PathBuf,
+    #[serde(default)]
+    pub file: bool,
+    #[serde(default = "one")]
+    pub max_depth: usize,
+    #[serde(default)]
+    pub group_writable_ok_components: Vec<PathBuf>,
+}
+fn one() -> usize {
+    1
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpacePolicy {
+    pub space_id: String,
+    pub lead_account: String,
+    #[serde(default)]
+    pub lead_session: Option<String>,
+    /// `lead-rebind --reserve`: the next root launch on `lead_account` here becomes LEAD
+    /// (`reserved_by` names that launch's request until its session exists).
+    #[serde(default)]
+    pub reserved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_by: Option<String>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Install {
+    pub provider: String,
+    pub binary: PathBuf,
+    pub sha256: String,
+}
+
+pub fn table(paths: &Paths) -> Result<Option<Table>> {
+    let path = paths.root.join(TABLE);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+        Ok(m) => ensure!(
+            m.is_file() && m.uid() == 0 && m.mode() & 0o077 == 0,
+            "RUN_AS_UNPREPARED: agent.json must be a root-owned 0600 file"
+        ),
+    }
+    let table: Table =
+        serde_json::from_slice(&std::fs::read(path)?).context("RUN_AS_UNPREPARED: agent.json")?;
+    Ok(Some(table))
+}
+pub fn required(paths: &Paths) -> Result<Table> {
+    table(paths)?.context("RUN_AS_UNPREPARED: no agent.json")
+}
+fn store_table(paths: &Paths, table: &Table) -> Result<()> {
+    crate::record::store_pretty(&paths.root.join(TABLE), table)
+}
+
+/// The agent principal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct User {
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+}
+impl Table {
+    /// Ids and home, checked: uid ≥ 1000, not in `docker`, agent-home owned by it, 0700.
+    pub fn user(&self) -> Result<User> {
+        let name = std::ffi::CString::new(self.agent_user.as_str())?;
+        // SAFETY: getpwnam returns a static record or null; read before any other call.
+        let pw = unsafe { libc::getpwnam(name.as_ptr()).as_ref() }.map(|p| (p.pw_uid, p.pw_gid));
+        let (uid, gid) = match (self.uid, self.gid, pw) {
+            (Some(u), Some(g), _) => (u, g),
+            (_, _, Some(ids)) => ids,
+            _ => bail!("RUN_AS_UNPREPARED: unknown agent user {}", self.agent_user),
+        };
+        ensure!(uid >= 1000, "RUN_AS_UNPREPARED: agent uid below 1000");
+        let docker = std::ffi::CString::new("docker")?;
+        // SAFETY: getgrnam returns a static record or null; gr_mem is a null-terminated list.
+        if let Some(gr) = unsafe { libc::getgrnam(docker.as_ptr()).as_ref() } {
+            ensure!(gr.gr_gid != gid, "RUN_AS_UNPREPARED: agent in group docker");
+            let mut member = gr.gr_mem;
+            while !member.is_null() && !unsafe { *member }.is_null() {
+                ensure!(
+                    unsafe { std::ffi::CStr::from_ptr(*member) }.to_bytes() != name.as_bytes(),
+                    "RUN_AS_UNPREPARED: agent in group docker"
+                );
+                member = unsafe { member.add(1) };
+            }
+        }
+        let home = self.home.clone().unwrap_or_else(|| DEFAULT_HOME.into());
+        let m = std::fs::symlink_metadata(&home).context("RUN_AS_UNPREPARED: agent-home")?;
+        ensure!(
+            m.is_dir() && m.uid() == uid && m.permissions().mode() & 0o7777 == 0o700,
+            "RUN_AS_UNPREPARED: agent-home must be an agent-owned 0700 directory"
+        );
+        Ok(User { uid, gid, home })
+    }
+}
+
+/// An agent-home path as recorded: compared and displayed, never opened by root. Only this
+/// module's children ([`io`], [`sandbox`]) turn it into a filesystem path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedPath(PathBuf);
+impl RecordedPath {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+    /// Either contains the other (the adoption overlap rule).
+    pub fn overlaps(&self, other: &Path) -> bool {
+        // raw-path: both sides are the canonical spelling the registry recorded
+        self.0.starts_with(other) || other.starts_with(&self.0)
+    }
+    pub fn display(&self) -> String {
+        self.0.display().to_string()
+    }
+    pub(in crate::agent) fn fs(&self) -> &Path {
+        &self.0
+    }
+}
+/// The home of a tagged account (`agent-home/claude/<name>`) or session
+/// (`agent-home/sessions/<id>`): reachable only through [`io`].
+#[derive(Clone, Debug)]
+pub struct ConfinedHome {
+    base: RecordedPath,
+    user: User,
+    paths: Paths,
+    /// A session home: its id and the account allowlist bound into it.
+    session: Option<String>,
+    extra: Vec<(PathBuf, PathBuf)>,
+}
+impl PartialEq for ConfinedHome {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.base, &self.user) == (&other.base, &other.user)
+    }
+}
+impl ConfinedHome {
+    pub(crate) fn new(paths: &Paths, base: RecordedPath, user: User) -> Self {
+        Self {
+            base,
+            user,
+            paths: paths.clone(),
+            session: None,
+            extra: vec![],
+        }
+    }
+    /// The home of a tagged session: `base` plus the account allowlist bound into it.
+    pub(crate) fn session(mut self, id: &str, extra: Vec<(PathBuf, PathBuf)>) -> Self {
+        self.session = Some(id.to_owned());
+        self.extra = extra;
+        self
+    }
+    pub fn recorded_path(&self) -> &RecordedPath {
+        &self.base
+    }
+    pub fn read(&self, rel: &str, cap: u64) -> Result<Vec<u8>> {
+        io::call(self, io::Op::Read, rel, cap, None).map(|o| o.bytes)
+    }
+    /// The last `cap` bytes of a file.
+    pub fn tail(&self, rel: &str, cap: u64) -> Result<Vec<u8>> {
+        io::call(self, io::Op::Tail, rel, cap, None).map(|o| o.bytes)
+    }
+    /// Entry names of a directory.
+    pub fn list(&self, rel: &str) -> Result<Vec<String>> {
+        let bytes = io::call(self, io::Op::List, rel, io::DEFAULT_CAP, None)?.bytes;
+        Ok(String::from_utf8_lossy(&bytes)
+            .split('\0')
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+    pub fn stat(&self, rel: &str) -> Result<Value> {
+        let bytes = io::call(self, io::Op::Stat, rel, io::DEFAULT_CAP, None)?.bytes;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    pub fn write(&self, rel: &str, bytes: &[u8]) -> Result<()> {
+        io::call(self, io::Op::Write, rel, io::DEFAULT_CAP, Some(bytes)).map(drop)
+    }
+    pub fn unlink(&self, rel: &str) -> Result<()> {
+        io::call(self, io::Op::Unlink, rel, 0, None).map(drop)
+    }
+    pub fn truncate(&self, rel: &str) -> Result<()> {
+        io::call(self, io::Op::Truncate, rel, 0, None).map(drop)
+    }
+    /// A Unix socket below the home, connected as the agent and passed back.
+    pub fn connect(&self, rel: &str) -> Result<std::os::unix::net::UnixStream> {
+        let fd = io::call(self, io::Op::Connect, rel, 0, None)?
+            .fd
+            .context("AGENT_IO_FAILED: no socket passed")?;
+        Ok(std::os::unix::net::UnixStream::from(fd))
+    }
+    /// The first file below `dir` whose name ends with `suffix` (relative to the home).
+    pub fn find(&self, dir: &str, suffix: &str) -> Result<Option<String>> {
+        let bytes = io::call(
+            self,
+            io::Op::Find,
+            dir,
+            io::DEFAULT_CAP,
+            Some(suffix.as_bytes()),
+        )?
+        .bytes;
+        let found = String::from_utf8_lossy(&bytes);
+        Ok(found
+            .split('\0')
+            .find(|n| !n.is_empty())
+            .map(|n| format!("{dir}/{n}")))
+    }
+    /// The newest at most `limit` bytes of a file from its first whole line, and whether that
+    /// is the whole file (the shape of `session_meters::tail`).
+    pub fn tail_lines(&self, rel: &str, limit: u64) -> Option<(String, bool)> {
+        let bytes = self.tail(rel, limit + 1).ok()?;
+        let cut = bytes.len() as u64 > limit;
+        let text = String::from_utf8_lossy(&bytes[usize::from(cut)..]).into_owned();
+        match cut {
+            true => text
+                .split_once('\n')
+                .map(|(_, rest)| (rest.to_owned(), false)),
+            false => Some((text, true)),
+        }
+    }
+    /// Directories (`dir/`) and empty files created as the agent where missing.
+    pub fn ensure(&self, entries: &[&str]) -> Result<()> {
+        let list = entries.join("\0");
+        io::call(self, io::Op::Ensure, "", 0, Some(list.as_bytes())).map(drop)
+    }
+}
+/// What a home resolver returns: a root path for an untagged account, or the confined home.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Home {
+    Path(PathBuf),
+    Confined(ConfinedHome),
+}
+impl Home {
+    pub fn path(self) -> Result<PathBuf> {
+        match self {
+            Home::Path(p) => Ok(p),
+            Home::Confined(c) => bail!(
+                "TAGGED_HOME_CONFINED: {} is an agent home; root does not open it",
+                c.base.display()
+            ),
+        }
+    }
+    pub fn confined(&self) -> Option<&ConfinedHome> {
+        match self {
+            Home::Confined(c) => Some(c),
+            Home::Path(_) => None,
+        }
+    }
+}
+
+/// A tagged session's home and its transcript (Claude `projects/*/<id>.jsonl`, Codex
+/// `sessions/**/rollout-*-<id>.jsonl`), found as the agent; None for an untagged session.
+pub fn session_transcript(
+    paths: &Paths,
+    session: &crate::catalog::Session,
+) -> Result<Option<(ConfinedHome, Option<String>)>> {
+    use crate::provider::{ProviderId, resolve};
+    let provider = ProviderId::parse(&session.provider)?;
+    let Some(account) = resolve::confined_account(paths, provider, &session.account)? else {
+        return Ok(None);
+    };
+    let home = resolve::session_home(paths, &session.id, &account)?;
+    let found = match resolve::transcript_glob(provider, &session.conversation_id) {
+        Some((dir, suffix)) => home.find(dir, &suffix)?,
+        None => None,
+    };
+    Ok(Some((home, found)))
+}
+
+/// Each `--writable` path (and the launch directory) must lie under a table root: canonical
+/// `/mnt/disk1` spelling with no symlink component, at most `max_depth` below the prefix,
+/// a directory (or the root's file), agent-owned, not group/other-writable.
+pub fn validate_writable(table: &Table, user: &User, paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        let refused = || format!("WRITABLE_REFUSED: {}", path.display());
+        let root = table
+            .roots
+            .iter()
+            .find(|r| {
+                path.strip_prefix(&r.prefix)
+                    .is_ok_and(|rest| (1..=r.max_depth).contains(&rest.components().count()))
+            })
+            .with_context(refused)?;
+        ensure!(
+            path.is_absolute() && !path.starts_with("/mnt/user"),
+            refused()
+        );
+        let mut at = PathBuf::new();
+        for part in path.components() {
+            at.push(part);
+            let m = std::fs::symlink_metadata(&at).with_context(refused)?;
+            ensure!(!m.file_type().is_symlink(), refused());
+        }
+        let m = std::fs::symlink_metadata(path)?;
+        ensure!(
+            m.is_file() == root.file && m.uid() == user.uid && m.mode() & 0o022 == 0,
+            refused()
+        );
+    }
+    Ok(())
+}
+
+/// The session's hook pipe `<runtime>/agent/spool/<id>/hooks` (root, 0622, in a 0700 dir):
+/// bound into that session's sandbox only, so the line's session is the receiver's fact.
+pub fn hook_pipe(paths: &Paths, session: &str) -> Result<PathBuf> {
+    crate::paths::validate_name(session)?;
+    let dir = paths.runtime.join("agent").join("spool").join(session);
+    crate::paths::private_dir(&dir)?;
+    let pipe = dir.join("hooks");
+    if std::fs::symlink_metadata(&pipe).is_err() {
+        let c = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes())?;
+        // SAFETY: mkfifo with a valid path.
+        ensure!(
+            unsafe { libc::mkfifo(c.as_ptr(), 0o600) } == 0,
+            "SANDBOX_FAILED: hook pipe"
+        );
+        std::fs::set_permissions(&pipe, std::fs::Permissions::from_mode(0o622))?;
+    }
+    Ok(pipe)
+}
+
+// ------------------------------------------------------------------ attestation registry
+
+/// One recorded agent process: a sandbox child (with its pid namespace), a forward, an
+/// `agent_io` child or a runner container. Written before the process may run as the agent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Attest {
+    pub pid: u32,
+    pub start: u64,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid_ns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+}
+fn attest_path(paths: &Paths) -> PathBuf {
+    paths.root.join("agent").join("attest.json")
+}
+fn attest_edit(paths: &Paths, edit: impl FnOnce(&mut Vec<Attest>)) -> Result<()> {
+    let path = attest_path(paths);
+    let _lock = crate::record::lock_exclusive(&path.with_extension("lock"))?;
+    let mut all: Vec<Attest> = crate::record::load(&path).unwrap_or_default();
+    all.retain(|a| a.kind == "runner" || crate::proc::identity::same(a.pid, a.start));
+    edit(&mut all);
+    crate::record::store(&path, &all)
+}
+pub fn attest(paths: &Paths, entry: Attest) -> Result<()> {
+    attest_edit(paths, |all| all.push(entry))
+}
+pub fn unattest(paths: &Paths, pid: u32, start: u64) {
+    let _ = attest_edit(paths, |all| {
+        all.retain(|a| (a.pid, a.start) != (pid, start))
+    });
+}
+pub fn attested(paths: &Paths) -> Vec<Attest> {
+    crate::record::load::<Vec<Attest>>(&attest_path(paths))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a.kind == "runner" || crate::proc::identity::alive(a.pid, a.start))
+        .collect()
+}
+/// The session a recorded agent process (or one of its ancestors) belongs to.
+pub fn attested_session(paths: &Paths, pid: u32) -> Option<String> {
+    let all = attested(paths);
+    let mut at = pid;
+    for _ in 0..64 {
+        let stat = crate::proc::identity::stat(at).ok()?;
+        if let Some(a) = all
+            .iter()
+            .find(|a| (a.pid, a.start) == (at, stat.start_time))
+        {
+            return a.session.clone();
+        }
+        if all
+            .iter()
+            .any(|a| a.pid_ns.is_some_and(|n| ns_within(at, n)))
+        {
+            return all
+                .iter()
+                .find(|a| a.pid_ns.is_some_and(|n| ns_within(at, n)))?
+                .session
+                .clone();
+        }
+        at = stat.parent;
+    }
+    None
+}
+
+/// The inode of a process's pid namespace.
+pub fn pid_ns(pid: u32) -> Option<u64> {
+    std::fs::metadata(format!("/proc/{pid}/ns/pid"))
+        .ok()
+        .map(|m| m.ino())
+}
+/// The pid namespace of `pid` is `ancestor` or nested below it (an `NS_GET_PARENT` walk,
+/// so a nested `unshare` inside a sandbox stays inside it).
+pub(crate) fn ns_within(pid: u32, ancestor: u64) -> bool {
+    const NS_GET_PARENT: libc::c_ulong = 0xb702;
+    let Ok(file) = std::fs::File::open(format!("/proc/{pid}/ns/pid")) else {
+        return false;
+    };
+    let mut fd = OwnedFd::from(file);
+    for _ in 0..32 {
+        // SAFETY: fstat into a zeroed struct on an owned descriptor.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+            return false;
+        }
+        if st.st_ino == ancestor {
+            return true;
+        }
+        // SAFETY: an ioctl on an owned namespace fd; returns a new fd or -1.
+        let parent = unsafe { libc::ioctl(fd.as_raw_fd(), NS_GET_PARENT) };
+        if parent < 0 {
+            return false;
+        }
+        // SAFETY: the kernel returned a new descriptor nobody else owns.
+        fd = unsafe { OwnedFd::from_raw_fd(parent) };
+    }
+    false
+}
+
+// ------------------------------------------------------------------------- tripwire
+
+/// Every process with the agent uid must be inside a recorded sandbox's pid namespace, be a
+/// recorded `agent_io`/forward process, or sit in a runner-leased container's cgroup. Others
+/// are violations: attributed to the session of the nearest recorded ancestor, or to none.
+/// Nothing is killed (prevention is the control; this is the tripwire).
+pub fn violations(paths: &Paths) -> Result<Vec<Value>> {
+    let Some(table) = table(paths)? else {
+        return Ok(vec![]);
+    };
+    let uid = table
+        .user()
+        .map(|u| u.uid)
+        .or_else(|_| table.uid.context("no agent uid"))?;
+    let recorded = attested(paths);
+    let mut found = vec![];
+    for pid in crate::proc::other_pids() {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+            continue;
+        };
+        let agent = status
+            .lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .is_some_and(|u| u.split_whitespace().any(|v| v == uid.to_string()));
+        if !agent || member(pid, &recorded) {
+            continue;
+        }
+        found.push(json!({"pid":pid,"session":attested_session(paths, pid),"kind":"agent_uid_outside_custody"}));
+    }
+    Ok(found)
+}
+fn member(pid: u32, recorded: &[Attest]) -> bool {
+    let start = crate::proc::identity::start_time(pid).ok();
+    if recorded
+        .iter()
+        .any(|a| Some(a.start) == start && a.pid == pid)
+    {
+        return true;
+    }
+    if recorded
+        .iter()
+        .filter_map(|a| a.pid_ns)
+        .any(|n| ns_within(pid, n))
+    {
+        return true;
+    }
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    cgroup.lines().any(|l| {
+        l.strip_prefix("0::/docker/").is_some_and(|rest| {
+            let id = rest.split('/').next().unwrap_or("");
+            recorded
+                .iter()
+                .any(|a| a.kind == "runner" && a.container.as_deref() == Some(id))
+        })
+    })
+}
+/// Refuse an agent verb or a tagged launch while the tripwire reports a violation of
+/// `session` (or one attributed to no session, for launches).
+pub fn ensure_clean(paths: &Paths, session: Option<&str>) -> Result<()> {
+    for v in violations(paths)? {
+        let owner = v["session"].as_str();
+        ensure!(
+            owner.is_some() && owner != session,
+            "INVARIANT_VIOLATED: agent-uid process {} outside custody",
+            v["pid"]
+        );
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------- LEAD admission
+
+/// Admission of an untagged launch, resume or recovery into a policy Space: only
+/// `lead_account` and (resume/recovery) the exact `lead_session`; a fresh launch only by
+/// consuming a `lead-rebind --reserve` (journaled). Callers here are root by construction:
+/// the agent socket never forwards a launch.
+pub fn admit_untagged(
+    paths: &Paths,
+    space_id: Option<&str>,
+    account: &str,
+    resume_of: Option<&str>,
+    request_id: &str,
+) -> Result<()> {
+    let Some(mut table) = table(paths)? else {
+        return Ok(());
+    };
+    let Some((label, policy)) = table
+        .space_policy
+        .iter_mut()
+        .find(|(_, p)| Some(p.space_id.as_str()) == space_id)
+    else {
+        return Ok(());
+    };
+    ensure!(
+        policy.lead_account == account,
+        "RUN_AS_REQUIRED: only {} runs untagged in space {label}",
+        policy.lead_account
+    );
+    match resume_of {
+        Some(session) => ensure!(
+            policy.lead_session.as_deref() == Some(session),
+            "RUN_AS_REQUIRED: only the LEAD session resumes untagged in space {label}"
+        ),
+        None => {
+            ensure!(
+                policy.reserved
+                    && policy
+                        .reserved_by
+                        .as_deref()
+                        .is_none_or(|r| r == request_id),
+                "RUN_AS_REQUIRED: a fresh untagged launch in space {label} needs api lead-rebind --reserve"
+            );
+            policy.reserved_by = Some(request_id.to_owned());
+            store_table(paths, &table)?;
+        }
+    }
+    Ok(())
+}
+/// The launch that consumed a reservation now has its session: it becomes LEAD.
+pub fn bind_reserved(paths: &Paths, request_id: &str, session: &str) -> Result<()> {
+    let Some(mut table) = table(paths)? else {
+        return Ok(());
+    };
+    for (label, p) in table.space_policy.iter_mut() {
+        if p.reserved_by.as_deref() == Some(request_id) {
+            (p.reserved, p.reserved_by) = (false, None);
+            p.lead_session = Some(session.to_owned());
+            journal(
+                paths,
+                json!({"kind":"lead.rebound","space":label,"session":session,"via":"reserve"}),
+            )?;
+            return store_table(paths, &table);
+        }
+    }
+    Ok(())
+}
+/// `api lead-rebind --space LABEL (--session ID | --reserve)` (root only).
+/// `session` is `(id, account key, tagged)` of a live or stopped catalog session.
+pub fn lead_rebind(
+    paths: &Paths,
+    label: &str,
+    session: Option<(&str, &str, bool)>,
+) -> Result<Value> {
+    let mut table = required(paths)?;
+    let policy = table
+        .space_policy
+        .get_mut(label)
+        .with_context(|| format!("LEAD_REBIND_REFUSED: no policy for space {label}"))?;
+    let entry = match session {
+        Some((id, account, tagged)) => {
+            ensure!(
+                account == policy.lead_account && !tagged,
+                "LEAD_REBIND_REFUSED: the session must be an untagged session on {}",
+                policy.lead_account
+            );
+            policy.lead_session = Some(id.to_owned());
+            json!({"kind":"lead.rebound","space":label,"session":id,"via":"session"})
+        }
+        None => {
+            (policy.reserved, policy.reserved_by) = (true, None);
+            json!({"kind":"lead.rebound","space":label,"session":null,"via":"reserve"})
+        }
+    };
+    store_table(paths, &table)?;
+    journal(paths, entry.clone())?;
+    Ok(entry)
+}
+fn journal(paths: &Paths, mut entry: Value) -> Result<()> {
+    use std::io::Write as _;
+    entry["at"] = json!(crate::timing::now());
+    let path = paths.root.join("agent").join("journal.jsonl");
+    crate::paths::private_dir(path.parent().context("journal parent")?)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(f, "{entry}")?;
+    Ok(())
+}
+
+// --------------------------------------------------------------------- fd passing
+
+/// One `sendmsg` carrying `data` and `fds` (SCM_RIGHTS).
+pub(crate) fn send_fds(sock: RawFd, data: &[u8], fds: &[RawFd]) -> std::io::Result<()> {
+    let mut iov = libc::iovec {
+        iov_base: data.as_ptr() as *mut _,
+        iov_len: data.len(),
+    };
+    let bytes = std::mem::size_of_val(fds);
+    // SAFETY: CMSG_SPACE/LEN are pure size computations.
+    let mut control = vec![0u8; unsafe { libc::CMSG_SPACE(bytes as u32) } as usize];
+    // SAFETY: a zeroed msghdr is valid; fields are set below.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    if !fds.is_empty() {
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = control.len() as _;
+        // SAFETY: the control buffer holds exactly one header of CMSG_SPACE(bytes).
+        unsafe {
+            let c = libc::CMSG_FIRSTHDR(&msg);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(bytes as u32) as _;
+            std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(c).cast(), fds.len());
+        }
+    }
+    // SAFETY: msg points at live buffers for the duration of the call.
+    if unsafe { libc::sendmsg(sock, &msg, libc::MSG_NOSIGNAL) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+/// One `recvmsg`: bytes read into `buf` and at most `max` received descriptors (CLOEXEC).
+pub(crate) fn recv_fds(
+    sock: RawFd,
+    buf: &mut [u8],
+    max: usize,
+) -> std::io::Result<(usize, Vec<OwnedFd>)> {
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    let space = std::mem::size_of::<RawFd>() * max;
+    // SAFETY: a pure size computation.
+    let mut control = vec![0u8; unsafe { libc::CMSG_SPACE(space as u32) } as usize];
+    // SAFETY: a zeroed msghdr is valid; fields are set below.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = control.len() as _;
+    // SAFETY: msg points at live buffers for the duration of the call.
+    let n = unsafe { libc::recvmsg(sock, &mut msg, libc::MSG_CMSG_CLOEXEC) };
+    if n < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut fds = vec![];
+    // SAFETY: walking the control buffer the kernel filled, header by header.
+    unsafe {
+        let mut c = libc::CMSG_FIRSTHDR(&msg);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize)
+                    / std::mem::size_of::<RawFd>();
+                let data = libc::CMSG_DATA(c).cast::<RawFd>();
+                for i in 0..count {
+                    fds.push(OwnedFd::from_raw_fd(*data.add(i)));
+                }
+            }
+            c = libc::CMSG_NXTHDR(&msg, c);
+        }
+    }
+    Ok((n as usize, fds))
+}
+
+/// The entry points that never open a data root: `exec-gate`, `agent-io` (as the agent),
+/// `launch-prep` (as the agent, in the sandbox) and the agent CLI's client mode.
+pub fn early(args: &[String]) {
+    let rest = args.get(2..).unwrap_or_default();
+    let code = match args.get(1).map(String::as_str) {
+        Some("exec-gate") => exec_gate(rest.strip_prefix(&["--".to_owned()][..]).unwrap_or(rest)),
+        Some("agent-io") => match rest {
+            [op, path, cap] => report(io::child(op, Path::new(path), cap.parse().unwrap_or(0))),
+            _ => 2,
+        },
+        Some("launch-prep") => report(sandbox::launch_prep(rest)),
+        Some("sandbox-attest") => report(sandbox::attest_helper(rest)),
+        Some("sandbox-enter") => {
+            let plan = std::env::var("SESSIONSATION_SANDBOX_PLAN").unwrap_or_default();
+            report(
+                serde_json::from_str(&plan)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|p| sandbox::enter(&p).map(drop)),
+            )
+        }
+        _ => match broker::client(args) {
+            Some(code) => code,
+            None => return,
+        },
+    };
+    std::process::exit(code)
+}
+fn report(result: Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("AGENT_IO_FAILED: {e:#}");
+            1
+        }
+    }
+}
+/// `exec-gate -- PROGRAM ARGS…`: wait for one byte on fd 3 (the parent records this pid
+/// first), then exec. EOF without the byte means the parent refused: exit 1.
+pub fn exec_gate(argv: &[String]) -> ! {
+    use std::os::unix::process::CommandExt as _;
+    let mut byte = [0u8; 1];
+    // SAFETY: a plain read and close of the inherited gate descriptor.
+    let n = unsafe { libc::read(3, byte.as_mut_ptr().cast(), 1) };
+    unsafe { libc::close(3) };
+    if n != 1 || argv.is_empty() {
+        std::process::exit(1);
+    }
+    let error = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
+    eprintln!("exec-gate: {error}");
+    std::process::exit(126)
+}

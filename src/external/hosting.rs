@@ -30,6 +30,9 @@ pub(crate) fn live_process_socket(pid: u32, start_time: u64) -> Option<PathBuf> 
         .and_then(process_socket)
 }
 fn process_socket(pid: u32) -> Option<PathBuf> {
+    if !crate::proc::own_process(pid) {
+        return None;
+    }
     let bytes = fs::read(format!("/proc/{pid}/environ")).ok()?;
     bytes
         .split(|b| *b == 0)

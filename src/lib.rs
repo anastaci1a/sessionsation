@@ -6,6 +6,7 @@
     )
 )]
 pub mod accounts;
+pub mod agent;
 pub mod api;
 pub mod automatic;
 pub mod autostart;

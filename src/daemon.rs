@@ -290,7 +290,19 @@ pub(crate) fn account_usage(
 
 pub fn status(paths: &Paths, state: &State, config: &Config, version: &str) -> Value {
     let at = now();
-    let accounts: Vec<_> = state.ordered().into_iter().map(|a| {
+    let (tagged, untagged): (Vec<_>, Vec<_>) = state
+        .ordered()
+        .into_iter()
+        .partition(|a| a.run_as.is_some());
+    // Contract 1.77.0: an agent account is never read by root; it gets only its registry facts.
+    let confined: Vec<_> = tagged
+        .into_iter()
+        .map(|a| {
+            json!({"name":a.name,"id":a.key(),"provider":a.provider,"display_name":a.display_name,
+        "order":a.order,"enabled":a.enabled,"run_as":a.run_as,"confined":true})
+        })
+        .collect();
+    let accounts: Vec<_> = untagged.into_iter().map(|a| {
         let (mut usage, fresh, usage_state) = account_usage(paths, a, config, at);
         // Contract 1.62.0 (SM8): one meter shape for every provider.
         usage["meter"] = crate::provider::usage_meter::of(a.provider, &usage, at, config.stale_seconds);
@@ -319,7 +331,7 @@ pub fn status(paths: &Paths, state: &State, config: &Config, version: &str) -> V
         "readiness":{"ready":false,"code":"NATIVE_HANDOFF_UNVERIFIED","detail":"Native handoff compatibility gates have not passed. See docs/COMPATIBILITY.md."},
         "automatic_switch_preferences":state.automatic_switching,
         "automatic_start_preferences":state.automatic_start,
-        "accounts":accounts,"sessions":sessions,"settings":config,"observed_at":at})
+        "accounts":accounts,"confined_accounts":confined,"sessions":sessions,"settings":config,"observed_at":at})
 }
 
 async fn poll(name: String, rpc: Rpc, home: std::path::PathBuf) -> Poll {
@@ -452,7 +464,10 @@ pub async fn serve(paths: Paths) -> Result<()> {
     // Keep every enrolled Codex account's app-server on a deliberately selected
     // release; a running updater exits at its next check (no restart needed).
     for (name, account) in &state.accounts {
-        if !ops::facts(account.provider).supervised || account.deletion_id.is_some() {
+        if !ops::facts(account.provider).supervised
+            || account.deletion_id.is_some()
+            || account.run_as.is_some()
+        {
             continue;
         }
         let pinned = paths.account(name).and_then(|home| {
@@ -686,7 +701,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                             ensure!(record.account_id==format!("{provider}:{name}"),"ACCOUNT_DELETION_IDENTITY_MISMATCH");
                             let account=state.account(provider,name).context("ACCOUNT_NOT_FOUND")?;
                             ensure!(account.deletion_id.as_deref().is_none_or(|current|current==id),"ACCOUNT_DELETION_IN_PROGRESS");
-                            ensure!(account.config_home==record.external_home,"ACCOUNT_DELETION_IDENTITY_MISMATCH"); // raw-path: the record copies config_home verbatim
+                            ensure!(account.config_home==record.external_home.clone().map(crate::provider::resolve::ConfigHome::adopt),"ACCOUNT_DELETION_IDENTITY_MISMATCH"); // raw-path: the record copies config_home verbatim
                             let home=crate::provider::account_home(&paths,account)?;
                             crate::account_deletion::native_idle(&paths,provider,name,&home)?;
                             let account=state.account_mut(provider,name).unwrap();account.deletion_id=Some(id.into());account.enabled=false;
@@ -775,7 +790,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                                 let shared_state = match &adopted { Some(_) => crate::shared_state::Ensure::NotApplicable.public(), None => match crate::shared_state::ensure_links(&paths,&home) { Ok(e) => e.public(), Err(e) => json!({"state":"error","error":format!("{e:#}")}) } };
                                 let auth = crate::provider::claude::auth_report(&config,&home).await;
                                 let mut account = Account::with_provider(ProviderId::Claude,name.into(),String::new());
-                                account.config_home = adopted; account.auth_required = !auth["problem"].is_null();
+                                account.config_home = adopted.map(crate::provider::resolve::ConfigHome::adopt); account.auth_required = !auth["problem"].is_null();
                                 account.auth_detail = auth["problem"].as_str().map(str::to_owned);
                                 if auth["problem"].is_null() { account.plan = crate::plan::from_claude_auth(&auth, now()); }
                                 state.insert_account(account); last_poll.remove(&key);
@@ -1044,7 +1059,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                             let account = named(&state,params)?;
                             ops::require(ops::facts(account.provider).adopts_config_dir, format_args!("{} accounts do not support managed-home", account.provider))?;
                             ensure!(account.deletion_id.is_none(),"ACCOUNT_DELETION_IN_PROGRESS");
-                            let adopted = account.config_home.clone();
+                            let adopted = crate::provider::resolve::adopted(account)?.map(std::path::Path::to_path_buf);
                             let previous = crate::provider::claude::check_managed_home(&paths,&config,name,adopted.as_deref()).await?;
                             let home = crate::provider::claude::default_home(&paths,name)?;
                             let Some(previous) = previous else {
@@ -1159,7 +1174,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 }
                 for a in state.accounts.values() {
                     let akey = a.key();
-                    if !a.enabled || pending.contains(&akey) { continue; }
+                    if !a.enabled || a.run_as.is_some() || pending.contains(&akey) { continue; }
                     if crate::provider::native::is_native(a.provider) {
                         // Auth status only: Claude usage comes from its statusline and
                         // Gemini has none; never a model request or a Codex worker.

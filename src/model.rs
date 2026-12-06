@@ -152,9 +152,13 @@ pub struct Account {
     /// Required in stored records; pre-provider registries are upgraded by
     /// `store::migrate_legacy_codex_provider`, never inferred from a name.
     pub provider: crate::provider::ProviderId,
-    /// Adopted provider configuration home (Claude only); None uses the managed home.
+    /// Adopted provider configuration home (Claude; any provider when tagged); None uses
+    /// the managed home. Read only through `provider::resolve`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config_home: Option<std::path::PathBuf>,
+    pub config_home: Option<crate::provider::resolve::ConfigHome>,
+    /// Contract 1.77.0: the principal this account runs as (`agent`); None is root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as: Option<String>,
     /// Last provider authentication problem code (e.g. WRONG_AUTH_MODE); no secrets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_detail: Option<String>,
@@ -292,6 +296,7 @@ impl Account {
         Self {
             provider,
             config_home: None,
+            run_as: None,
             auth_detail: None,
             display_name: None,
             order: None,
