@@ -4478,3 +4478,46 @@ async fn an_expired_confirmation_with_a_dead_source_pane_is_left_to_recover() {
         "{moves}"
     );
 }
+
+/// A shared server can unload an idle conversation while its terminal stays open
+/// (reported 2026-12-06: a stop waited 10 min in `waiting_for_provider_ready`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminate_stops_a_live_terminal_whose_idle_conversation_the_server_unloaded() {
+    let f = Fixture::new().await;
+    let home = f.paths.account("personal").unwrap();
+    let rollout = history(&home, f.tmp.path(), ID);
+    let thread = thread_value(&rollout, ID, "idle");
+    f.a.lock().unwrap().threads.insert(ID.into(), thread);
+    let codex = format!(
+        "exec env CODEX_HOME={} {} resume {ID}",
+        home.display(),
+        f.tmp.path().join("codex").display()
+    );
+    // Unprefixed, so the job pauses for a risk answer after it identified the source.
+    let new = [
+        "new-session",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-s",
+        "unprefixed",
+    ];
+    let pane = tmux(&f.socket, &[&new[..], &[&codex]].concat());
+    let job = f.invoke(&["terminate", "--pane", &pane]);
+    let id = job["id"].as_str().unwrap();
+    let prompt = f.wait(id, "awaiting_risk_confirmation").await;
+    assert_eq!(prompt["source"]["shared_server"], true, "{prompt}");
+    f.a.lock().unwrap().threads.get_mut(ID).unwrap()["status"]["type"] = json!("notLoaded");
+    let seq = prompt["confirmation_seq"].to_string();
+    f.invoke(&["move-response", id, "yes", "--sequence", &seq]);
+    // History unwritten since the client started: it may be at its startup prompt.
+    f.wait(id, "waiting_for_provider_ready").await;
+    // The client then completed a turn, and the server unloaded the idle conversation.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let turn = json!({"type":"event_msg","payload":{"type":"task_complete"}});
+    let mut file = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+    writeln!(file, "{turn}").unwrap();
+    drop(file); // an open writer is not idle evidence
+    f.wait(id, "complete").await;
+}

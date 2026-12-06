@@ -797,9 +797,11 @@ absolute saved directory is known.
 
 A live terminal can be waiting at Codex's workspace-trust/startup prompt before its
 conversation is loaded. Lifecycle workers report `waiting_for_provider_ready` until
-native state is confirmed; they never approve that prompt. Background-terminal
-checks for unloaded saved/child histories require consistent native read/list/read
-evidence rather than treating a rejected RPC as empty.
+native state is confirmed, or until history written after the terminal started shows
+the server unloaded it: a complete, closed history is then idle, otherwise the job
+fails with `SOURCE_UNLOADED_UNSETTLED`. They never approve that prompt. Checks for
+background terminals of unloaded histories need consistent native read/list/read
+evidence; a rejected RPC is never empty.
 
 ### Launch acknowledgement and abandoning uncertain operations
 

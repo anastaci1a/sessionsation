@@ -365,6 +365,22 @@ fn interrupted_or_empty(path: &Path) -> bool {
     last.unwrap_or(false)
 }
 
+/// A shared server can unload an idle conversation while its terminal stays open. A client
+/// at its startup prompt has loaded nothing, so history written after it started proves
+/// it is past startup: then only a complete, closed history is idle evidence.
+fn unloaded_after_load(file: &Path, source: &Instance) -> Result<bool> {
+    let written = std::os::unix::fs::MetadataExt::mtime(&fs::metadata(file)?);
+    let started = crate::provider::claude::process_started_at(source.start_time);
+    if started.is_none_or(|started| written <= started) {
+        return Ok(false);
+    }
+    ensure!(
+        complete_rollout(file)? && !rollout_still_open(file)?,
+        "SOURCE_UNLOADED_UNSETTLED: Codex unloaded this conversation, but its saved history is unfinished or still open. Nothing was stopped; resume or stop it in its terminal."
+    );
+    Ok(true)
+}
+
 pub(super) async fn wait_idle(paths: &Paths, job: &mut Job) -> Result<Vec<PathBuf>> {
     let mut stable = None;
     loop {
@@ -402,6 +418,7 @@ pub(super) async fn wait_idle(paths: &Paths, job: &mut Job) -> Result<Vec<PathBu
                 if *id == job.source.thread_id
                     && !job.source.inactive
                     && thread["status"]["type"] == "notLoaded"
+                    && !unloaded_after_load(file, &job.source)?
                 {
                     provider_startup = true;
                     continue;
@@ -980,7 +997,10 @@ pub(super) async fn stop_source(
             source.verify_unloadable(id, true).await?;
         }
         source
-            .verify_unloadable(&job.source.thread_id, false)
+            .verify_unloadable(
+                &job.source.thread_id,
+                unloaded_after_load(&job.source.rollout, &job.source)?,
+            )
             .await?;
         // Archival unloads only this conversation tree, leaving other sessions
         // on the account running. It also prevents an old copy being resumed by mistake.
