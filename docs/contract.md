@@ -2941,21 +2941,16 @@ which attributes it from the kernel peer. It runs only `capabilities`, `version`
 only; `lead_only` targets for LEAD). `api append --target K` appends one checked, stamped
 row from stdin.
 
-The `ci` target (`revalidate`, `<sha>`, `receipt <run> <sha>`) dispatches at the tag
-`ci-<sha>`, created at the candidate, only while the workflow there and on main is the
-validated blob.
+The `ci` target (`<sha>`, `receipt <run> <sha>`) runs agent CI in an isolated repository
+(no secrets, self-hosted runners or consumers). It composes a commit: the candidate's tree with
+`.github` replaced by the pinned workflow alone, parent the candidate.
 
-That workflow is parsed as YAML in a fail-closed syntax: listed keys only, no anchor, alias,
-tag or merge key; `permissions: {}` exactly and none per job; one listed hosted runner per
-job, no container or services; only the target's exact `path@sha` actions.
+It pushes that commit with a deploy key as branch `ci-<sha>`. The pinned blob is re-read
+and scanned at every call: hosted runners only, no `secrets`, `GITHUB_TOKEN` or
+`github.token`.
 
-Checkouts are of the run's own head without persisted credentials, setup actions do not
-cache, and no string names `secrets`, `GITHUB_TOKEN` or an unlisted `github` property.
-Before tagging, every workflow on main is read: a `push` or `create` trigger that could
-match the tag refuses.
-
-A receipt needs the API's own facts: the run at exactly that sha and tag, completed and
-successful, every job on a hosted runner.
+A receipt reads the public API: a run in the isolated repository at exactly the commit
+composed now, completed and successful, every job on a hosted runner.
 
 Every sandbox bind source is resolved once without symlinks and bound by its descriptor; a
 writable one must be the agent's. `sandbox-exec --self-test` proves the sandbox with the

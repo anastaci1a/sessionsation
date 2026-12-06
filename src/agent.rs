@@ -681,7 +681,7 @@ pub fn capability() -> Value {
         "hook_ingest":{"transport":"per_session_pipe","line_max":HOOK_LINE_MAX,"pending_max":HOOK_PENDING_MAX},
         "broker":{"socket":"<runtime>/agent/socket/control.sock","env":"SESSIONSATION_AGENT_SOCKET","fd_passing":true,
             "allowed":["capabilities","version","state --cached","caller","send","exec","append","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
-        "lead_rebind":["session","reserve"],"ci_gate":["yaml_workflow","fail_closed_schema","dispatch_tag","tag_boundary","own_head_checkout","no_persisted_credentials","empty_permissions","pinned_actions","hosted_labels","no_caches","no_secret_or_token_expressions","blob_pinned","receipt"],
+        "lead_rebind":["session","reserve"],"ci_gate":["isolated_repo","composed_tree","blob_pinned","deploy_key_push","yaml_workflow","hosted_labels","no_secret_or_token_expressions","public_receipt","rechecked_every_call"],
         "errors":["RUN_AS_UNPREPARED","RUN_AS_MISMATCH","RUN_AS_REQUIRED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",
             "TAGGED_HOME_CONFINED","AGENT_IO_TIMEOUT","AGENT_IO_CAP","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
             "RUNNER_UNPREPARED","RUNNER_REFUSED","APPEND_UNKNOWN_TARGET","APPEND_REFUSED","CI_RECEIPT_REFUSED","PROVIDER_INSTALL_UNLISTED",

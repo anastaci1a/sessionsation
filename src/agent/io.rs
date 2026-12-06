@@ -21,7 +21,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 pub fn tool(name: &str) -> std::path::PathBuf {
     let dir = match name {
         "bwrap" => "/usr/local/bin",
-        "setpriv" | "docker" => "/usr/bin",
+        "setpriv" | "docker" | "git" | "curl" | "ssh" => "/usr/bin",
         _ => "/usr/sbin",
     };
     let dir = std::env::var_os("SESSIONSATION_AGENT_TOOLS").unwrap_or_else(|| dir.into());

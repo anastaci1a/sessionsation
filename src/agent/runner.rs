@@ -7,7 +7,7 @@ use crate::paths::Paths;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::PathBuf};
 
 #[derive(Deserialize)]
 struct Target {
@@ -21,18 +21,8 @@ struct Target {
     allow: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
-    /// `ci` only: `owner/repo` and the workflow path on `main`.
-    #[serde(default)]
-    repo: Option<String>,
-    #[serde(default = "prototype")]
-    workflow: Option<String>,
-    /// `ci` only: the exact `path@<40 hex>` actions the workflow may use.
-    #[serde(default)]
-    actions: Vec<String>,
-}
-/// The pinned workflow of the `ci` target unless the table names another.
-fn prototype() -> Option<String> {
-    Some(".github/workflows/prototype.yml".into())
+    #[serde(flatten)]
+    ci: Ci,
 }
 #[derive(Deserialize)]
 struct Table {
@@ -195,101 +185,130 @@ pub fn append(paths: &Paths, key: &str) -> Result<Value> {
 
 // --------------------------------------------------------------------------- CI gate
 
-/// `ci` (LEAD only): `revalidate` checks the trusted workflow on `main` and records its blob.
-/// `<sha>` dispatches it at the tag `ci-<sha>` (created at the candidate, never moved) while
-/// the workflow there and on main is the recorded blob. `receipt <run id> <sha>` accepts only
-/// the GitHub API's own facts: that run at exactly `sha`, the recorded workflow path and blob,
-/// completed successfully, every job (all pages) successful on a GitHub-hosted runner. A missing
-/// field refuses. Read-only permissions and withheld secrets are properties of the pinned blob.
+/// The `ci` target's pins (custody-ci-repo-0825). The trusted workflow is `source_path` at
+/// the commit `pin` of `source`, blob `blob`; it runs at `workflow` in the isolated `repo`
+/// (no secrets, no self-hosted runners, no consumers). Key, known hosts and mirror default to
+/// `<root>/runner/agent-ci-{deploy,known_hosts,.git}`.
+#[derive(Deserialize)]
+#[serde(default)]
+struct Ci {
+    repo: String,
+    source: String,
+    pin: String,
+    source_path: String,
+    blob: String,
+    workflow: String,
+    mirror: Option<PathBuf>,
+    deploy_key: Option<PathBuf>,
+    known_hosts: Option<PathBuf>,
+}
+impl Default for Ci {
+    fn default() -> Self {
+        Self {
+            repo: "anastaci1a/localica-agent-ci".into(),
+            source: "anastaci1a/localica".into(),
+            pin: String::new(),
+            source_path: "ci/agent-ci.yml".into(),
+            blob: String::new(),
+            workflow: ".github/workflows/agent-ci.yml".into(),
+            mirror: None,
+            deploy_key: None,
+            known_hosts: None,
+        }
+    }
+}
+/// `ci` (LEAD only). `<sha>` pushes the composed commit (see `compose`) to the isolated
+/// repository as branch `ci-<sha>` with the deploy key; the push starts the run. `receipt
+/// <run id> <sha>` accepts only the public API's facts: that run in the isolated repository at
+/// exactly the commit composed now (so its parent is the candidate and its tree the candidate's
+/// with the pinned `.github`), on the pinned path, completed successfully, every job (all
+/// pages) successful on a GitHub-hosted runner. Both re-read and re-check the pins every call;
+/// nothing is approved once and kept. The candidate must already be in the mirror.
 fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
-    let repo = t.repo.as_deref().context("RUNNER_UNPREPARED: ci repo")?;
-    let wf = t
-        .workflow
-        .as_deref()
-        .context("RUNNER_UNPREPARED: ci workflow")?;
-    let pin = paths.root.join("runner").join("ci-gate.json");
-    let fetch = |r: &str| -> Result<(String, String)> {
-        let v = gh_json(&format!("repos/{repo}/contents/{wf}?ref={r}"))?;
-        let text = base64(v["content"].as_str().unwrap_or_default())?;
-        Ok((v["sha"].as_str().unwrap_or_default().to_owned(), text))
+    let ci = &t.ci;
+    let dir = paths.root.join("runner");
+    let m = ci
+        .mirror
+        .clone()
+        .unwrap_or_else(|| dir.join("agent-ci.git"));
+    let hex = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let composed = |cand: &str| -> Result<(String, String)> {
+        ensure!(
+            hex(&ci.pin) && hex(&ci.blob),
+            "RUNNER_UNPREPARED: ci pin and blob"
+        );
+        git(
+            &m,
+            &["cat-file", "-e", &format!("{cand}^{{commit}}")],
+            None,
+            &[],
+        )
+        .context("RUNNER_UNPREPARED: the candidate is not imported into the CI mirror")?;
+        let pin = format!("{}^{{commit}}", ci.pin);
+        if git(&m, &["cat-file", "-e", &pin], None, &[]).is_err() {
+            let source = format!("https://github.com/{}", ci.source);
+            git(&m, &["fetch", "--no-tags", &source, &ci.pin], None, &[])?;
+        }
+        let at = git(
+            &m,
+            &["rev-parse", &format!("{}:{}", ci.pin, ci.source_path)],
+            None,
+            &[],
+        )?;
+        ensure!(
+            at == ci.blob,
+            "RUNNER_UNPREPARED: {} at the pin is not the pinned blob",
+            ci.source_path
+        );
+        super::workflow::ci_workflow_ok(&git(&m, &["cat-file", "blob", &ci.blob], None, &[])?)?;
+        compose(&m, ci, cand)
     };
-    let recorded =
-        crate::record::load::<Value>(&pin).and_then(|v| v["blob"].as_str().map(str::to_owned));
-    let pinned =
-        |r: &str| Ok::<_, anyhow::Error>(recorded.is_some() && Some(fetch(r)?.0) == recorded);
-    let sha_ok = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
     match args {
-        [cmd] if cmd == "revalidate" => {
-            let (blob, text) = fetch("main")?;
-            super::workflow::ci_workflow_ok(&text, &t.actions)?;
-            crate::record::store(&pin, &json!({"blob":blob,"at":crate::timing::now()}))?;
-            Ok(json!({"ci":"validated","blob":blob}))
-        }
-        [sha] if sha_ok(sha) => {
+        [cand] if hex(cand) => {
+            let (tree, commit) = composed(cand)?;
+            let key = ci
+                .deploy_key
+                .clone()
+                .unwrap_or_else(|| dir.join("agent-ci-deploy"));
+            let hosts = ci
+                .known_hosts
+                .clone()
+                .unwrap_or_else(|| dir.join("agent-ci-known_hosts"));
+            let meta = std::fs::metadata(&key).context("RUNNER_UNPREPARED: ci deploy key")?;
             ensure!(
-                pinned("main")? && pinned(sha)?,
-                "RUNNER_UNPREPARED: the workflow on main changed or was never validated (api exec --target ci -- revalidate)"
+                meta.uid() == 0 && meta.mode() & 0o077 == 0 && hosts.is_file(),
+                "RUNNER_UNPREPARED: the deploy key must be root's (0600), with known hosts"
             );
-            // The run's ref is the tag naming the candidate, created at it once and never moved:
-            // the workflow checks out its own head, which the receipt then reads from the API.
-            let tag = format!("ci-{sha}");
-            // The tag is pushed with root's credentials (not GITHUB_TOKEN), so it fires every
-            // workflow trigger that matches it: no workflow at main's head may match.
-            let main = gh_json(&format!("repos/{repo}/commits/main"))?;
-            let main = main["sha"]
-                .as_str()
-                .context("RUNNER_UNPREPARED: main's head")?;
-            let dir = gh_json(&format!(
-                "repos/{repo}/contents/.github/workflows?ref={main}"
-            ))?;
-            for e in dir
-                .as_array()
-                .context("RUNNER_UNPREPARED: the workflow list")?
-            {
-                let path = e["path"].as_str().unwrap_or_default();
-                if !(path.ends_with(".yml") || path.ends_with(".yaml")) {
-                    continue;
-                }
-                let v = gh_json(&format!("repos/{repo}/contents/{path}?ref={main}"))?;
-                let text = base64(v["content"].as_str().unwrap_or_default())?;
-                let parsed = super::workflow::parse(&text);
-                let fires = parsed.and_then(|w| super::workflow::tag_could_trigger(&w, &tag));
-                ensure!(
-                    fires.is_ok_and(|f| !f),
-                    "RUNNER_REFUSED: {path} could start on the tag {tag} (or cannot be read)"
-                );
-            }
-            let at = |t: &str| gh_json(&format!("repos/{repo}/git/ref/tags/{t}")).ok();
-            if at(&tag).is_none() {
-                let (r, s) = (format!("ref=refs/tags/{tag}"), format!("sha={sha}"));
-                gh(&[
-                    "-X",
-                    "POST",
-                    &format!("repos/{repo}/git/refs"),
-                    "-f",
-                    &r,
-                    "-f",
-                    &s,
-                ])?;
-            }
-            ensure!(
-                at(&tag).is_some_and(|t| t["object"]["sha"] == sha.as_str()),
-                "RUNNER_REFUSED: tag {tag} does not name {sha}"
+            let quote = |p: &std::path::Path| {
+                p.to_str()
+                    .filter(|s| !s.contains('\''))
+                    .map(|s| format!("'{s}'"))
+                    .context("RUNNER_UNPREPARED: ci key paths")
+            };
+            let ssh = format!(
+                "{} -F /dev/null -i {} -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}",
+                super::io::tool("ssh").display(),
+                quote(&key)?,
+                quote(&hosts)?
             );
-            let id = wf.rsplit('/').next().unwrap_or(wf);
-            let path = format!("repos/{repo}/actions/workflows/{id}/dispatches");
-            gh(&["-X", "POST", &path, "-f", &format!("ref={tag}")])?;
-            Ok(json!({"ci":"dispatched","ref":tag,"sha":sha,"blob":recorded}))
+            let remote = format!("git@github.com:{}.git", ci.repo);
+            let refspec = format!("{commit}:refs/heads/ci-{cand}");
+            let push = ["push", "--force", "--no-verify", &remote, &refspec];
+            git(&m, &push, None, &[("GIT_SSH_COMMAND", &ssh)])?;
+            Ok(
+                json!({"ci":"pushed","repo":ci.repo,"ref":format!("ci-{cand}"),"commit":commit,"tree":tree}),
+            )
         }
-        [cmd, run, sha]
-            if cmd == "receipt" && sha_ok(sha) && run.bytes().all(|b| b.is_ascii_digit()) =>
+        [cmd, run, cand]
+            if cmd == "receipt" && hex(cand) && run.bytes().all(|b| b.is_ascii_digit()) =>
         {
-            let r = gh_json(&format!("repos/{repo}/actions/runs/{run}"))?;
+            let (_, commit) = composed(cand)?;
+            let api =
+                |path: &str| public_json(&format!("repos/{}/actions/runs/{run}{path}", ci.repo));
+            let r = api("")?;
             let mut jobs = vec![];
             for page in 1.. {
-                let p = gh_json(&format!(
-                    "repos/{repo}/actions/runs/{run}/jobs?per_page=100&page={page}"
-                ))?;
+                let p = api(&format!("/jobs?per_page=100&page={page}"))?;
                 let (total, got) = (
                     p["total_count"].as_u64(),
                     p["jobs"].as_array().cloned().unwrap_or_default(),
@@ -307,51 +326,145 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             }
             let hosted = |j: &Value| {
                 j["conclusion"] == "success"
-                    && j["head_sha"] == sha.as_str()
+                    && j["head_sha"] == commit.as_str()
                     && j["runner_group_name"] == "GitHub Actions"
                     && j["labels"].as_array().is_some_and(|l| {
                         !l.is_empty() && l.iter().all(|l| l.is_string() && l != "self-hosted")
                     })
             };
             ensure!(
-                r["head_sha"] == sha.as_str()
-                    && r["head_branch"] == format!("ci-{sha}").as_str()
-                    && r["path"] == wf
-                    && r["event"] == "workflow_dispatch"
+                r["repository"]["full_name"] == ci.repo.as_str(),
+                "CI_RECEIPT_REFUSED: run {run} is not in {}",
+                ci.repo
+            );
+            ensure!(
+                r["head_sha"] == commit.as_str()
+                    && r["head_branch"] == format!("ci-{cand}").as_str()
+                    && r["path"] == ci.workflow.as_str()
+                    && r["event"] == "push"
                     && r["status"] == "completed"
                     && r["conclusion"] == "success"
-                    && pinned(sha)?
                     && !jobs.is_empty()
                     && jobs.iter().all(hosted),
-                "CI_RECEIPT_REFUSED: run {run} is not a hosted, successful run of the validated workflow at {sha}"
+                "CI_RECEIPT_REFUSED: run {run} is not a hosted, successful run of {commit}, composed now from {cand}"
             );
-            Ok(json!({"ci":"receipt","run":run,"sha":sha,"blob":recorded,"jobs":jobs.len()}))
+            Ok(json!({"ci":"receipt","run":run,"sha":cand,"commit":commit,"jobs":jobs.len()}))
         }
-        _ => bail!("RUNNER_REFUSED: ci revalidate | <sha> | receipt <run> <sha>"),
+        _ => bail!("RUNNER_REFUSED: ci <sha> | receipt <run> <sha>"),
     }
 }
-fn gh(args: &[&str]) -> Result<String> {
-    let out = std::process::Command::new(super::io::tool("gh"))
-        .arg("api")
+/// The commit CI runs: the candidate's tree with `.github` replaced by the pinned workflow
+/// alone (at `workflow`), parent the candidate, a fixed identity and date: a pure function of
+/// the candidate and the pins, which a receipt recomputes.
+fn compose(m: &std::path::Path, ci: &Ci, cand: &str) -> Result<(String, String)> {
+    let mut parts: Vec<&str> = ci.workflow.split('/').collect();
+    ensure!(
+        parts.len() > 1 && parts[0] == ".github" && !parts.contains(&""),
+        "RUNNER_UNPREPARED: ci workflow outside .github"
+    );
+    let mut entry = format!(
+        "100644 blob {}\t{}",
+        ci.blob,
+        parts.pop().unwrap_or_default()
+    );
+    while let Some(dir) = parts.pop() {
+        let tree = git(
+            m,
+            &["mktree", "-z"],
+            Some(format!("{entry}\0").as_bytes()),
+            &[],
+        )?;
+        entry = format!("040000 tree {tree}\t{dir}");
+    }
+    let top = git(
+        m,
+        &["ls-tree", "-z", &format!("{cand}^{{tree}}")],
+        None,
+        &[],
+    )?;
+    let mut rows: Vec<&str> = top
+        .split('\0')
+        .filter(|r| !r.is_empty() && !r.ends_with("\t.github"))
+        .collect();
+    rows.push(&entry);
+    let rows = rows.join("\0") + "\0";
+    let tree = git(m, &["mktree", "-z"], Some(rows.as_bytes()), &[])?;
+    let who = ["AUTHOR", "COMMITTER"].map(|r| {
+        [
+            (format!("GIT_{r}_NAME"), "sessionsation ci"),
+            (format!("GIT_{r}_EMAIL"), "ci@sessionsation.invalid"),
+            (format!("GIT_{r}_DATE"), "@0 +0000"),
+        ]
+    });
+    let who: Vec<(&str, &str)> = who
+        .iter()
+        .flatten()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    let message = format!("ci {cand}");
+    let commit = git(
+        m,
+        &["commit-tree", &tree, "-p", cand, "-m", &message],
+        None,
+        &who,
+    )?;
+    Ok((tree, commit))
+}
+/// Git in the root-owned bare mirror: no hooks, no fsmonitor, no user or system config.
+fn git(
+    m: &std::path::Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    env: &[(&str, &str)],
+) -> Result<String> {
+    use std::{io::Write, process::Stdio};
+    let mut child = std::process::Command::new(super::io::tool("git"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", m)
+        .env("GIT_DIR", m)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .envs(env.iter().copied())
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        ])
         .args(args)
-        .output()
-        .context("RUNNER_UNPREPARED: gh")?;
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("RUNNER_UNPREPARED: git")?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin.write_all(input)?;
+    }
+    let out = child.wait_with_output()?;
     ensure!(
         out.status.success(),
-        "RUNNER_UNPREPARED: gh api {}",
-        args.join(" ")
+        "RUNNER_UNPREPARED: git {}: {}",
+        args[0],
+        String::from_utf8_lossy(&out.stderr).trim()
     );
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim_end_matches('\n')
+        .to_owned())
 }
-/// GitHub's `content`: standard base64 with line breaks and padding skipped.
-fn base64(text: &str) -> Result<String> {
-    let symbols = text
-        .bytes()
-        .filter(|c| !c.is_ascii_whitespace() && *c != b'=');
-    let bytes =
-        crate::identity::decode_base64(symbols, *b"+/").context("RUNNER_UNPREPARED: bad base64")?;
-    Ok(String::from_utf8(bytes)?)
-}
-fn gh_json(path: &str) -> Result<Value> {
-    Ok(serde_json::from_str(&gh(&[path])?)?)
+/// The GitHub API without credentials: receipts read public facts only.
+fn public_json(path: &str) -> Result<Value> {
+    let out = std::process::Command::new(super::io::tool("curl"))
+        .env_clear()
+        .args(["-q", "-fsS", "--proto", "=https", "--max-time", "30"])
+        .args(["-H", "Accept: application/vnd.github+json"])
+        .arg(format!("https://api.github.com/{path}"))
+        .output()
+        .context("RUNNER_UNPREPARED: curl")?;
+    ensure!(out.status.success(), "RUNNER_UNPREPARED: GET {path}");
+    Ok(serde_json::from_slice(&out.stdout)?)
 }

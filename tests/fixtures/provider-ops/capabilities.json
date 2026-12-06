@@ -216,19 +216,15 @@
       "socket": "<runtime>/agent/socket/control.sock"
     },
     "ci_gate": [
-      "yaml_workflow",
-      "fail_closed_schema",
-      "dispatch_tag",
-      "tag_boundary",
-      "own_head_checkout",
-      "no_persisted_credentials",
-      "empty_permissions",
-      "pinned_actions",
-      "hosted_labels",
-      "no_caches",
-      "no_secret_or_token_expressions",
+      "isolated_repo",
+      "composed_tree",
       "blob_pinned",
-      "receipt"
+      "deploy_key_push",
+      "yaml_workflow",
+      "hosted_labels",
+      "no_secret_or_token_expressions",
+      "public_receipt",
+      "rechecked_every_call"
     ],
     "commands": [
       "caller",

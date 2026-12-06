@@ -18,13 +18,13 @@
     "doc_bytes:docs/architecture.md": { "value": 7740 },
     "doc_bytes:docs/changelog.md": { "value": 22290 },
     "doc_bytes:docs/cli.md": { "value": 19151 },
-    "doc_bytes:docs/contract.md": { "value": 258749 },
+    "doc_bytes:docs/contract.md": { "value": 258483 },
     "doc_bytes:docs/operations.md": { "value": 23928 },
-    "doc_bytes_total": { "value": 345582 },
+    "doc_bytes_total": { "value": 345316 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "duration_literals": { "value": 190 },
     "env_scrub_sites": { "value": 42 },
-    "error_code_literals": { "value": 723 },
+    "error_code_literals": { "value": 727 },
     "file_cache_statics": { "value": 5 },
     "flock_sites": { "value": 77 },
     "fs2_imports": { "value": 27 },
@@ -103,10 +103,10 @@
     "since_contract_literals": { "value": 52 },
     "since_revision_literals": { "value": 23 },
     "spawn_allow_markers": { "value": 0 },
-    "spawn_sites": { "value": 61 },
+    "spawn_sites": { "value": 62 },
     "sqlite_allow_markers": { "value": 0 },
     "sqlite_opens": { "value": 9 },
-    "src_lines": { "value": 87782 },
+    "src_lines": { "value": 87641 },
     "stale_target_literals": { "value": 62 },
     "state_view_allow_markers": { "value": 0 },
     "tmux_allow_markers": { "value": 0 },
@@ -127,12 +127,12 @@
     "doc_bytes:docs/architecture.md": { "value": 8000 },
     "doc_bytes:docs/changelog.md": { "value": 22290 },
     "doc_bytes:docs/cli.md": { "value": 20000 },
-    "doc_bytes:docs/contract.md": { "value": 258749 },
+    "doc_bytes:docs/contract.md": { "value": 258483 },
     "doc_bytes:docs/operations.md": { "value": 24200 },
-    "doc_bytes_total": { "value": 345582 },
+    "doc_bytes_total": { "value": 345316 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "inline_test_lines": { "value": 0 },
-    "src_lines": { "value": 87782 }
+    "src_lines": { "value": 87641 }
   },
   "ledger": [
     {
@@ -3628,6 +3628,78 @@
       "agreed_by": {
         "who": "lead",
         "ref": "custody-freeze-13-1206"
+      }
+    },
+    {
+      "counter": "doc_bytes:docs/contract.md",
+      "by": -266,
+      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
+      "considered": "n/a",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "cap:doc_bytes:docs/contract.md",
+      "by": -266,
+      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
+      "considered": "n/a",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-ci-repo-0825"
+      }
+    },
+    {
+      "counter": "doc_bytes_total",
+      "by": -266,
+      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
+      "considered": "n/a",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "cap:doc_bytes_total",
+      "by": -266,
+      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
+      "considered": "n/a",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-ci-repo-0825"
+      }
+    },
+    {
+      "counter": "error_code_literals",
+      "by": 4,
+      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
+      "considered": "the refusals of the new steps (candidate not imported, pin and blob, deploy key, wrong repository) each name their own fact; codes.rs does not exist yet",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "spawn_sites",
+      "by": 1,
+      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
+      "considered": "git (plumbing in the mirror) and curl (public API) replace gh; one helper each, env_clear'd",
+      "step": "custody-1.77.0"
+    },
+    {
+      "counter": "src_lines",
+      "by": -141,
+      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
+      "considered": "n/a",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-ci-repo-0825"
+      }
+    },
+    {
+      "counter": "cap:src_lines",
+      "by": -141,
+      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
+      "considered": "n/a",
+      "step": "custody-1.77.0",
+      "agreed_by": {
+        "who": "lead",
+        "ref": "custody-ci-repo-0825"
       }
     }
   ],
