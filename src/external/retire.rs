@@ -33,6 +33,11 @@ struct Record {
     #[serde(default)]
     result: Value,
 }
+/// A retirement's bound launch as a queued job carries it (`launch: None` is unbound).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Bound {
+    pub launch: Option<(u32, u64)>,
+}
 /// The stop this request dispatches: its id and the retirement echo every response carries.
 #[derive(Clone)]
 pub(crate) struct StopRequest {
@@ -86,10 +91,19 @@ fn claim(paths: &Paths, retirement: &str, id: &str) -> Result<bool> {
     validate_name(id)?;
     let claims = dir(paths)?.join("claims");
     let path = claims.join(id);
-    if let Ok(owner) = fs::read_to_string(&path)
-        && let Some(owner) = owner.strip_suffix('\n')
-    {
-        return Ok(owner == retirement);
+    if let Ok(owner) = fs::read_to_string(&path) {
+        // An older writer stored the owner without the final newline: it is complete when
+        // that retirement's index names the stop, else (empty, cut) it is recovered.
+        let indexed = || {
+            let index = dir(paths).ok()?.join(format!("{owner}.json"));
+            crate::record::load::<Index>(&index).map(|i| i.ops.iter().any(|e| e.id == id))
+        };
+        if let Some(owner) = owner.strip_suffix('\n') {
+            return Ok(owner == retirement);
+        }
+        if validate_name(&owner).is_ok() && indexed() == Some(true) {
+            return Ok(owner == retirement);
+        }
     }
     let tmp = claims.join(format!(".{id}.{}", std::process::id()));
     crate::paths::atomic_write(&tmp, format!("{retirement}\n").as_bytes())?;

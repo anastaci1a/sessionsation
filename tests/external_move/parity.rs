@@ -1032,3 +1032,87 @@ async fn retirement_stops_replay_by_id_and_a_failed_stop_has_one_successor() {
     assert_eq!(op["retirement"]["id"], "R1", "{op}");
     assert!(op.get("replayed").is_none(), "{op}");
 }
+
+/// 1.78.0: a queued Codex retirement stop reaps the launch bound at admission, never one bound
+/// later. The job pauses (an unprefixed tmux session asks for risk consent) while the launch
+/// records change; the reap shows which binding the worker used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_retirement_stop_reaps_only_the_binding_of_its_admission() {
+    // (records before admission, records added while queued, expected reason)
+    let rows = [
+        ("bound", false, "PRE_1_78_LAUNCH"), // no records: bound to the target (before 1.78)
+        ("unbound", true, "REAP_UNBOUND"),   // another launch's record: the target is unbound
+    ];
+    for (name, other_first, reason) in rows {
+        let f = Fixture::new().await;
+        let home = f.paths.account("personal").unwrap();
+        let rollout = history(&home, f.tmp.path(), ID);
+        let thread = thread_value(&rollout, ID, "idle");
+        f.a.lock().unwrap().threads.insert(ID.into(), thread);
+        let codex = format!(
+            "exec env CODEX_HOME={} {} resume {ID}",
+            home.display(),
+            f.tmp.path().join("codex").display()
+        );
+        let new = [
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-s",
+            "unprefixed",
+        ];
+        tmux(&f.socket, &[&new[..], &[&codex]].concat());
+        let s = session(&f);
+        let (id, generation) = (s["id"].as_str().unwrap(), s["generation"].as_str().unwrap());
+        let (pid, start) = (
+            s["pid"].as_u64().unwrap(),
+            s["process_start"].as_u64().unwrap(),
+        );
+        let records = f
+            .paths
+            .root
+            .join(sessionsation::layout::GENERATIONS)
+            .join(id);
+        let record = |name: &str, scope: &str| {
+            fs::create_dir_all(&records).unwrap();
+            let launch = json!({"pid":1,"start":1,"scope":scope,"tagged":false});
+            fs::write(records.join(format!("{name}.json")), launch.to_string()).unwrap();
+        };
+        if other_first {
+            record("1-1", "leaf");
+        }
+        let args = [
+            "stop",
+            "--session",
+            id,
+            "--expected-generation",
+            generation,
+            "--retirement",
+            name,
+        ];
+        let (ok, queued) = run(&f, &args, &[]);
+        assert!(ok, "{name}: {queued}");
+        let job = queued["result"]["id"].as_str().unwrap().to_owned();
+        let prompt = f.wait(&job, "awaiting_risk_confirmation").await;
+        // A later binding: the target's own record (or another launch's, for the bound row).
+        if other_first {
+            record(&format!("{pid}-{start}"), "unconfined:SHARED_SERVER");
+        } else {
+            record("1-1", "leaf");
+        }
+        let seq = prompt["confirmation_seq"].to_string();
+        f.invoke(&["move-response", &job, "yes", "--sequence", &seq]);
+        f.wait(&job, "complete").await;
+        let ops = run(&f, &["operations"], &[]).1;
+        let op = ops["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == job.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(op["reap"]["reason"], reason, "{name}: {op}");
+    }
+}

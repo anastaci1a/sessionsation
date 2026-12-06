@@ -337,3 +337,24 @@ fn replaying_an_imported_predecessor_carries_the_indexed_echo() {
         "{v}"
     );
 }
+
+#[test]
+fn a_complete_legacy_claim_keeps_its_owner_against_a_competitor() {
+    let s = Stops::new();
+    let first = dispatched(s.stop("R1", None, &caller(me())).unwrap());
+    s.job(&first.id, "failed");
+    // The older writer stored the complete owner without a final newline.
+    let claims = s
+        .paths
+        .root
+        .join(crate::layout::STOP_RETIREMENTS)
+        .join("claims");
+    fs::write(claims.join(&first.id), "R1").unwrap();
+    refused(s.stop("R2", Some(&first.id), &caller(me())), MISMATCH);
+    assert!(!claim(&s.paths, "R2", &first.id).unwrap());
+    assert!(
+        claim(&s.paths, "R1", &first.id).unwrap(),
+        "its owner keeps it"
+    );
+    assert_eq!(fs::read_to_string(claims.join(&first.id)).unwrap(), "R1");
+}

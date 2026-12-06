@@ -539,6 +539,10 @@ pub struct Job {
     /// 1.78.0: a terminate's generation reap (the public `reap` object).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reap: Option<Value>,
+    /// 1.78.0: a retirement stop's launch, bound at the retirement's admission (an explicit
+    /// `{"launch":null}` when unbound); the worker reaps only that launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retire_launch: Option<retire::Bound>,
     /// 1.78.0: the retirement this stop belongs to (`{id, succeeds, session, generation}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retirement: Option<Value>,
@@ -2307,6 +2311,9 @@ fn enqueue_with_id(
             .map(|r| r.id.clone())
             .or(automatic_id.map(str::to_owned))
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        retire_launch: requested
+            .as_ref()
+            .map(|r| retire::Bound { launch: r.launch }),
         retirement: requested.map(|r| r.echo),
         kind: kind.into(),
         resume_after_move: !policy.non_steering

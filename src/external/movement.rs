@@ -1073,9 +1073,13 @@ pub(super) async fn stop_source(
         }
         .map(|s| s.id);
         let target = Some((info.pid, info.start_time));
-        let bound = session
-            .as_ref()
-            .and_then(|s| super::reap::bind(paths, s, target));
+        // A retirement stop reaps the launch bound at its admission, never a later binding.
+        let bound = match &job.retire_launch {
+            Some(carried) => carried.launch,
+            None => session
+                .as_ref()
+                .and_then(|s| super::reap::bind(paths, s, target)),
+        };
         stop_exact_process(info)?;
         wait_stopped(info).await?;
         // The host saw the stop: a terminated pane is gone, or it is dead, or its process is
