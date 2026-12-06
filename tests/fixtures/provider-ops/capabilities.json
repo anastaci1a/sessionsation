@@ -213,7 +213,7 @@
       ],
       "env": "SESSIONSATION_AGENT_SOCKET",
       "fd_passing": true,
-      "socket": "<runtime>/agent/broker/control.sock"
+      "socket": "<runtime>/agent/socket/control.sock"
     },
     "ci_gate": [
       "inputs.sha",

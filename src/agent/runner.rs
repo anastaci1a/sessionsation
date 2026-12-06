@@ -59,8 +59,10 @@ fn allowed(allow: &[String], arg: &str) -> bool {
             None => a == arg,
         })
 }
-/// Every file of the pinned tree still hashes as its manifest says.
-fn verify_tree(manifest: &std::path::Path) -> Result<()> {
+/// Every file of the pinned tree still hashes as its manifest says, and `program` is one of
+/// them (the file executed is a pinned one).
+fn verify_tree(manifest: &std::path::Path, program: &std::path::Path) -> Result<()> {
+    let mut listed = false;
     let text = std::fs::read_to_string(manifest).context("RUNNER_UNPREPARED: manifest")?;
     let dir = manifest.parent().context("RUNNER_UNPREPARED")?;
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
@@ -83,7 +85,13 @@ fn verify_tree(manifest: &std::path::Path) -> Result<()> {
             crate::generation::hex(&bytes) == sha,
             "RUNNER_UNPREPARED: {rel} changed"
         );
+        // raw-path: both are spelled from the same manifest directory
+        listed |= dir.join(rel) == program;
     }
+    ensure!(
+        listed,
+        "RUNNER_UNPREPARED: the target is not in its pinned tree"
+    );
     Ok(())
 }
 
@@ -101,7 +109,7 @@ pub fn exec(paths: &Paths, key: &str, args: &[String]) -> Result<Value> {
     for a in args {
         ensure!(allowed(&t.allow, a), "RUNNER_REFUSED: argument {a:?}");
     }
-    verify_tree(&t.manifest)?;
+    verify_tree(&t.manifest, &t.path)?;
     if key == "ci" {
         return ci(paths, &t, args);
     }
@@ -180,10 +188,12 @@ pub fn append(paths: &Paths, key: &str) -> Result<Value> {
 
 // --------------------------------------------------------------------------- CI gate
 
-/// `ci` (LEAD only): `revalidate` checks the trusted workflow on `main` and records its blob;
-/// `<sha>` dispatches it for that candidate (refused unless the blob is still the one
-/// validated); `receipt <run id> <sha>` accepts only a hosted, successful run of that exact
-/// workflow blob for that candidate.
+/// `ci` (LEAD only): `revalidate` checks the trusted workflow on `main` and records its blob.
+/// `<ref> <sha>` dispatches it at the candidate: the branch must point at `sha`, and the
+/// workflow there and on main must be the recorded blob. `receipt <run id> <sha>` accepts only
+/// the GitHub API's own facts: that run at exactly `sha`, the recorded workflow path and blob,
+/// completed successfully, every job (all pages) successful on a GitHub-hosted runner. A missing
+/// field refuses. Read-only permissions and withheld secrets are properties of the pinned blob.
 fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
     let repo = t.repo.as_deref().context("RUNNER_UNPREPARED: ci repo")?;
     let wf = t
@@ -198,6 +208,8 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
     };
     let recorded =
         crate::record::load::<Value>(&pin).and_then(|v| v["blob"].as_str().map(str::to_owned));
+    let pinned =
+        |r: &str| Ok::<_, anyhow::Error>(recorded.is_some() && Some(fetch(r)?.0) == recorded);
     let sha_ok = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
     match args {
         [cmd] if cmd == "revalidate" => {
@@ -206,58 +218,78 @@ fn ci(paths: &Paths, t: &Target, args: &[String]) -> Result<Value> {
             crate::record::store(&pin, &json!({"blob":blob,"at":crate::timing::now()}))?;
             Ok(json!({"ci":"validated","blob":blob}))
         }
-        [sha] if sha_ok(sha) => {
-            let (blob, _) = fetch("main")?;
+        [branch, sha] if sha_ok(sha) && !sha_ok(branch) => {
             ensure!(
-                recorded.as_deref() == Some(blob.as_str()),
+                pinned("main")? && pinned(sha)?,
                 "RUNNER_UNPREPARED: the workflow on main changed or was never validated (api exec --target ci -- revalidate)"
             );
+            let head = gh_json(&format!("repos/{repo}/git/ref/heads/{branch}"))?;
+            ensure!(
+                head["object"]["sha"] == sha.as_str(),
+                "RUNNER_REFUSED: {branch} is not at {sha}"
+            );
+            let id = wf.rsplit('/').next().unwrap_or(wf);
+            let (r, s) = (format!("ref={branch}"), format!("inputs[sha]={sha}"));
+            let path = format!("repos/{repo}/actions/workflows/{id}/dispatches");
             gh(&[
                 "-X",
                 "POST",
-                &format!(
-                    "repos/{repo}/actions/workflows/{}/dispatches",
-                    wf.rsplit('/').next().unwrap_or(wf)
-                ),
+                &path,
                 "-f",
-                "ref=main",
+                &r,
                 "-f",
-                &format!("inputs[sha]={sha}"),
+                &s,
                 "-f",
                 "inputs[runner]=hosted",
             ])?;
-            Ok(json!({"ci":"dispatched","sha":sha,"blob":blob}))
+            Ok(json!({"ci":"dispatched","ref":branch,"sha":sha,"blob":recorded}))
         }
         [cmd, run, sha]
             if cmd == "receipt" && sha_ok(sha) && run.bytes().all(|b| b.is_ascii_digit()) =>
         {
             let r = gh_json(&format!("repos/{repo}/actions/runs/{run}"))?;
-            let jobs = gh_json(&format!("repos/{repo}/actions/runs/{run}/jobs"))?;
-            let head = r["head_sha"].as_str().unwrap_or_default();
-            let (blob, _) = fetch(head)?;
-            let hosted = jobs["jobs"].as_array().is_some_and(|j| {
-                !j.is_empty()
-                    && j.iter().all(|j| {
-                        !j["labels"]
-                            .as_array()
-                            .is_some_and(|l| l.iter().any(|l| l == "self-hosted"))
+            let mut jobs = vec![];
+            for page in 1.. {
+                let p = gh_json(&format!(
+                    "repos/{repo}/actions/runs/{run}/jobs?per_page=100&page={page}"
+                ))?;
+                let (total, got) = (
+                    p["total_count"].as_u64(),
+                    p["jobs"].as_array().cloned().unwrap_or_default(),
+                );
+                let done =
+                    got.is_empty() || total.is_none_or(|t| jobs.len() + got.len() >= t as usize);
+                jobs.extend(got);
+                if done {
+                    ensure!(
+                        total == Some(jobs.len() as u64),
+                        "CI_RECEIPT_REFUSED: incomplete job list"
+                    );
+                    break;
+                }
+            }
+            let hosted = |j: &Value| {
+                j["conclusion"] == "success"
+                    && j["head_sha"] == sha.as_str()
+                    && j["runner_group_name"] == "GitHub Actions"
+                    && j["labels"].as_array().is_some_and(|l| {
+                        !l.is_empty() && l.iter().all(|l| l.is_string() && l != "self-hosted")
                     })
-            });
+            };
             ensure!(
-                r["path"] == wf
-                    && r["head_branch"] == "main"
+                r["head_sha"] == sha.as_str()
+                    && r["path"] == wf
                     && r["event"] == "workflow_dispatch"
+                    && r["status"] == "completed"
                     && r["conclusion"] == "success"
-                    && r["display_title"]
-                        .as_str()
-                        .is_some_and(|t| t.contains(sha.as_str()))
-                    && recorded.as_deref() == Some(blob.as_str())
-                    && hosted,
-                "CI_RECEIPT_REFUSED: run {run} is not a hosted, successful run of the validated workflow for {sha}"
+                    && pinned(sha)?
+                    && !jobs.is_empty()
+                    && jobs.iter().all(hosted),
+                "CI_RECEIPT_REFUSED: run {run} is not a hosted, successful run of the validated workflow at {sha}"
             );
-            Ok(json!({"ci":"receipt","run":run,"sha":sha,"blob":blob}))
+            Ok(json!({"ci":"receipt","run":run,"sha":sha,"blob":recorded,"jobs":jobs.len()}))
         }
-        _ => bail!("RUNNER_REFUSED: ci revalidate | <sha> | receipt <run> <sha>"),
+        _ => bail!("RUNNER_REFUSED: ci revalidate | <branch> <sha> | receipt <run> <sha>"),
     }
 }
 /// G-CI: the workflow binds every check and receipt to the dispatched candidate.

@@ -103,11 +103,13 @@ impl Plan {
         super::io::pass_test_env(&mut command);
         Ok(command)
     }
-    /// The bwrap argv (after the program name); `fds` are (seccomp, info, block).
+    /// The bwrap argv (after the program name); `fds` are (seccomp, info, block) and
+    /// `sources` the pinned descriptor of each `ro` then `rw` source (None: absent, skipped).
     pub fn bwrap_args(
         &self,
         fds: (RawFd, RawFd, RawFd),
         pinned: &[(RawFd, PathBuf)],
+        sources: &[Option<RawFd>],
     ) -> Vec<OsString> {
         const NS: [&str; 4] = [
             "--unshare-pid",
@@ -150,10 +152,15 @@ impl Plan {
             parents(dest, &mut a);
             a.extend(["--ro-bind-fd".into(), fd.to_string().into(), dest.into()]);
         }
-        for (kind, list) in [("--ro-bind-try", &self.ro), ("--bind-try", &self.rw)] {
-            for (src, dest) in list {
+        let binds = self
+            .ro
+            .iter()
+            .map(|b| ("--ro-bind-fd", b))
+            .chain(self.rw.iter().map(|b| ("--bind-fd", b)));
+        for ((kind, (_, dest)), fd) in binds.zip(sources) {
+            if let Some(fd) = fd {
                 parents(dest, &mut a);
-                a.extend([kind.into(), src.into(), dest.into()]);
+                a.extend([kind.into(), fd.to_string().into(), dest.into()]);
             }
         }
         for mask in &self.masks {
@@ -292,6 +299,62 @@ fn pin(path: &Path, sha256: &str) -> Result<OwnedFd> {
     Ok(fd)
 }
 
+/// Pin a bind source: resolved once, with no symlink in any component and no `..`, to the
+/// descriptor bwrap then binds (never the path again). A writable source must be the agent's
+/// and not group/other-writable (root's hook FIFO excepted). Absent: None (the bind is skipped).
+fn source(path: &Path, writer: Option<u32>) -> Result<Option<OwnedFd>> {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    let refused = || {
+        format!(
+            "SANDBOX_FAILED: bind source {} is not a plain path",
+            path.display()
+        )
+    };
+    let plain = path
+        .components()
+        .all(|c| !matches!(c, std::path::Component::ParentDir));
+    ensure!(path.is_absolute() && plain, refused());
+    let c = CString::new(path.as_os_str().as_encoded_bytes())?;
+    // struct open_how { flags, mode, resolve }
+    let how: [u64; 3] = [
+        (libc::O_PATH | libc::O_CLOEXEC) as u64,
+        0,
+        libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS,
+    ];
+    // SAFETY: openat2 with a valid C path and a correctly sized open_how.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            how.as_ptr(),
+            24usize,
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        ensure!(
+            e.kind() == std::io::ErrorKind::NotFound,
+            "{}: {e}",
+            refused()
+        );
+        return Ok(None);
+    }
+    // SAFETY: the kernel returned a new descriptor nobody else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+    let m = std::fs::File::from(fd.try_clone()?).metadata()?;
+    if let Some(uid) = writer {
+        let fifo = m.file_type().is_fifo() && m.uid() == 0;
+        ensure!(
+            fifo || (m.uid() == uid && m.mode() & 0o022 == 0),
+            "SANDBOX_FAILED: writable bind source {} is not the agent's",
+            path.display()
+        );
+    }
+    inheritable(&fd);
+    Ok(Some(fd))
+}
+
 /// Enter the sandbox described by `plan` in this process (never returns on success).
 pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
     use std::os::unix::process::CommandExt as _;
@@ -329,7 +392,14 @@ pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
         .iter()
         .map(|(f, p)| (f.as_raw_fd(), p.clone()))
         .collect();
-    let args = plan.bwrap_args(fds, &pinned_raw);
+    let ro = plan.ro.iter().map(|(src, _)| source(src, None));
+    let rw = plan.rw.iter().map(|(src, _)| source(src, Some(plan.uid)));
+    let sources: Vec<Option<OwnedFd>> = ro.chain(rw).collect::<Result<_>>()?;
+    let raw: Vec<_> = sources
+        .iter()
+        .map(|f| f.as_ref().map(AsRawFd::as_raw_fd))
+        .collect();
+    let args = plan.bwrap_args(fds, &pinned_raw, &raw);
     if !stand_ins() {
         if let Some(ns) = &plan.netns {
             let f = std::fs::File::open(Path::new("/run/netns").join(ns))
@@ -511,8 +581,12 @@ pub fn session_plan(
     plan.session(&table, &home, writable);
     let exe = super::io::exe()?;
     plan.ro.push((exe.clone(), exe.clone()));
-    plan.rw
-        .push((super::hook_pipe(paths, id)?, HOOK_PIPE.into()));
+    // The launcher (later the bwrap monitor) holds a receiver for the session's lifetime.
+    let (pipe, receiver) = super::hook_pipe(paths, id)?;
+    let receiver = OwnedFd::from(receiver);
+    inheritable(&receiver);
+    std::mem::forget(receiver);
+    plan.rw.push((pipe, HOOK_PIPE.into()));
     let broker = super::broker::dir(paths);
     plan.ro.push((broker.clone(), broker));
     plan.pinned
@@ -591,11 +665,12 @@ pub fn exec_command(
                 &home,
                 &super::session_writable(paths, &s, &directory)?,
             );
-            plan.netns = Some(super::netns::up(
-                paths,
-                &table,
-                &super::netns::session_name(id),
-            )?);
+            // A running session's namespace is joined as it is (its rules re-checked).
+            let ns = super::netns::session_name(id);
+            plan.netns = Some(match super::netns::exists(&ns) {
+                true => super::netns::rules_ok().map(|()| ns)?,
+                false => super::netns::up(paths, &table, &ns)?,
+            });
             plan.cwd = directory;
             plan.argv = argv.iter().map(PathBuf::from).collect();
         }

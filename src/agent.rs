@@ -62,8 +62,6 @@ pub struct Root {
     pub file: bool,
     #[serde(default = "one")]
     pub max_depth: usize,
-    #[serde(default)]
-    pub group_writable_ok_components: Vec<PathBuf>,
 }
 fn one() -> usize {
     1
@@ -357,7 +355,9 @@ pub fn session_writable(
 /// The session's hook pipe `<runtime>/agent/spool/<id>/hooks` (root, 0666 so a writer opens it
 /// read-write and never blocks, in a 0700 dir): bound into that session's sandbox only, so the
 /// line's session is the receiver's fact.
-pub fn hook_pipe(paths: &Paths, session: &str) -> Result<PathBuf> {
+/// Returns the pipe and a receiver held open on it: while one is held, a line written by a
+/// hook that has already exited stays in the pipe until a drain reads it.
+pub fn hook_pipe(paths: &Paths, session: &str) -> Result<(PathBuf, std::fs::File)> {
     crate::paths::validate_name(session)?;
     let dir = paths.runtime.join("agent").join("spool").join(session);
     crate::paths::private_dir(&dir)?;
@@ -371,8 +371,24 @@ pub fn hook_pipe(paths: &Paths, session: &str) -> Result<PathBuf> {
         );
         std::fs::set_permissions(&pipe, std::fs::Permissions::from_mode(0o666))?;
     }
-    Ok(pipe)
+    let receiver = open_receiver(&pipe)?;
+    Ok((pipe, receiver))
 }
+/// Root's read-write end of a hook pipe (never blocks, never a symlink, must be root's FIFO).
+fn open_receiver(pipe: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(pipe)?;
+    let m = f.metadata()?;
+    ensure!(m.file_type().is_fifo() && m.uid() == 0, "not root's pipe");
+    Ok(f)
+}
+/// The supervisor's receivers, held from the first drain for its lifetime.
+static RECEIVERS: std::sync::Mutex<BTreeMap<PathBuf, std::fs::File>> =
+    std::sync::Mutex::new(BTreeMap::new());
 
 /// Hook lines of one tagged session: at most this much per line (one atomic pipe write) and
 /// this much accepted but not yet ingested.
@@ -404,14 +420,13 @@ pub fn drain_hooks(paths: &Paths) -> Vec<PathBuf> {
 }
 fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
     use std::io::Read as _;
-    use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(pipe)?;
-    let m = f.metadata()?;
-    ensure!(m.file_type().is_fifo() && m.uid() == 0, "not root's pipe");
+    let mut held = RECEIVERS
+        .lock()
+        .map_err(|_| anyhow::anyhow!("hook receivers"))?;
+    let f = match held.entry(pipe.to_path_buf()) {
+        std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::btree_map::Entry::Vacant(v) => v.insert(open_receiver(pipe)?),
+    };
     let mut bytes = vec![];
     let mut buf = [0u8; 65536];
     while (bytes.len() as u64) < HOOK_PENDING_MAX {
@@ -663,7 +678,7 @@ pub fn capability() -> Value {
         "login_network":"account_netns","network":"per_session_netns+raw_prerouting",
         "seccomp":{"clone3":"ENOSYS","namespaces":"EPERM","mount_family":"EPERM"},
         "hook_ingest":{"transport":"per_session_pipe","line_max":HOOK_LINE_MAX,"pending_max":HOOK_PENDING_MAX},
-        "broker":{"socket":"<runtime>/agent/broker/control.sock","env":"SESSIONSATION_AGENT_SOCKET","fd_passing":true,
+        "broker":{"socket":"<runtime>/agent/socket/control.sock","env":"SESSIONSATION_AGENT_SOCKET","fd_passing":true,
             "allowed":["capabilities","version","state --cached","caller","send","exec","append","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
         "lead_rebind":["session","reserve"],"ci_gate":["inputs.sha","all_checkouts","no_github_sha","hosted","no_secrets","read_only","blob_pinned","receipt"],
         "errors":["RUN_AS_UNPREPARED","RUN_AS_MISMATCH","RUN_AS_REQUIRED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",

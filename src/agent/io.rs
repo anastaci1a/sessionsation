@@ -126,7 +126,7 @@ pub(crate) fn call(
         if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
             stdin.write_all(bytes)?;
         }
-        let deadline = Instant::now() + crate::timing::scaled(TIMEOUT);
+        let deadline = Instant::now() + crate::timing::budget(TIMEOUT);
         let out = child.stdout.take().context("AGENT_IO_FAILED: no output")?;
         let bytes = read_bounded(OwnedFd::from(out), cap, deadline)?;
         let status = child.wait()?;

@@ -36,6 +36,8 @@ static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn fixture() -> Fixture {
     let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
+    // The agent traverses to its home (the data root below stays 0700).
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
     let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
     let home = dir.path().join("agent-home");
     fs::create_dir(&home).unwrap();
@@ -49,6 +51,16 @@ fn fixture() -> Fixture {
                 "echo \"$$ $*\" >> {log}\ntest -f {fail} && exit 7\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done\n[ $# -gt 0 ] && shift && exec \"$@\"\nexit 0",
                 log = tools.join(format!("{tool}.log")).display(),
                 fail = tools.join(format!("{tool}.fail")).display(),
+            ),
+        );
+    }
+    // As root the stand-in setpriv is the real one: agent children really run as uid 1500.
+    if unsafe { libc::geteuid() } == 0 {
+        script(
+            &tools.join("setpriv"),
+            &format!(
+                "echo \"$$ $*\" >> {}\nexec /usr/bin/setpriv \"$@\"",
+                tools.join("setpriv.log").display()
             ),
         );
     }
@@ -77,12 +89,15 @@ fn fixture() -> Fixture {
         );
     }
     // The host's raw PREROUTING carries the AGENT-NET jumps (H8) in both families.
-    for fam in ["iptables", "ip6tables"] {
+    for (fam, chain) in agent::netns::AGENT_NET {
+        let rules = tools.join(format!("{fam}.chain"));
+        fs::write(&rules, chain.join("\n") + "\n").unwrap();
         script(
             &tools.join(fam),
             &format!(
-                "echo \"$*\" >> {log}\necho '-P PREROUTING ACCEPT'\necho '-A PREROUTING -i sxa+ -j AGENT-NET'",
-                log = tools.join(format!("{fam}.log")).display()
+                "echo \"$*\" >> {log}\ncase \"$*\" in *AGENT-NET*) cat {rules};; *) printf '%s\\n' '-P PREROUTING ACCEPT' '-A PREROUTING -i sxa+ -j AGENT-NET' '-A PREROUTING -i br-gated -j AGENT-NET';; esac",
+                log = tools.join(format!("{fam}.log")).display(),
+                rules = rules.display(),
             ),
         );
     }
@@ -106,6 +121,23 @@ fn fixture() -> Fixture {
         tools,
     }
 }
+/// Everything below the agent home becomes the agent's (as the agent itself would create it).
+fn give(f: &Fixture) {
+    fn walk(p: &Path) {
+        std::os::unix::fs::lchown(p, Some(AGENT_UID), Some(100)).unwrap();
+        if !p.is_symlink() {
+            // Not group/other-writable (also under inherited default ACLs of the checkout).
+            let mode = fs::metadata(p).unwrap().permissions().mode() & 0o7755;
+            fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        if p.is_dir() && !p.is_symlink() {
+            for e in fs::read_dir(p).unwrap().flatten() {
+                walk(&e.path());
+            }
+        }
+    }
+    walk(&f.home);
+}
 fn as_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
@@ -116,6 +148,7 @@ fn tagged(name: &str, home: &Path) -> Account {
     a
 }
 fn confined(f: &Fixture, rel: &str) -> agent::ConfinedHome {
+    give(f);
     let mut a = tagged("agent-1", &f.home);
     a.config_home = Some(resolve::ConfigHome::adopt(f.home.join(rel)));
     match resolve::home(&f.paths, &a).unwrap() {
@@ -222,7 +255,7 @@ fn agent_io_runs_each_op_as_the_agent_after_recording_its_pid() {
     script(
         &f.tools.join("setpriv"),
         &format!(
-            "echo \"$*\" >> {log}\ngrep -q \"\\\"pid\\\":$$,\" {attest} && echo ok >> {seen}\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"",
+            "echo \"$*\" >> {log}\ngrep -q \"\\\"pid\\\":$$,\" {attest} && echo ok >> {seen}\nexec /usr/bin/setpriv \"$@\"",
             log = f.tools.join("setpriv.log").display(),
             attest = f.paths.root.join("agent/attest.json").display(),
             seen = f.tools.join("recorded").display(),
@@ -303,15 +336,25 @@ fn agent_io_sandbox_sees_only_the_session_view_without_network() {
     let a = tagged("agent-1", &f.home);
     fs::create_dir_all(f.home.join("sessions/s1")).unwrap();
     fs::create_dir_all(f.home.join("sessions/s2")).unwrap();
+    give(&f);
     let home = resolve::session_home(&f.paths, "s1", &a).unwrap();
     assert_eq!(home.find("", ".jsonl").unwrap(), None);
     let log = fs::read_to_string(f.tools.join("bwrap.log")).unwrap();
     let s1 = f.home.join("sessions/s1").display().to_string();
-    assert!(log.contains(&format!("--bind-try {s1} {s1}")), "{log}");
-    assert!(log.contains(&format!(
-        "--bind-try {} {s1}/settings.json",
-        f.home.join("claude/agent-1/settings.json").display()
-    )));
+    // Sources are bound by pinned descriptor, never by path; an absent allowlist source is
+    // skipped (the account home was never made here).
+    let bound = |dest: &str| {
+        log.split("--bind-fd ").skip(1).any(|r| {
+            r.split_once(' ').is_some_and(|(n, rest)| {
+                n.parse::<i32>().is_ok() && rest.starts_with(&format!("{dest} "))
+            })
+        })
+    };
+    assert!(bound(&s1), "{log}");
+    assert!(
+        !bound(&format!("{s1}/settings.json")) && !log.contains("--bind-try"),
+        "{log}"
+    );
     assert!(
         !log.contains("sessions/s2"),
         "another session is never bound"
@@ -460,6 +503,7 @@ async fn observe_returns_each_sessions_own_turn_on_a_reused_account_for_both_pro
             symlink(prev, home.join("peer")).unwrap();
         }
         seen.push(home.clone());
+        give(&f);
         let v =
             sessionsation::messaging::observe_command(&f.paths, &s.id, &s.generation(), Some(5))
                 .await
@@ -539,6 +583,7 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
     .unwrap();
     let mut command = std::process::Command::new("claude");
     command.arg("--session-id").arg("x").current_dir("/");
+    give(&f);
     let plan = agent::sandbox::session_plan(&f.paths, &s, &a, &command, &[]).unwrap();
     let sh = f.home.join("sessions").join(&s.id);
     // The agent made the session dir and every bind destination.
@@ -552,20 +597,28 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
         );
     }
     let args: Vec<String> = plan
-        .bwrap_args((5, 6, 7), &[(8, bin.clone())])
+        .bwrap_args(
+            (5, 6, 7),
+            &[(8, bin.clone())],
+            &(0..plan.ro.len() + plan.rw.len())
+                .map(|i| Some(20 + i as i32))
+                .collect::<Vec<_>>(),
+        )
         .into_iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let text = args.join(" ");
     for name in agent::sandbox::CLAUDE_ALLOWLIST {
         let n = name.trim_end_matches('/');
-        let acct = f.home.join("claude/agent-1").join(n);
+        let pair = (f.home.join("claude/agent-1").join(n), sh.join(n));
+        let i = plan
+            .rw
+            .iter()
+            .position(|b| *b == pair)
+            .unwrap_or_else(|| panic!("{n}"));
+        let fd = 20 + plan.ro.len() + i;
         assert!(
-            text.contains(&format!(
-                "--bind-try {} {}",
-                acct.display(),
-                sh.join(n).display()
-            )),
+            text.contains(&format!("--bind-fd {fd} {}", sh.join(n).display())),
             "{n}"
         );
     }
@@ -658,7 +711,8 @@ fn hook_pipe_accepts_only_this_sessions_bounded_lines_and_appends() {
         None,
     )
     .unwrap();
-    let pipe = agent::hook_pipe(&f.paths, &s.id).unwrap();
+    // The launcher holds this receiver for the session's life (as the bwrap monitor).
+    let (pipe, _receiver) = agent::hook_pipe(&f.paths, &s.id).unwrap();
     let mode = fs::metadata(&pipe).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o666);
     let mut w = fs::OpenOptions::new()
@@ -671,6 +725,7 @@ fn hook_pipe_accepts_only_this_sessions_bounded_lines_and_appends() {
     let other = json!({"session_id":"someone-else","at_ms":1}).to_string();
     let big = json!({"session_id":conv,"pad":"x".repeat(5000)}).to_string();
     write!(w, "{ok}\nnot json\n{other}\n{big}\n").unwrap();
+    drop(w);
     let homes = agent::drain_hooks(&f.paths);
     assert_eq!(homes.len(), 1);
     let file = sessionsation::provider::events::hook_file(&homes[0]);
@@ -679,8 +734,14 @@ fn hook_pipe_accepts_only_this_sessions_bounded_lines_and_appends() {
         fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    // The agent writes only to its pipe: a second batch appends, never rewrites.
-    writeln!(w, "{ok}").unwrap();
+    // A hook that wrote and exited before the next drain (no writer left open) is not lost,
+    // and a second batch appends, never rewrites.
+    let hook = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("printf '%s\\n' '{ok}' > {}", pipe.display()))
+        .status()
+        .unwrap();
+    assert!(hook.success());
     agent::drain_hooks(&f.paths);
     assert_eq!(fs::read_to_string(&file).unwrap(), format!("{ok}\n{ok}\n"));
 }
@@ -704,6 +765,7 @@ fn host_fixture() -> Fixture {
     f
 }
 fn sandbox_run(f: &Fixture, session: &str, script: &str) -> (String, std::process::ExitStatus) {
+    give(f);
     let exe = PathBuf::from(std::env::var_os("SESSIONSATION_AGENT_EXE").unwrap());
     let user = agent::User {
         uid: AGENT_UID,
@@ -755,6 +817,7 @@ fn host_gated_agent_io_denies_out_of_session_paths_for_every_op() {
     ] {
         chown(&f.home.join(e));
     }
+    give(&f);
     let home = resolve::session_home(&f.paths, "s1", &a).unwrap();
     assert_eq!(home.tail("own", 64).unwrap(), b"own");
     for rel in [
@@ -785,6 +848,7 @@ fn host_gated_agent_io_denies_out_of_session_paths_for_every_op() {
 fn host_gated_seccomp_blocks_namespaces_and_keeps_threads() {
     let f = host_fixture();
     fs::create_dir_all(f.home.join("sessions/s1")).unwrap();
+    give(&f);
     let (out, status) = sandbox_run(
         &f,
         "s1",
@@ -813,6 +877,7 @@ fn host_gated_seccomp_blocks_namespaces_and_keeps_threads() {
 fn host_gated_sandbox_child_namespace_is_recorded_and_not_the_hosts() {
     let f = host_fixture();
     fs::create_dir_all(f.home.join("sessions/s1")).unwrap();
+    give(&f);
     let (out, status) = sandbox_run(&f, "s1", "readlink /proc/self/ns/pid; sleep 1");
     assert!(status.success(), "{out}");
     let recorded: Vec<agent::Attest> =
@@ -886,16 +951,32 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+    // The dedicated socket dir: root 0711 holding only the socket; its parents stay 0700.
+    let dir = sock.parent().unwrap();
+    assert_eq!(
+        fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o711
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    assert_eq!(
+        fs::metadata(dir.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    // A sandbox sees that one dir through its bind; here the same socket inode is reached
+    // through a hard link in a traversable dir (the private parents are not opened).
+    let bound = tempfile::tempdir().unwrap();
+    fs::set_permissions(bound.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let sock = bound.path().join("control.sock");
+    fs::hard_link(agent::broker::socket(&f.paths), &sock).unwrap();
     // Each client is recorded as the session's sandbox before it becomes the agent (as the
     // launcher does), then released.
     let (paths, id) = (f.paths.clone(), s.id.clone());
     let run = move |args: &[&str]| {
         use std::io::Write;
-        // In a sandbox the socket dir is bound in; here its 0700 parents (re-forced by every
-        // root CLI) are opened for traversal.
-        for dir in sock.ancestors().skip(1).take(3) {
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o711)).unwrap();
-        }
         let mut child = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(
@@ -1241,11 +1322,27 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
     let blob = f.tools.join("blob");
     fs::write(&blob, "b1").unwrap();
     let sha = "a".repeat(40);
+    // The GitHub API as files the cases below edit.
+    let api =
+        |name: &str, v: serde_json::Value| fs::write(f.tools.join(name), v.to_string()).unwrap();
+    let job = |labels: serde_json::Value| json!({"conclusion":"success","head_sha":sha,"runner_group_name":"GitHub Actions","labels":labels});
+    let run = json!({"path":".github/workflows/prototype.yml","head_branch":"cand","event":"workflow_dispatch","status":"completed","conclusion":"success","head_sha":sha});
+    api("run.json", run.clone());
+    api(
+        "jobs1.json",
+        json!({"total_count":101,"jobs":vec![job(json!(["ubuntu-latest"])); 100]}),
+    );
+    api(
+        "jobs2.json",
+        json!({"total_count":101,"jobs":[job(json!(["ubuntu-latest"]))]}),
+    );
+    api("ref.json", json!({"object":{"sha":sha}}));
     script(
         &f.tools.join("gh"),
         &format!(
-            "echo \"$*\" >> {log}\ncase \"$*\" in\n *contents*) printf '{{\"sha\":\"%s\",\"content\":\"{content}\"}}' \"$(cat {blob})\";;\n *runs/7/jobs*) echo '{{\"jobs\":[{{\"labels\":[\"ubuntu-latest\"]}}]}}';;\n *runs/7*) echo '{{\"path\":\".github/workflows/prototype.yml\",\"head_branch\":\"main\",\"event\":\"workflow_dispatch\",\"conclusion\":\"success\",\"display_title\":\"candidate {sha}\",\"head_sha\":\"h\"}}';;\n *) echo '{{}}';;\nesac",
+            "echo \"$*\" >> {log}\nd={dir}\ncase \"$*\" in\n *contents*) printf '{{\"sha\":\"%s\",\"content\":\"{content}\"}}' \"$(cat {blob})\";;\n *'&page=1') cat $d/jobs1.json;;\n *'&page=2') cat $d/jobs2.json;;\n *runs/7*) cat $d/run.json;;\n *git/ref/heads/cand*) cat $d/ref.json;;\n *) echo '{{}}';;\nesac",
             log = f.tools.join("gh.log").display(),
+            dir = f.tools.display(),
             blob = blob.display(),
             content = b64(GOOD_WORKFLOW.as_bytes()),
         ),
@@ -1254,22 +1351,65 @@ fn ci_dispatch_and_receipt_are_bound_to_the_validated_workflow_blob() {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         agent::runner::exec(&f.paths, "ci", &args)
     };
-    let e = ci(&[&sha]).unwrap_err().to_string();
+    let e = ci(&["cand", &sha]).unwrap_err().to_string();
     assert!(e.contains("never validated"), "{e}");
     assert_eq!(ci(&["revalidate"]).unwrap()["blob"], "b1");
-    assert_eq!(ci(&[&sha]).unwrap()["ci"], "dispatched");
+    assert_eq!(ci(&["cand", &sha]).unwrap()["ci"], "dispatched");
     let log = fs::read_to_string(f.tools.join("gh.log")).unwrap();
     assert!(
-        log.contains(&format!("inputs[sha]={sha} -f inputs[runner]=hosted")),
+        log.contains(&format!(
+            "-f ref=cand -f inputs[sha]={sha} -f inputs[runner]=hosted"
+        )),
         "{log}"
     );
-    assert_eq!(ci(&["receipt", "7", &sha]).unwrap()["ci"], "receipt");
+    api("ref.json", json!({"object":{"sha":"b".repeat(40)}}));
+    assert!(
+        ci(&["cand", &sha]).is_err(),
+        "the branch is not at the candidate"
+    );
+    let receipt = ci(&["receipt", "7", &sha]).unwrap();
+    assert_eq!(receipt["jobs"], 101, "every page read");
     assert!(
         ci(&["receipt", "7", &"b".repeat(40)]).is_err(),
         "another candidate's run"
     );
+    // Each missing or wrong fact refuses.
+    for (key, value) in [
+        ("head_sha", json!("c".repeat(40))),
+        ("status", json!(null)),
+        ("path", json!(".github/workflows/x.yml")),
+        ("conclusion", json!(null)),
+    ] {
+        let mut bad = run.clone();
+        bad[key] = value;
+        api("run.json", bad);
+        assert!(ci(&["receipt", "7", &sha]).is_err(), "{key}");
+    }
+    api("run.json", run);
+    for (labels, why) in [
+        (json!([]), "no labels"),
+        (json!(null), "labels missing"),
+        (json!(["self-hosted", "linux"]), "self-hosted"),
+    ] {
+        api(
+            "jobs2.json",
+            json!({"total_count":101,"jobs":[job(labels)]}),
+        );
+        assert!(ci(&["receipt", "7", &sha]).is_err(), "{why}");
+    }
+    api("jobs2.json", json!({"total_count":101,"jobs":[]}));
+    assert!(ci(&["receipt", "7", &sha]).is_err(), "a page short");
+    api(
+        "jobs2.json",
+        json!({"total_count":101,"jobs":[job(json!(["ubuntu-latest"]))]}),
+    );
     fs::write(&blob, "b2").unwrap();
-    assert!(ci(&[&sha]).unwrap_err().to_string().contains("changed"));
+    assert!(
+        ci(&["cand", &sha])
+            .unwrap_err()
+            .to_string()
+            .contains("changed")
+    );
     assert!(
         ci(&["receipt", "7", &sha]).is_err(),
         "a run of another workflow blob"
@@ -1400,6 +1540,7 @@ fn login_runs_in_the_account_netns_never_the_host_network() {
     fs::create_dir_all(f.home.join("claude/agent-1")).unwrap();
     register(&f, std::slice::from_ref(&a));
     let id = sessionsation::provider::AccountRef::parse("claude:agent-1").unwrap();
+    give(&f);
     assert!(agent::login(&f.paths, &id).unwrap());
     let log = fs::read_to_string(f.tools.join("bwrap.log")).unwrap();
     assert!(
@@ -1429,57 +1570,118 @@ fn login_runs_in_the_account_netns_never_the_host_network() {
 // ------------------------------------------------------------- 41 / 42 / 52: netns
 
 #[test]
-fn netns_argv_golden_down_and_rule_order_refusal() {
+fn netns_argv_golden_down_and_chain_verification() {
     if !as_root() {
         return;
     }
     let f = fixture();
+    // One ordered log across both tools.
+    let steps = f.tools.join("steps.log");
+    for tool in ["ip", "sysctl"] {
+        script(
+            &f.tools.join(tool),
+            &format!(
+                "echo \"{tool} $*\" >> {}\ntest -f {} && exit 7\nexit 0",
+                steps.display(),
+                f.tools.join(format!("{tool}.fail")).display()
+            ),
+        );
+    }
     let table = agent::required(&f.paths).unwrap();
     let name = agent::netns::session_name("s1");
     assert_eq!(agent::netns::up(&f.paths, &table, &name).unwrap(), name);
     let hex = &name[4..];
-    let ip = fs::read_to_string(f.tools.join("ip.log")).unwrap();
-    let lines: Vec<&str> = ip.lines().map(|l| l.split_once(' ').unwrap().1).collect();
-    assert_eq!(lines[1], format!("netns add {name}"));
-    assert_eq!(
-        lines[2],
-        format!("link add sxa{hex} type veth peer name sxb{hex}")
+    let log = fs::read_to_string(&steps).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    let at = |want: &str| {
+        lines
+            .iter()
+            .position(|l| *l == want)
+            .unwrap_or_else(|| panic!("{want}: {log}"))
+    };
+    assert_eq!(lines[1], format!("ip netns add {name}"));
+    let veth = at(&format!(
+        "ip link add sxa{hex} type veth peer name sxb{hex}"
+    ));
+    let host_v6 = at(&format!("sysctl -qw net.ipv6.conf.sxa{hex}.disable_ipv6=1"));
+    let first_up = lines.iter().position(|l| l.ends_with(" up")).unwrap();
+    assert!(
+        veth < host_v6 && host_v6 < first_up,
+        "IPv6 off after the veth exists, before up: {log}"
     );
-    assert!(lines.contains(&format!("addr add 10.200.0.1/30 dev sxa{hex}").as_str()));
-    assert!(lines.contains(&format!("-n {name} route add default via 10.200.0.1").as_str()));
-    // Addresses and up only after IPv6 is off on both ends.
-    let v6 = lines
-        .iter()
-        .position(|l| l.contains("disable_ipv6"))
-        .unwrap();
-    assert!(v6 < lines.iter().position(|l| l.ends_with(" up")).unwrap());
-    let sysctl = fs::read_to_string(f.tools.join("sysctl.log")).unwrap();
-    assert!(sysctl.contains(&format!("net.ipv6.conf.sxa{hex}.disable_ipv6=1")));
+    at(&format!("ip addr add 10.200.0.1/30 dev sxa{hex}"));
+    at(&format!("ip -n {name} route add default via 10.200.0.1"));
     agent::netns::down(&f.paths, &name);
     assert!(
-        fs::read_to_string(f.tools.join("ip.log"))
+        fs::read_to_string(&steps)
             .unwrap()
-            .ends_with(&format!("netns del {name}\n"))
+            .ends_with(&format!("ip netns del {name}\n"))
     );
-    // An ACCEPT above the jump (either family) refuses every tagged start.
-    script(
-        &f.tools.join("ip6tables"),
-        "echo '-A PREROUTING -j ACCEPT'\necho '-A PREROUTING -i sxa+ -j AGENT-NET'",
-    );
-    let e = agent::netns::up(&f.paths, &table, &name)
-        .unwrap_err()
-        .to_string();
+    // A failed host-side IPv6 disable fails the start and removes the namespace.
+    fs::write(f.tools.join("sysctl.fail"), "").unwrap();
+    assert!(agent::netns::up(&f.paths, &table, &name).is_err());
     assert!(
-        e.starts_with("RUN_AS_UNPREPARED") && e.contains("ip6tables"),
-        "{e}"
+        fs::read_to_string(&steps)
+            .unwrap()
+            .ends_with(&format!("ip netns del {name}\n"))
     );
-    script(
-        &f.tools.join("ip6tables"),
-        "echo '-A PREROUTING -j DROP'\necho '-A PREROUTING -i sxa+ -j AGENT-NET'",
-    );
+    fs::remove_file(f.tools.join("sysctl.fail")).unwrap();
+    // The chain itself is verified (both families), and the jumps' position.
+    let family = |fam: &str, chain: &str, prerouting: &str| {
+        let rules = f.tools.join(format!("{fam}.chain"));
+        fs::write(&rules, chain).unwrap();
+        script(
+            &f.tools.join(fam),
+            &format!(
+                "case \"$*\" in *AGENT-NET*) cat {};; *) printf '%s\\n' {prerouting};; esac",
+                rules.display()
+            ),
+        );
+    };
+    let jumps = "'-A PREROUTING -i sxa+ -j AGENT-NET' '-A PREROUTING -i br-gated -j AGENT-NET'";
+    let v4 = agent::netns::AGENT_NET[0].1.join("\n");
+    for (chain, prerouting, ok, why) in [
+        (
+            v4.replace("\n-A AGENT-NET -d 240.0.0.0/4 -j DROP", ""),
+            jumps.to_owned(),
+            false,
+            "a rule missing",
+        ),
+        (
+            v4.replace("-d 10.0.0.0/8 -j DROP", "-d 10.0.0.0/8 -j RETURN"),
+            jumps.to_owned(),
+            false,
+            "a rule changed",
+        ),
+        (
+            v4.clone(),
+            format!("'-A PREROUTING -j ACCEPT' {jumps}"),
+            false,
+            "ACCEPT above the jumps",
+        ),
+        (
+            v4.clone(),
+            "'-A PREROUTING -i sxa+ -j AGENT-NET'".into(),
+            false,
+            "no bridge jump",
+        ),
+        (
+            v4.clone(),
+            format!("'-A PREROUTING -j DROP' {jumps}"),
+            true,
+            "a DROP above is tolerated",
+        ),
+    ] {
+        family("iptables", &chain, &prerouting);
+        assert_eq!(agent::netns::rules_ok().is_ok(), ok, "{why}");
+    }
+    family("iptables", &v4, jumps);
+    family("ip6tables", "-N AGENT-NET\n", jumps);
     assert!(
-        agent::netns::up(&f.paths, &table, &name).is_ok(),
-        "a DROP above is tolerated"
+        agent::netns::rules_ok()
+            .unwrap_err()
+            .to_string()
+            .contains("ip6tables")
     );
 }
 

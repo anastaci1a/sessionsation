@@ -1,6 +1,7 @@
 //! The agent socket (contract 1.77.0). An agent CLI never opens the data root: it sends its
-//! argv and stdio descriptors (`SCM_RIGHTS`) to `<runtime>/agent/broker/control.sock`, bound
-//! read-only into each sandbox. The supervisor admits only the agent uid, resolves the caller's
+//! argv and stdio descriptors (`SCM_RIGHTS`) to `<runtime>/agent/socket/control.sock`: a
+//! dedicated root 0711 dir holding only that socket, bound read-only into each sandbox (its
+//! 0700 parents stay private). The supervisor admits only the agent uid, resolves the caller's
 //! session from `attest.json` (kernel pid and start, never the environment), checks the verb
 //! against a closed allowlist scoped to that session, then runs the same CLI as a root child
 //! with those descriptors, recorded as that session's `forward` before it may run.
@@ -15,8 +16,10 @@ use std::{
 };
 
 pub fn dir(paths: &Paths) -> PathBuf {
-    paths.runtime.join("agent").join("broker")
+    paths.runtime.join("agent").join("socket")
 }
+/// Forwards running at once; a further caller waits.
+const CONCURRENT: usize = 8;
 pub fn socket(paths: &Paths) -> PathBuf {
     dir(paths).join("control.sock")
 }
@@ -69,15 +72,15 @@ pub fn admit(argv: &[String], session: &str) -> Result<()> {
 /// Serve the agent socket (only while `agent.json` exists).
 pub async fn serve(paths: Paths) -> Result<()> {
     let (_, user) = super::principal(&paths)?;
+    use std::os::unix::fs::PermissionsExt as _;
     let dir = dir(&paths);
     let _ = std::fs::remove_dir_all(&dir);
-    crate::paths::private_dir(&dir)?;
+    crate::paths::private_dir(dir.parent().context("socket parent")?)?;
+    std::fs::create_dir(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o711))?;
     let listener = tokio::net::UnixListener::bind(socket(&paths))?;
-    // Reachable only through the read-only bind into a sandbox (the runtime dir is 0700).
-    std::fs::set_permissions(
-        socket(&paths),
-        std::os::unix::fs::PermissionsExt::from_mode(0o666),
-    )?;
+    std::fs::set_permissions(socket(&paths), std::fs::Permissions::from_mode(0o666))?;
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(CONCURRENT));
     loop {
         let (stream, _) = listener.accept().await?;
         let Ok(cred) = stream.peer_cred() else {
@@ -86,10 +89,17 @@ pub async fn serve(paths: Paths) -> Result<()> {
         if cred.uid() != user.uid {
             continue;
         }
-        let (paths, pid) = (paths.clone(), cred.pid().unwrap_or(0) as u32);
-        let stream = stream.into_std()?;
+        // The caller's identity is taken at accept, before any read: pid, start and session.
+        let pid = cred.pid().unwrap_or(0) as u32;
+        let peer = crate::proc::identity::start_time(pid).ok().map(|start| {
+            let session = super::attested_session(&paths, pid);
+            (pid, start, session)
+        });
+        let (paths, stream) = (paths.clone(), stream.into_std()?);
+        let slot = slots.clone().acquire_owned().await?;
         tokio::task::spawn_blocking(move || {
-            let status = forward(&paths, &stream, pid).unwrap_or_else(|e| {
+            let _slot = slot;
+            let status = forward(&paths, &stream, peer).unwrap_or_else(|e| {
                 eprintln!("{}", super::envelope(&e));
                 1
             });
@@ -97,17 +107,21 @@ pub async fn serve(paths: Paths) -> Result<()> {
         });
     }
 }
-fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, pid: u32) -> Result<i32> {
+type Peer = Option<(u32, u64, Option<String>)>;
+fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, peer: Peer) -> Result<i32> {
     stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
     let mut buf = vec![0u8; 65536];
     let (n, fds) = super::recv_fds(stream.as_raw_fd(), &mut buf, 3)?;
     let argv: Vec<String> = serde_json::from_slice(&buf[..n])?;
     let [stdin, stdout, stderr]: [OwnedFd; 3] = fds
         .try_into()
         .map_err(|_| anyhow::anyhow!("BROKER_PROTOCOL: three descriptors"))?;
-    // The caller is resolved from the kernel peer pid; an unresolvable one is refused.
-    let session =
-        super::attested_session(paths, pid).context("FORBIDDEN_FOR_ROLE: unknown caller")?;
+    // The caller was resolved at accept; it must still be the same process now.
+    let (pid, start, session) = peer.context("FORBIDDEN_FOR_ROLE: unknown caller")?;
+    let session = session
+        .filter(|_| crate::proc::identity::same(pid, start))
+        .context("FORBIDDEN_FOR_ROLE: unknown caller")?;
     if let Err(e) = admit(&argv, &session) {
         writeln!(std::fs::File::from(stderr), "{}", super::envelope(&e))?;
         return Ok(1);

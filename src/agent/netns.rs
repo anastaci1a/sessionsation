@@ -1,9 +1,9 @@
 //! Network namespaces for tagged sessions and account logins (host step H9). Each gets a veth
 //! pair `sxa<8 hex>` (host) / `sxb<8 hex>` (inside) on a /30 of 10.200.0.0/16, created down,
 //! IPv6 disabled on both ends, then up; its own loopback; NAT out by the host rules (H8).
-//! Filtering is the host's `raw PREROUTING` chain `AGENT-NET` (both families), which is
-//! checked here, never written: our jump must precede every ACCEPT/RETURN. Any failed `ip`
-//! step fails closed.
+//! Filtering is the host's `raw` chain `AGENT-NET` (both families), checked here against the
+//! exact expected rules, never written; PREROUTING must jump to it before any ACCEPT/RETURN.
+//! Any failed step fails closed.
 use super::{Table, io::tool};
 use crate::paths::Paths;
 use anyhow::{Context, Result, ensure};
@@ -33,28 +33,68 @@ fn run(tool_name: &str, args: &[&str]) -> Result<String> {
     );
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
-/// Our `AGENT-NET` jump is in `raw PREROUTING` of both families for the veth prefix, with no
-/// ACCEPT or RETURN above it (DROPs above are tolerated).
+/// The exact `raw AGENT-NET` chain (host step H8) per family, as `-S` prints it: DNS to the
+/// LAN resolver, then every non-unicast, private, link-local, multicast and reserved
+/// destination dropped (IPv4); everything dropped (IPv6).
+pub const AGENT_NET: [(&str, &[&str]); 2] = [
+    (
+        "iptables",
+        &[
+            "-N AGENT-NET",
+            "-A AGENT-NET -d 192.168.5.1/32 -p udp -m udp --dport 53 -j RETURN",
+            "-A AGENT-NET -d 192.168.5.1/32 -p tcp -m tcp --dport 53 -j RETURN",
+            "-A AGENT-NET -m addrtype ! --dst-type UNICAST -j DROP",
+            "-A AGENT-NET -d 0.0.0.0/8 -j DROP",
+            "-A AGENT-NET -d 10.0.0.0/8 -j DROP",
+            "-A AGENT-NET -d 172.16.0.0/12 -j DROP",
+            "-A AGENT-NET -d 192.168.0.0/16 -j DROP",
+            "-A AGENT-NET -d 100.64.0.0/10 -j DROP",
+            "-A AGENT-NET -d 169.254.0.0/16 -j DROP",
+            "-A AGENT-NET -d 224.0.0.0/4 -j DROP",
+            "-A AGENT-NET -d 240.0.0.0/4 -j DROP",
+        ],
+    ),
+    ("ip6tables", &["-N AGENT-NET", "-A AGENT-NET -j DROP"]),
+];
+/// In both families the chain is exactly [`AGENT_NET`], and `raw PREROUTING` jumps to it for
+/// the session veths and the gated bridge before any ACCEPT or RETURN (DROPs tolerated).
 pub fn rules_ok() -> Result<()> {
-    for family in ["iptables", "ip6tables"] {
-        let rules = run(family, &["-t", "raw", "-S", "PREROUTING"])?;
-        let mut jumped = false;
-        for r in rules.lines().filter(|l| l.starts_with("-A PREROUTING")) {
-            if r.contains("-i sxa+") && r.contains("-j AGENT-NET") {
-                jumped = true;
-                break;
+    for (family, chain) in AGENT_NET {
+        let rules = run(family, &["-t", "raw", "-S", "AGENT-NET"])?;
+        let words = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+        let found: Vec<String> = rules.lines().map(words).filter(|l| !l.is_empty()).collect();
+        ensure!(
+            found == chain.iter().map(|l| words(l)).collect::<Vec<_>>(),
+            "RUN_AS_UNPREPARED: {family} raw AGENT-NET is not the expected chain (H8)"
+        );
+        let mut jumps = vec![];
+        for r in run(family, &["-t", "raw", "-S", "PREROUTING"])?
+            .lines()
+            .map(words)
+        {
+            if r.ends_with("-j AGENT-NET") {
+                jumps.push(r);
+                continue;
             }
             ensure!(
-                !(r.ends_with("-j ACCEPT") || r.ends_with("-j RETURN")),
+                !r.starts_with("-A PREROUTING")
+                    || !(r.ends_with("-j ACCEPT") || r.ends_with("-j RETURN"))
+                    || jumps.len() == 2,
                 "RUN_AS_UNPREPARED: {family} raw PREROUTING accepts before AGENT-NET"
             );
         }
         ensure!(
-            jumped,
+            ["-i sxa+", "-i br-gated"]
+                .iter()
+                .all(|i| jumps.contains(&format!("-A PREROUTING {i} -j AGENT-NET"))),
             "RUN_AS_UNPREPARED: no {family} raw PREROUTING AGENT-NET jump (H8)"
         );
     }
     Ok(())
+}
+/// A live namespace of this name (`sandbox-exec` joins a running session's, never recreates it).
+pub fn exists(name: &str) -> bool {
+    std::path::Path::new("/run/netns").join(name).exists()
 }
 fn allocations(paths: &Paths) -> std::path::PathBuf {
     paths.root.join("agent").join("netns.json")
@@ -84,20 +124,22 @@ pub fn up(paths: &Paths, table: &Table, name: &str) -> Result<String> {
     let ip = |n: u32| format!("10.200.{}.{}", (base + n) >> 8, (base + n) & 255);
     let (gw, me) = (ip(1), ip(2));
     let ipv6 = |dev: &str| format!("net.ipv6.conf.{dev}.disable_ipv6=1");
-    const STEPS: [&str; 13] = [
-        "netns add {ns}",
-        "link add {host} type veth peer name {in}",
-        "link set {in} netns {ns}",
-        "netns exec {ns} {sysctl} -qw {v6:all} {v6:default} {v6:in}",
-        "netns exec {ns} {sysctl} -qw net.ipv6.conf.lo.disable_ipv6=1",
-        "addr add {gw}/30 dev {host}",
-        "-n {ns} addr add {me}/30 dev {in}",
-        "link set {host} up",
-        "-n {ns} link set {in} up",
-        "-n {ns} link set lo up",
-        "-n {ns} route add default via {gw}",
-        "-n {ns} link show {in}",
-        "link show {host}",
+    // IPv6 goes off on both ends after the veth exists and before any link is up.
+    const STEPS: [&str; 14] = [
+        "ip netns add {ns}",
+        "ip link add {host} type veth peer name {in}",
+        "sysctl -qw {v6:host}",
+        "ip link set {in} netns {ns}",
+        "ip netns exec {ns} {sysctl} -qw {v6:all} {v6:default} {v6:in}",
+        "ip netns exec {ns} {sysctl} -qw net.ipv6.conf.lo.disable_ipv6=1",
+        "ip addr add {gw}/30 dev {host}",
+        "ip -n {ns} addr add {me}/30 dev {in}",
+        "ip link set {host} up",
+        "ip -n {ns} link set {in} up",
+        "ip -n {ns} link set lo up",
+        "ip -n {ns} route add default via {gw}",
+        "ip -n {ns} link show {in}",
+        "ip link show {host}",
     ];
     let vars = [
         ("{ns}", name.to_owned()),
@@ -109,13 +151,17 @@ pub fn up(paths: &Paths, table: &Table, name: &str) -> Result<String> {
         ("{v6:all}", ipv6("all")),
         ("{v6:default}", ipv6("default")),
         ("{v6:in}", ipv6(&inside)),
+        ("{v6:host}", ipv6(&host)),
     ];
-    run("sysctl", &["-qw", &ipv6(&host)]).ok();
     for step in STEPS {
         // Substituted per token, so a tool path with spaces stays one argument.
         let sub = |t: &str| vars.iter().fold(t.to_owned(), |t, (k, v)| t.replace(k, v));
         let argv: Vec<String> = step.split(' ').map(sub).collect();
-        if let Err(e) = run("ip", &argv.iter().map(String::as_str).collect::<Vec<_>>()) {
+        let (tool_name, args) = argv.split_first().context("step")?;
+        if let Err(e) = run(
+            tool_name,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        ) {
             down(paths, name);
             return Err(e);
         }
