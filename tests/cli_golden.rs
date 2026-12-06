@@ -739,7 +739,7 @@ async fn capabilities_state_and_refusals_are_byte_identical() {
     let f = fixture().await;
     let (code, caps, _) = exec(Some(&f.paths.root), &argv(&["api", "capabilities"]), "");
     assert_eq!(code, 0);
-    golden("capabilities.json", &unversion(&caps));
+    golden("capabilities.json.golden", &unversion(&caps));
     for p in PROVIDERS {
         f.api(&["account", "add", &format!("{p}:g")]);
     }
@@ -769,9 +769,9 @@ async fn capabilities_state_and_refusals_are_byte_identical() {
         ids.push((id.clone(), format!("<session-{}>", PROVIDERS[i])));
         ids.push((generation.clone(), format!("<generation-{}>", PROVIDERS[i])));
     }
-    golden("state.json", &stable_state(&f, &["state"], &ids));
+    golden("state.json.golden", &stable_state(&f, &["state"], &ids));
     golden(
-        "state-cached.json",
+        "state-cached.json.golden",
         &stable_state(&f, &["state", "--cached"], &ids),
     );
     let mut text = String::new();

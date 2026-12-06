@@ -18,3 +18,7 @@ credentials.json
 /messaging/
 
 /target-*/
+
+# Hull scorer dependencies and pinned shfmt (installed locally, never tracked)
+/.hull/node_modules/
+/.hull/shfmt

@@ -1,0 +1,65 @@
+[components.sessionsation]
+role = "session-supervisor-cli"
+paths = ["src/**", "tests/**", "build.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", ".config/**", ".gitignore", "README.md", "LICENSE", "NOTICE"]
+production = ["src/**"]
+tests = ["tests/**"]
+nonhandwritten = ["tests/fixtures/ledger/receipts-v1.db"]
+commands = ["cargo test --locked", "cargo clippy --locked --all-targets -- -D warnings", "cargo build --release --locked"]
+config = ["Cargo.toml#package", "rust-toolchain.toml#toolchain", "clippy.toml#disallowed-methods", ".config/nextest.toml#profile.default"]
+deps = ["guard"]
+public = ["command:cargo test --locked", "command:cargo clippy --locked --all-targets -- -D warnings"]
+uses = ["config:guard/baseline.json#caps", "config:guard/baseline.json#ledger"]
+budget = 816935
+page = "README.md"
+
+[components.guard]
+role = "owned-role-ratchet"
+paths = ["guard/**"]
+production = []
+tests = []
+commands = ["cargo test --lib guard", "cargo test --lib guard::measure -- --ignored --nocapture"]
+config = ["guard/baseline.json#caps", "guard/baseline.json#ledger"]
+deps = []
+public = ["config:guard/baseline.json#caps", "config:guard/baseline.json#ledger"]
+uses = []
+budget = 34643
+page = "agents/README.md"
+
+[components.docs]
+role = "public-documentation"
+paths = ["docs/**", "agents/**", "AGENTS.md"]
+production = []
+tests = []
+commands = ["python3 scripts/check_docs.py"]
+config = ["docs/contract/v1.json#properties"]
+deps = []
+public = ["command:python3 scripts/check_docs.py", "config:docs/contract/v1.json#properties"]
+uses = []
+budget = 68588
+page = "docs/README.md"
+
+[components.scripts]
+role = "check-harness"
+paths = ["scripts/**", ".dockerignore"]
+production = []
+tests = []
+commands = ["scripts/check.sh", "scripts/check.sh --quick", "scripts/docker-check.sh", "scripts/smoke-installed.sh", "scripts/preflight-account-renames.sh", "python3 scripts/check_contract.py"]
+config = ["scripts/Dockerfile.check#NEXTEST_VERSION"]
+deps = ["sessionsation", "docs", "hull"]
+public = ["command:scripts/check.sh", "command:scripts/docker-check.sh"]
+uses = ["command:cargo test --locked", "command:cargo clippy --locked --all-targets -- -D warnings", "command:python3 scripts/check_docs.py", "config:docs/contract/v1.json#properties", "command:node .hull/hull.mjs check"]
+budget = 4905
+page = "agents/README.md"
+
+[components.hull]
+role = "snapshot-ratchet"
+paths = [".hull/**", ".github/workflows/hull.yml"]
+production = [".hull/hull.mjs"]
+tests = []
+commands = ["node .hull/hull.mjs check", "node .hull/hull.mjs init"]
+config = [".github/workflows/hull.yml#jobs.score"]
+deps = []
+public = ["command:node .hull/hull.mjs check"]
+uses = []
+budget = 6803
+page = "agents/README.md"

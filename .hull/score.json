@@ -1,0 +1,17 @@
+{
+  "structure": 0,
+  "docs": 338,
+  "duplicateOwners": 0,
+  "reachIns": 0,
+  "components": 5,
+  "identities": {
+    "docs/prose [[\"sessionsation\"],\"README.md\"]": 1,
+    "docs/prose [[\"docs\"],\"agents/README.md\"]": 13,
+    "docs/prose [[\"docs\"],\"docs/architecture.md\"]": 8,
+    "docs/prose [[\"docs\"],\"docs/changelog.md\"]": 21,
+    "docs/link [[\"docs\"],\"docs/changelog.md\"]": 2,
+    "docs/prose [[\"docs\"],\"docs/cli.md\"]": 2,
+    "docs/prose [[\"docs\"],\"docs/contract.md\"]": 267,
+    "docs/prose [[\"docs\"],\"docs/operations.md\"]": 24
+  }
+}

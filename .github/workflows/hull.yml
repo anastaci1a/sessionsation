@@ -1,0 +1,41 @@
+name: Hull
+
+on: [pull_request, push]
+permissions: { contents: read }
+jobs:
+  score:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v6
+        with: { node-version: '22', package-manager-cache: false }
+      - name: Check structure and docs
+        env:
+          HULL_REVIEW_KEY: ${{ vars.HULL_REVIEW_KEY }}
+          HULL_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HULL_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          base="$HULL_BASE"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base=$(git merge-base HEAD "refs/remotes/origin/$HULL_DEFAULT_BRANCH"); fi
+          npm install --prefix "$RUNNER_TEMP/hull" --no-save --package-lock=false --ignore-scripts marked@15.0.12 web-tree-sitter@0.27.2 yaml@2.8.2 prettier@3.10.1 @lumis-sh/wasm-javascript@0.26.6 @lumis-sh/wasm-bash@0.26.8 @lumis-sh/wasm-kotlin@0.26.7 @lumis-sh/wasm-python@0.26.7 @lumis-sh/wasm-toml@0.26.4 @lumis-sh/wasm-gitignore@0.26.4
+          export NODE_PATH="$RUNNER_TEMP/hull/node_modules" HULL_SHFMT="$RUNNER_TEMP/hull/shfmt"
+          (
+            cd "$RUNNER_TEMP/hull"
+            curl --fail-early -fsSL https://codeload.github.com/nverno/tree-sitter-jq/tar.gz/1e139eba1fd3a9c34a36f0f0f47ed8b73c9b4636 -o jq.tgz \
+              https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz -o sdk.tgz \
+              https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64 -o shfmt
+            sha256sum -c <<'SUMS'
+          b8fcdeda02eeafe88d14ba406ae1cc0bb5306c457340c356c928fb7edad1dc5a  jq.tgz
+          c6c38aab56e5de88adf6c1ebc9c3ae8da72f88ec2b656fb024eda8d4167a0bc5  sdk.tgz
+          SUMS
+            tar xzf jq.tgz
+            tar xzf sdk.tgz
+            mkdir -p "$NODE_PATH/tree-sitter-jq"
+            wasi-sdk-24.0-x86_64-linux/bin/clang --target=wasm32-wasi -Os -fPIC -nostdlib -shared -Wl,--no-entry,--export=tree_sitter_jq,--allow-undefined -o "$NODE_PATH/tree-sitter-jq/tree-sitter-jq.wasm" tree-sitter-jq-*/src/parser.c
+            chmod +x shfmt
+          )
+          checker=.hull/hull.mjs
+          if [[ template/hull.yml -ef .github/workflows/hull.yml ]]; then checker=scorer/hull.mjs; fi
+          node "$checker" check --base "$base"
