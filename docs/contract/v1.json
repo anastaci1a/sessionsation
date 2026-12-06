@@ -1368,7 +1368,10 @@
         "pane_close_reason": {"type": ["string", "null"]},
         "interrupted_turn": {"type": ["boolean", "null"]},
         "auto_start": {"type": ["object", "null"]},
-        "archived": {"const": true, "description": "Since 1.66.2: on the already_stopped answer for an archived session (any generation). Omitted otherwise."}
+        "archived": {"const": true, "description": "Since 1.66.2: on the already_stopped answer for an archived session (any generation). Omitted otherwise."},
+        "reap": {"type": ["object", "null"], "description": "Since 1.78.0: the generation reap {state: closed|failed|unconfined, reason, leaf, observed_at, boundary: sandbox|root_payload|null}."},
+        "retirement": {"type": ["object", "null"], "description": "Since 1.78.0: with --retirement, {id, op, succeeds, session, generation}."},
+        "replayed": {"type": "boolean", "description": "Since 1.78.0: with --retirement, true when this request dispatched nothing."}
       },
       "additionalProperties": true
     },

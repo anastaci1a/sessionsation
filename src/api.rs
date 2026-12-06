@@ -23,9 +23,9 @@ use std::{
 pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
-pub const CONTRACT_MINOR: u32 = 77;
-pub const CONTRACT_PATCH: u32 = 1;
-pub const CONTRACT_VERSION: &str = "1.77.1";
+pub const CONTRACT_MINOR: u32 = 78;
+pub const CONTRACT_PATCH: u32 = 0;
+pub const CONTRACT_VERSION: &str = "1.78.0";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -91,6 +91,10 @@ pub fn operations_list(paths: &Paths) -> Result<Vec<Value>> {
     ops.extend(claude_switch::operations(paths)?);
     ops.extend(auto_recover::operations(paths)?);
     ops.extend(external::archiving::operations(paths)?);
+    ops.extend(external::retire::operations(
+        paths,
+        &external::jobs(paths)?,
+    )?);
     ops.extend(external::spaces::operations(paths)?);
     ops.extend(inline::operations(paths)?);
     ops.extend(messaging::compaction::operations(paths)?);
@@ -358,6 +362,12 @@ pub enum Command {
         /// Cancel the session's own still-queued input first and list it (1.69.3).
         #[arg(long)]
         discard_queued: bool,
+        /// The retirement this stop belongs to: one stop per (retirement, predecessor) (1.78.0).
+        #[arg(long)]
+        retirement: Option<String>,
+        /// The failed stop this one succeeds (requires --retirement; 1.78.0).
+        #[arg(long, requires = "retirement")]
+        succeeds: Option<String>,
     },
     Resume {
         #[arg(long)]
@@ -2226,6 +2236,9 @@ pub fn capabilities() -> Value {
             "read_triggered":"once per recorded reset, at the supervisor's next tick (at most 60 s), with the meter's token rules",
             "then":"the provider read's new future resets_at, or 0% with resets_at null and starts_on_first_use:true for a window that has not started"}});
     value["live_activity"] = json!({"since_revision":37,"version":1,"field":"sessions[].live_activity","providers":["codex","claude","gemini","antigravity"],"claude_gemini_antigravity_since_contract":"1.42.0","states":["working","idle","turn_ended","blocked","error","unknown"],"native_sources":{"claude":["native_registry","transcript_tail"],"gemini":["transcript_tail"],"antigravity":["transcript_tail"]},"error_text":"provider turn-error text, bounded to 300 characters, only with state error","cached_state":true,"source":"app_server_thread_status_else_rollout_tail"});
+    value["stop_retirement"] = json!({"since_contract":"1.78.0","args":["--retirement","--succeeds"],"echo":"retirement","replayed":"api stop responses only",
+        "errors":["STOP_SUCCESSION_MISMATCH","SESSION_OPERATION_IN_PROGRESS"],"reap":{"states":["closed","failed","unconfined"],"failed":["STOP_REAP_TIMEOUT","REAP_REPOPULATED","REAP_UNPROVEN"],
+        "unconfined":["PRE_1_78_LAUNCH","SHARED_SERVER","NO_CGROUP2"],"boundaries":["sandbox","root_payload"],"proves_closed":"state closed with boundary sandbox"}});
     value["pending_operations"] = json!({"since_revision":37,"field":"sessions[].pending_operations","kinds":["stop","pause","switch","restart"],"stop_wait_expiry_seconds":external::TERMINATE_WAIT_SECONDS});
     value["native_send_checks"] = json!({"since_revision":37,"version":1,"commands":["send"],"modes":["submit","queue"],"providers":["codex"],"readiness_wait_seconds":20,"consumption_wait_seconds":8,"unconsumed_input":"removed_and_failed:input_not_consumed","unproven_input":"delivery_unknown:consumption_unverified","failed_turn_accepts_input":true});
     value["codex_submit_diagnostics"] = json!({"since_contract":"1.58.0","version":1,
@@ -3408,9 +3421,73 @@ pub async fn run(paths: &Paths, command: Command) -> Result<()> {
     }
 }
 async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Value>) -> Result<()> {
-    use external::archiving::Kind;
     let mut command = command;
     resolve_session_args(paths, &mut command)?;
+    // Contract 1.78.0: a retirement stop is admitted (replayed, resumed or new) before dispatch.
+    let Command::Stop {
+        session,
+        expected_generation,
+        retirement: Some(retirement),
+        succeeds,
+        ..
+    } = &command
+    else {
+        return run_resolved(paths, command, discarded).await;
+    };
+    let lookup = |id: &str| stop_lookup(paths, id);
+    let ids = (session.as_str(), expected_generation.as_str());
+    let current = catalog::find(paths, session)?;
+    let attached = current
+        .attachment
+        .as_ref()
+        .map(|a| (a.pid, a.process_start));
+    match external::retire::admit(
+        paths,
+        retirement,
+        succeeds.as_deref(),
+        ids,
+        attached,
+        lookup,
+    )? {
+        external::retire::Admission::Replay(mut v) => {
+            v["replayed"] = json!(true);
+            print(v)
+        }
+        external::retire::Admission::Dispatch(request) => {
+            // A successor: R holds the first generation, which a failed stop may have changed
+            // while the same process (or none) is attached; it targets the current one.
+            let mut command = command;
+            if let Command::Stop {
+                expected_generation,
+                ..
+            } = &mut command
+                && !request.echo["succeeds"].is_null()
+            {
+                *expected_generation = current.generation();
+            }
+            let run = run_resolved(paths, command, discarded);
+            let out = external::STOP_REQUEST.scope(request.clone(), run).await;
+            if let Err(e) = &out {
+                external::retire::settle(paths, &request, Err(format!("{e:#}")))?;
+            }
+            out
+        }
+    }
+}
+/// A retirement stop's current public value: its handoff job, else its settled record.
+fn stop_lookup(paths: &Paths, id: &str) -> Result<Option<Value>> {
+    match external::jobs(paths)?.into_iter().find(|j| j.id == id) {
+        Some(job) => Ok(Some(operation(paths, job)?)),
+        None => external::retire::recorded(paths, id),
+    }
+}
+async fn run_resolved(
+    paths: &Paths,
+    command: Command,
+    discarded: &mut Option<Value>,
+) -> Result<()> {
+    use external::archiving::Kind;
+    let mut command = command;
     let via_detach = detached_target(paths, &mut command).await?;
     if let Some(operation) = space_hungry(&command) {
         disk_space::preflight(paths, operation)?;
@@ -4055,6 +4132,11 @@ async fn run_command(paths: &Paths, command: Command, discarded: &mut Option<Val
             result["generation"] = json!(s.generation());
         }
     }
+    if let Ok(request) = external::STOP_REQUEST.try_with(Clone::clone) {
+        result["retirement"] = request.echo.clone();
+        result["replayed"] = json!(false);
+        external::retire::settle(paths, &request, Ok(&result))?;
+    }
     print(result)
 }
 
@@ -4638,6 +4720,7 @@ async fn stop_antigravity(
     })
     .await??;
     // The stop is verified (process gone by exact identity) only now; a failed stop returned above.
+    let reap = external::reap::checked(external::reap::reap(paths, &s.id).await)?;
     let target = observation
         .attachment
         .as_ref()
@@ -4649,7 +4732,7 @@ async fn stop_antigravity(
         "detail":"Antigravity received SIGTERM, flushed its conversation and exited; the session is saved and can be resumed.",
         "pane_closed":pane_closed,"pane_close_reason":pane_close_reason,
         "provider":"antigravity","signal":"SIGTERM","pid":stopped.pid,"process_start":stopped.process_start,
-        "provider_conversation_id":stopped.conversation_id,"source_account_id":format!("antigravity:{}",s.account)}),
+        "provider_conversation_id":stopped.conversation_id,"source_account_id":format!("antigravity:{}",s.account),"reap":reap}),
         &s,
     ))
 }
@@ -4722,6 +4805,7 @@ async fn stop_claude(paths: &Paths, id: &str, generation: &str, keep_pane: bool)
         }
         Err(e) => return Err(e),
     };
+    let reap = external::reap::checked(external::reap::reap(paths, &s.id).await)?;
     let target = observation
         .attachment
         .as_ref()
@@ -4734,7 +4818,7 @@ async fn stop_claude(paths: &Paths, id: &str, generation: &str, keep_pane: bool)
         "pane_closed":pane_closed,"pane_close_reason":pane_close_reason,
         "provider":"claude","signal":"SIGTERM","pid":stopped.pid,"process_start":stopped.process_start,
         "interrupted_turn":stopped.was_busy,
-        "provider_conversation_id":s.conversation_id,"source_account_id":format!("claude:{}",s.account)}),
+        "provider_conversation_id":s.conversation_id,"source_account_id":format!("claude:{}",s.account),"reap":reap}),
         &s,
     ))
 }
@@ -4816,9 +4900,11 @@ async fn already_stopped(paths: &Paths, s: &catalog::Session, keep_pane: bool) -
                 .filter(|a| external::attachment_definitely_gone(a.pid, a.process_start))
                 .map(|a| a.target.clone())
         });
+    // 1.78.0: what the stopped generation left behind is reaped too.
+    let reap = external::reap::checked(external::reap::reap(paths, &s.id).await)?;
     let (pane_closed, pane_close_reason) = close_stopped_pane(paths, keep_pane, pane).await?;
     let mut v = json!({"session_id":s.id,"already_stopped":true,"phase":"complete",
-        "pane_closed":pane_closed,"pane_close_reason":pane_close_reason});
+        "pane_closed":pane_closed,"pane_close_reason":pane_close_reason,"reap":reap});
     if archived {
         v["archived"] = json!(true);
         v["detail"] = json!("The session is archived; nothing of it runs and nothing was stopped.");
@@ -4964,7 +5050,8 @@ fn operation(paths: &Paths, j: external::Job) -> Result<Value> {
         "can_recover": crate::background::worker_stopped(&paths.root.join(layout::HANDOFF_JOBS).join(format!("{}.worker-lock", j.id)))? && (j.phase == "failed" || j.worker_stopped()),
         "can_respond":j.phase.starts_with("awaiting_"),
         "non_steering":j.non_steering,
-        "pane_closed":j.pane_closed.unwrap_or(false),"pane_close_reason":j.pane_close_reason}),
+        "pane_closed":j.pane_closed.unwrap_or(false),"pane_close_reason":j.pane_close_reason,
+        "reap":j.reap,"retirement":j.retirement}),
     )
 }
 fn managed_operation(paths: &Paths, id: &str) -> Result<external::Job> {

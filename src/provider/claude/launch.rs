@@ -114,6 +114,7 @@ fn exec(p: &Paths, home: &Path, cwd: &Path, argv: &[String], s: &catalog::Sessio
         let writable = crate::agent::session_writable(p, s, cwd)?;
         command.args(&argv[1..]).current_dir(cwd);
         let plan = crate::agent::sandbox::session_plan(p, s, &account, &command, &writable)?;
+        crate::external::reap::enter(p, &s.id, None, true); // 1.78.0: bwrap and all inside
         match crate::agent::sandbox::enter(&plan)? {}
     }
     command.envs(crate::provider::session_tmp_of(p, s)?);
@@ -124,6 +125,7 @@ fn exec(p: &Paths, home: &Path, cwd: &Path, argv: &[String], s: &catalog::Sessio
         }
     }
     command.args(&argv[1..]).current_dir(cwd);
+    crate::external::reap::enter(p, &s.id, None, false);
     Err(command.exec()).context("could not launch Claude")
 }
 

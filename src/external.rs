@@ -536,6 +536,12 @@ pub struct Job {
     pub pane_closed: Option<bool>,
     #[serde(default)]
     pub pane_close_reason: Option<String>,
+    /// 1.78.0: a terminate's generation reap (the public `reap` object).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reap: Option<Value>,
+    /// 1.78.0: the retirement this stop belongs to (`{id, succeeds, session, generation}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<Value>,
     /// 1.73.12: the question (phase, text) an answer restarted this worker for; not journaled.
     #[serde(skip)]
     pub resumed: Option<(String, String)>,
@@ -1664,6 +1670,8 @@ async fn run_account_thread_inner(
     }
     let name = home.file_name().unwrap_or_default().to_string_lossy();
     let tmp = crate::provider::session_tmp_env(paths, crate::provider::ProviderId::Codex, &name)?;
+    // 1.78.0: tools run in the shared account server, outside any leaf of this session.
+    reap::enter(paths, &session_id, Some("SHARED_SERVER"), false);
     let error = Command::new(&config.codex_binary)
         .args(["resume", id, "--remote"])
         .arg(control_uri(&home))
@@ -2190,6 +2198,11 @@ fn enqueue_with_id(
     policy: EnqueuePolicy<'_>,
 ) -> Result<Job> {
     let automatic_id = policy.automatic_id;
+    // 1.78.0: a retirement stop has its admitted id and never joins another job.
+    let requested = STOP_REQUEST
+        .try_with(Clone::clone)
+        .ok()
+        .filter(|_| kind == "terminate");
     let _queue_lock = crate::paths::lock_existing_parent(&jobs_dir(paths)?.join("queue.lock"))?;
     let _admission = if source.thread_id.is_empty() {
         None
@@ -2234,6 +2247,11 @@ fn enqueue_with_id(
         // still startable) and starts it; another whose worker is gone fails as that worker
         // would have, unless recover must undo its changes (no new job beside those).
         let fresh = unstarted(paths, &raw);
+        ensure!(
+            requested.is_none() || existing.stalled,
+            "{}",
+            held.message()
+        );
         let joins = automatic_id.is_none() && same_request(&raw) && raw.startable();
         if fresh && joins && (!policy.non_steering || raw.non_steering) {
             start_again(paths, &raw.id)?;
@@ -2284,9 +2302,12 @@ fn enqueue_with_id(
         resume_destination: policy.resume_destination.map(str::to_owned),
         resume_directory: policy.resume_directory.map(Path::to_path_buf),
         non_steering: policy.non_steering,
-        id: automatic_id
-            .map(str::to_owned)
+        id: requested
+            .as_ref()
+            .map(|r| r.id.clone())
+            .or(automatic_id.map(str::to_owned))
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        retirement: requested.map(|r| r.echo),
         kind: kind.into(),
         resume_after_move: !policy.non_steering
             && kind == "account"
@@ -2889,7 +2910,9 @@ pub mod archiving;
 pub mod hosting;
 mod movement;
 pub mod opening;
+pub(crate) mod reap;
 pub mod relocation;
+pub(crate) mod retire;
 mod rollout_scan;
 pub mod session_control;
 pub mod spaces;
@@ -3158,6 +3181,8 @@ tokio::task_local! {
     /// Contract 1.71.2: the conversation whose `api stop --discard-queued` runs in this task;
     /// set only around that stop's discard.
     pub(crate) static STOP_DISCARD: String;
+    /// Contract 1.78.0: the retirement stop this request dispatches (its id and echo).
+    pub(crate) static STOP_REQUEST: retire::StopRequest;
 }
 
 /// Same lock order as enqueue_with_id. Hold both across the actual native mutation.

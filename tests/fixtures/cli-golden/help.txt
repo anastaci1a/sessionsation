@@ -3414,6 +3414,10 @@ Options:
           
       --discard-queued
           Cancel the session's own still-queued input first and list it (1.69.3)
+      --retirement <RETIREMENT>
+          The retirement this stop belongs to: one stop per (retirement, predecessor) (1.78.0)
+      --succeeds <SUCCEEDS>
+          The failed stop this one succeeds (requires --retirement; 1.78.0)
   -h, --help
           Print help
 
@@ -3443,6 +3447,10 @@ Options:
           
       --discard-queued
           Cancel the session's own still-queued input first and list it (1.69.3)
+      --retirement <RETIREMENT>
+          The retirement this stop belongs to: one stop per (retirement, predecessor) (1.78.0)
+      --succeeds <SUCCEEDS>
+          The failed stop this one succeeds (requires --retirement; 1.78.0)
   -h, --help
           Print help
 

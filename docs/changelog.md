@@ -20,6 +20,7 @@ and package history are in Git.
 
 ## Versions
 
+- **1.78.0** Retirement stops: `--retirement`/`--succeeds` journal one stop per predecessor; launches join a cgroup leaf that a stop kills and proves closed (`reap`).
 - **1.77.1** `pending_operations` never lists a settled job whose worker is still exiting (live or cached); that worker still blocks admission until it exits.
 - **1.77.0** Agent custody: tagged (`run_as`) agent accounts and Claude sessions in a root-built sandbox as the agent uid, READ-AS-AGENT, the agent socket, `api caller`/`exec`/`append`/`lead-rebind`, the CI gate ([agent custody](contract.md#agent-custody)).
 - **1.76.2** Stopping a loaded idle Codex terminal works again (1.76.1 refused it with `SOURCE_UNLOADED_UNSETTLED`); a settled stop's worker frees its lock first; refusals name a terminate job `stop`.

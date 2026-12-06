@@ -1081,6 +1081,16 @@ pub(super) async fn stop_source(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         ensure!(observed()?, "tmux has not observed the stopped source yet");
+        if job.kind == "terminate" {
+            // 1.78.0: the generation (every descendant) is proven closed before `verified`.
+            let thread = &job.source.thread_id;
+            let sessions = crate::catalog::list(paths)?.into_iter();
+            if let Some(s) = sessions.into_iter().find(|s| &s.conversation_id == thread) {
+                job.reap = Some(super::reap::reap(paths, &s.id).await);
+                save_job(paths, job)?;
+                super::reap::checked(job.reap.clone().unwrap_or_default())?;
+            }
+        }
     }
     phase(
         paths,

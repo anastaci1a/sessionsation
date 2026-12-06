@@ -463,6 +463,8 @@ fn inactive_discovery_prefers_longest_consistent_copy() {
         close_pane: false,
         pane_closed: None,
         pane_close_reason: None,
+        reap: None,
+        retirement: None,
         resumed: None,
         stalled: false,
     };

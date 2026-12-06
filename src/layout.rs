@@ -111,6 +111,10 @@ pub const SESSION_LAUNCHES_LOCK: &str = "operations/session-launches/journal.loc
 pub const MOVE_BACKUPS: &str = "operations/move-backups";
 /// `root migrate` run and per-session journals (contract 1.54.0); never pruned.
 pub const ROOT_MIGRATIONS: &str = "operations/root-migrations";
+/// Contract 1.78.0: each session's newest generation launch and its closure proof.
+pub const GENERATIONS: &str = "operations/generations";
+/// Contract 1.78.0: stop succession per retirement (index and per-stop records).
+pub const STOP_RETIREMENTS: &str = "operations/stop-retirements";
 pub const PROJECT_RELOCATION_LOCK: &str = "operations/project-relocation.lock";
 
 pub const RECEIPTS_DB: &str = "messaging/receipts.db";

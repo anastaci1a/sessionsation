@@ -953,3 +953,82 @@ async fn a_settled_job_with_an_exiting_worker_is_not_a_pending_operation() {
     assert!(ok, "{stopped}");
     assert_eq!(stopped["result"]["phase"], "complete", "{stopped}");
 }
+
+/// 1.78.0: `api stop --retirement R [--succeeds P]`. One stop per (R, P), journaled before
+/// dispatch; a repeat replays it; a failed stop has exactly one successor; lookups echo R.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retirement_stops_replay_by_id_and_a_failed_stop_has_one_successor() {
+    let f = Fixture::new().await;
+    f.live(ID, false);
+    let s = session(&f);
+    let (id, generation) = (s["id"].as_str().unwrap(), s["generation"].as_str().unwrap());
+    let retire = |extra: &[&str]| {
+        let mut args = vec![
+            "stop",
+            "--session",
+            id,
+            "--expected-generation",
+            generation,
+            "--wait",
+        ];
+        args.extend(["--retirement", "R1"]);
+        args.extend(extra);
+        run(&f, &args, &[])
+    };
+    // Queued input: the first stop fails before it stops anything.
+    f.a.lock().unwrap().queue_after_reads = Some(0);
+    let (ok, failed) = retire(&[]);
+    assert!(!ok, "{failed}");
+    // A repeat is the same stop (its record or job), never a second one.
+    let (_, again) = retire(&[]);
+    let first = again["result"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(failed["error"]["operation"]["id"], first, "{failed}");
+
+    assert_eq!(again["result"]["replayed"], true, "{again}");
+    assert_eq!(again["result"]["phase"], "failed", "{again}");
+    assert_eq!(again["result"]["retirement"]["session"], id, "{again}");
+    assert_eq!(
+        again["result"]["retirement"]["generation"], generation,
+        "{again}"
+    );
+    // An unrelated predecessor binds nothing and dispatches nothing.
+    let (ok, refused) = retire(&["--succeeds", "not-an-operation"]);
+    assert!(!ok, "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("STOP_SUCCESSION_MISMATCH"),
+        "{refused}"
+    );
+    // The one successor of the failed stop completes once the input is gone.
+    f.a.lock().unwrap().queue_after_reads = None;
+    let (ok, next) = retire(&["--succeeds", &first]);
+    assert!(ok, "{next}");
+    let second = next["result"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(second, first);
+    assert_eq!(next["result"]["phase"], "complete", "{next}");
+    assert_eq!(next["result"]["replayed"], false, "{next}");
+    assert_eq!(next["result"]["retirement"]["succeeds"], first, "{next}");
+    assert_eq!(next["result"]["reap"]["state"], "unconfined", "{next}"); // fixture launch: no record
+    let (_, replay) = retire(&["--succeeds", &first]);
+    assert_eq!(
+        (
+            replay["result"]["id"].as_str(),
+            replay["result"]["replayed"].as_bool()
+        ),
+        (Some(second.as_str()), Some(true)),
+        "{replay}"
+    );
+    // Lookups echo the retirement and never carry `replayed`.
+    let ops = run(&f, &["operations"], &[]).1;
+    let op = ops["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == second.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(op["retirement"]["id"], "R1", "{op}");
+    assert!(op.get("replayed").is_none(), "{op}");
+}
