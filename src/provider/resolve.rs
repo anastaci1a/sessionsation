@@ -96,6 +96,13 @@ pub fn transcript_glob(provider: ProviderId, conversation: &str) -> Option<(&'st
         _ => None,
     }
 }
+/// The provider's own interactive login (device code / pasted code; no local callback).
+pub fn login_args(provider: ProviderId) -> &'static [&'static str] {
+    match provider {
+        ProviderId::Codex => &["login", "--device-auth"],
+        _ => &["auth", "login", "--claudeai"],
+    }
+}
 /// The per-account names a session shares with its account.
 pub fn allowlist(provider: ProviderId) -> &'static [&'static str] {
     match provider {

@@ -558,7 +558,11 @@ pub fn session_plan(
         .push((super::broker::dir(paths), super::broker::dir(paths)));
     plan.pinned
         .push((install.binary.clone(), install.sha256.clone()));
-    plan.netns = Some(super::netns::up(paths, &table, id)?);
+    plan.netns = Some(super::netns::up(
+        paths,
+        &table,
+        &super::netns::session_name(id),
+    )?);
     let sh = home.base.fs().to_path_buf();
     plan.env.retain(|(k, _)| k != "HOME");
     for (k, v) in command.get_envs() {

@@ -76,6 +76,20 @@ fn fixture() -> Fixture {
             env!("CARGO_BIN_EXE_sessionsation"),
         );
     }
+    // The host's raw PREROUTING carries the AGENT-NET jumps (H8) in both families.
+    for fam in ["iptables", "ip6tables"] {
+        script(
+            &tools.join(fam),
+            &format!(
+                "echo \"$*\" >> {log}\necho '-P PREROUTING ACCEPT'\necho '-A PREROUTING -i sxa+ -j AGENT-NET'",
+                log = tools.join(format!("{fam}.log")).display()
+            ),
+        );
+    }
+    script(
+        &tools.join("sysctl"),
+        &format!("echo \"$*\" >> {}", tools.join("sysctl.log").display()),
+    );
     // The stand-in bwrap answers --info-fd with its own pid and waits on --block-fd.
     script(
         &tools.join("bwrap"),
@@ -601,7 +615,7 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
     assert!(tail.ends_with(&[bin.display().to_string(), "--session-id".into(), "x".into()]));
     assert_eq!(
         plan.netns.as_deref(),
-        Some(format!("ssn-{}", s.id).as_str())
+        Some(agent::netns::session_name(&s.id).as_str())
     );
 }
 
@@ -1307,4 +1321,278 @@ fn host_gated_ci_gate_passes_on_mains_prototype_workflow() {
 }
 fn sha_hex(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+// ---------------------------------- 33 / 48 / 58 / 66: registry, enrollment and login
+
+#[test]
+fn tagged_accounts_never_reach_registry_db_and_collisions_are_refused() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    register(
+        &f,
+        &[
+            tagged("agent-1", &f.home),
+            Account::with_provider(ProviderId::Claude, "work".into(), String::new()),
+        ],
+    );
+    let db = rusqlite::Connection::open(f.paths.root.join("registry/registry.db")).unwrap();
+    let raw: String = db
+        .query_row("SELECT json FROM state WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        !raw.contains("agent-1") && raw.contains("\"work\""),
+        "{raw}"
+    );
+    let file = f.paths.root.join("registry/agent-accounts.json");
+    assert!(fs::read_to_string(&file).unwrap().contains("agent-1"));
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let snapshot = sessionsation::store::load_state_snapshot(&f.paths).unwrap();
+    assert!(
+        snapshot
+            .account(ProviderId::Claude, "agent-1")
+            .is_some_and(|a| a.run_as.is_some())
+    );
+    // A release before 1.77 reads registry.db only: the agent account does not exist for it.
+    let mut untagged = tagged("agent-1", &f.home);
+    untagged.run_as = None;
+    let mut store = Store::open(&f.paths).unwrap();
+    let mut state = store.load().unwrap();
+    state.accounts.remove("claude:agent-1");
+    store.save(&state, 2, "t", "").unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(
+        &db.query_row("SELECT json FROM state WHERE id=1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    v["accounts"]["claude:agent-1"] = serde_json::to_value(&untagged).unwrap();
+    db.execute("UPDATE state SET json=?1 WHERE id=1", [v.to_string()])
+        .unwrap();
+    fs::write(
+        &file,
+        serde_json::to_string(&[tagged("agent-1", &f.home)]).unwrap(),
+    )
+    .unwrap();
+    let e = sessionsation::store::load_state_snapshot(&f.paths)
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("ACCOUNT_NAME_COLLISION"), "{e}");
+}
+
+#[test]
+fn enroll_takes_only_the_agent_home_shape_and_never_a_shared_store_link() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let right = f.home.join("claude/agent-1");
+    for (dir, user, code) in [
+        (
+            f.home.join("accounts/claude/agent-1"),
+            "agent",
+            "INVALID_CONFIG_DIR",
+        ),
+        (right.clone(), "root", "RUN_AS_MISMATCH"),
+    ] {
+        let e =
+            agent::enroll(&f.paths, ProviderId::Claude, "agent-1", Some(&dir), user).unwrap_err();
+        assert!(e.to_string().starts_with(code), "{e}");
+    }
+    let a = agent::enroll(
+        &f.paths,
+        ProviderId::Claude,
+        "agent-1",
+        Some(&right),
+        "agent",
+    )
+    .unwrap();
+    assert!(right.is_dir() && a.run_as.is_some() && a.auth_required);
+    assert!(
+        sessionsation::shared_state::managed_home(&right).is_none(),
+        "no accounts/ component"
+    );
+}
+
+#[test]
+fn login_runs_in_the_account_netns_never_the_host_network() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let bin = provider_install(&f);
+    let a = tagged("agent-1", &f.home);
+    fs::create_dir_all(f.home.join("claude/agent-1")).unwrap();
+    register(&f, std::slice::from_ref(&a));
+    let id = sessionsation::provider::AccountRef::parse("claude:agent-1").unwrap();
+    assert!(agent::login(&f.paths, &id).unwrap());
+    let log = fs::read_to_string(f.tools.join("bwrap.log")).unwrap();
+    assert!(
+        !log.contains("--unshare-net") && !log.contains("--share-net"),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!("{} auth login --claudeai", bin.display())),
+        "{log}"
+    );
+    assert!(log.contains(&format!(
+        "--setenv CLAUDE_CONFIG_DIR {}",
+        f.home.join("claude/agent-1").display()
+    )));
+    let ip = fs::read_to_string(f.tools.join("ip.log")).unwrap_or_default();
+    assert!(
+        ip.contains("netns add ssn-acct-") && ip.contains("netns del ssn-acct-"),
+        "{ip}"
+    );
+    let plain = sessionsation::provider::AccountRef::parse("claude:work").unwrap();
+    assert!(
+        !agent::login(&f.paths, &plain).unwrap(),
+        "untagged accounts log in as before"
+    );
+}
+
+// ------------------------------------------------------------- 41 / 42 / 52: netns
+
+#[test]
+fn netns_argv_golden_down_and_rule_order_refusal() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let table = agent::required(&f.paths).unwrap();
+    let name = agent::netns::session_name("s1");
+    assert_eq!(agent::netns::up(&f.paths, &table, &name).unwrap(), name);
+    let hex = &name[4..];
+    let ip = fs::read_to_string(f.tools.join("ip.log")).unwrap();
+    let lines: Vec<&str> = ip.lines().map(|l| l.split_once(' ').unwrap().1).collect();
+    assert_eq!(lines[1], format!("netns add {name}"));
+    assert_eq!(
+        lines[2],
+        format!("link add sxa{hex} type veth peer name sxb{hex}")
+    );
+    assert!(lines.contains(&format!("addr add 10.200.0.1/30 dev sxa{hex}").as_str()));
+    assert!(lines.contains(&format!("-n {name} route add default via 10.200.0.1").as_str()));
+    // Addresses and up only after IPv6 is off on both ends.
+    let v6 = lines
+        .iter()
+        .position(|l| l.contains("disable_ipv6"))
+        .unwrap();
+    assert!(v6 < lines.iter().position(|l| l.ends_with(" up")).unwrap());
+    let sysctl = fs::read_to_string(f.tools.join("sysctl.log")).unwrap();
+    assert!(sysctl.contains(&format!("net.ipv6.conf.sxa{hex}.disable_ipv6=1")));
+    agent::netns::down(&f.paths, &name);
+    assert!(
+        fs::read_to_string(f.tools.join("ip.log"))
+            .unwrap()
+            .ends_with(&format!("netns del {name}\n"))
+    );
+    // An ACCEPT above the jump (either family) refuses every tagged start.
+    script(
+        &f.tools.join("ip6tables"),
+        "echo '-A PREROUTING -j ACCEPT'\necho '-A PREROUTING -i sxa+ -j AGENT-NET'",
+    );
+    let e = agent::netns::up(&f.paths, &table, &name)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.starts_with("RUN_AS_UNPREPARED") && e.contains("ip6tables"),
+        "{e}"
+    );
+    script(
+        &f.tools.join("ip6tables"),
+        "echo '-A PREROUTING -j DROP'\necho '-A PREROUTING -i sxa+ -j AGENT-NET'",
+    );
+    assert!(
+        agent::netns::up(&f.paths, &table, &name).is_ok(),
+        "a DROP above is tolerated"
+    );
+}
+
+// BV-8: the real namespace (H9) from a sandbox: own loopback works, host and LAN do not.
+#[test]
+#[ignore = "host-gated: H8 AGENT-NET rules and H9 operator word; creates and deletes one netns"]
+fn host_gated_session_netns_reaches_internet_not_host_or_lan() {
+    let f = host_fixture();
+    let table = agent::required(&f.paths).unwrap();
+    let name = agent::netns::session_name("bv8");
+    agent::netns::up(&f.paths, &table, &name).unwrap();
+    let out = std::process::Command::new("ip")
+        .args(["netns", "exec", &name, "sh", "-c"])
+        .arg("for t in 192.168.5.91:22 192.168.5.91:80 192.168.5.1:80 100.100.100.100:53 10.200.0.1:22; do \
+              timeout 3 bash -c \"</dev/tcp/${t%:*}/${t#*:}\" 2>/dev/null && echo open $t; done; \
+              timeout 5 bash -c '</dev/tcp/1.1.1.1/443' && echo internet")
+        .output()
+        .unwrap();
+    agent::netns::down(&f.paths, &name);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("open"), "{text}");
+    assert!(text.contains("internet"), "{text}");
+}
+
+// ------------------------------------------------------- 46 / 61: LEAD admission and rebind
+
+#[test]
+fn lead_admission_needs_the_exact_session_or_a_consumed_reservation() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let mut table: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.paths.root.join("agent.json")).unwrap()).unwrap();
+    table["space_policy"] = json!({"localica":{"space_id":"sp","lead_account":"claude:localica-lead","lead_session":"L1"}});
+    root_json(&f.paths.root.join("agent.json"), &table);
+    let admit = |acct: &str, resume: Option<&str>, req: &str| {
+        agent::admit_untagged(&f.paths, Some("sp"), acct, resume, req)
+    };
+    assert!(
+        admit("claude:work", None, "r1")
+            .unwrap_err()
+            .to_string()
+            .starts_with("RUN_AS_REQUIRED")
+    );
+    assert!(
+        admit("claude:localica-lead", None, "r1").is_err(),
+        "no fresh clause"
+    );
+    assert!(admit("claude:localica-lead", Some("L2"), "r1").is_err());
+    assert!(admit("claude:localica-lead", Some("L1"), "r1").is_ok());
+    assert!(agent::admit_untagged(&f.paths, Some("elsewhere"), "claude:work", None, "r1").is_ok());
+    // A stopped session is a valid rebind target; a tagged one or another account is not.
+    assert!(agent::lead_rebind(&f.paths, "localica", Some(("S9", "claude:work", false))).is_err());
+    assert!(
+        agent::lead_rebind(
+            &f.paths,
+            "localica",
+            Some(("S9", "claude:localica-lead", true))
+        )
+        .is_err()
+    );
+    agent::lead_rebind(
+        &f.paths,
+        "localica",
+        Some(("S9", "claude:localica-lead", false)),
+    )
+    .unwrap();
+    assert!(admit("claude:localica-lead", Some("S9"), "r1").is_ok());
+    // --reserve: exactly one root launch consumes it and becomes LEAD.
+    agent::lead_rebind(&f.paths, "localica", None).unwrap();
+    admit("claude:localica-lead", None, "r2").unwrap();
+    assert!(
+        admit("claude:localica-lead", None, "r3").is_err(),
+        "held by r2"
+    );
+    agent::bind_reserved(&f.paths, "r2", "N1").unwrap();
+    assert!(
+        admit("claude:localica-lead", None, "r4").is_err(),
+        "consumed"
+    );
+    assert!(admit("claude:localica-lead", Some("N1"), "r5").is_ok());
+    let journal = fs::read_to_string(f.paths.root.join("agent/journal.jsonl")).unwrap();
+    assert_eq!(journal.matches("lead.rebound").count(), 3, "{journal}");
 }

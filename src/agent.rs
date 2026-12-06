@@ -468,6 +468,90 @@ fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `account add --run-as`: a dedicated agent account whose home is exactly
+/// `<agent-home>/<provider>/<name>` (never `accounts/`, so no shared-store link can apply),
+/// created as the agent; it starts logged out.
+pub fn enroll(
+    paths: &Paths,
+    provider: crate::provider::ProviderId,
+    name: &str,
+    dir: Option<&Path>,
+    run_as: &str,
+) -> Result<crate::model::Account> {
+    let table = required(paths)?;
+    let user = table.user()?;
+    ensure!(
+        run_as == table.agent_user,
+        "RUN_AS_MISMATCH: the agent user is {}",
+        table.agent_user
+    );
+    crate::paths::validate_name(name)?;
+    let home = user.home.join(provider.as_str()).join(name);
+    ensure!(
+        dir == Some(home.as_path()),
+        "INVALID_CONFIG_DIR: an agent account's --config-dir is {}",
+        home.display()
+    );
+    let base = ConfinedHome::new(paths, RecordedPath::new(user.home.clone()), user);
+    base.ensure(&[&format!("{provider}/"), &format!("{provider}/{name}/")])?;
+    let mut a = crate::model::Account::with_provider(provider, name.into(), String::new());
+    a.config_home = Some(crate::provider::resolve::ConfigHome::adopt(home));
+    a.run_as = Some(run_as.into());
+    a.auth_required = true;
+    Ok(a)
+}
+
+/// `account login` of a tagged account: the provider's own login, as the agent, in a sandbox
+/// of that account's home joined to an account-level network namespace (never the host's),
+/// torn down afterwards. False for an untagged account.
+pub fn login(paths: &Paths, id: &crate::provider::AccountRef) -> Result<bool> {
+    use crate::provider::{ProviderId, resolve};
+    let Some(account) = resolve::confined_account(paths, id.provider, &id.name)? else {
+        return Ok(false);
+    };
+    let table = required(paths)?;
+    let user = table.user()?;
+    let home = resolve::home(paths, &account)?;
+    let home = home.confined().context("RUN_AS_UNPREPARED")?;
+    let install = table
+        .provider_installs
+        .iter()
+        .find(|i| i.provider == id.provider.as_str())
+        .context("PROVIDER_INSTALL_UNLISTED")?;
+    let ns = netns::account_name(&account.key());
+    let mut plan = sandbox::Plan::new(&paths.root, "login", None, &user);
+    plan.bind(home.base.fs());
+    plan.pinned
+        .push((install.binary.clone(), install.sha256.clone()));
+    plan.netns = Some(netns::up(paths, &table, &ns)?);
+    let var = match id.provider {
+        ProviderId::Codex => "CODEX_HOME",
+        _ => "CLAUDE_CONFIG_DIR",
+    };
+    plan.env
+        .push((var.into(), home.base.fs().display().to_string()));
+    plan.cwd = home.base.fs().to_path_buf();
+    plan.argv = vec![install.binary.clone()];
+    plan.argv.extend(
+        crate::provider::resolve::login_args(id.provider)
+            .iter()
+            .map(PathBuf::from),
+    );
+    let mut command = std::process::Command::new(io::exe()?);
+    command
+        .arg("sandbox-enter")
+        .env_clear()
+        .env("SESSIONSATION_SANDBOX_PLAN", serde_json::to_string(&plan)?);
+    io::pass_test_env(&mut command);
+    let status = command.status();
+    netns::down(paths, &ns);
+    ensure!(
+        status?.success(),
+        "LOGIN_FAILED: the provider login did not finish"
+    );
+    Ok(true)
+}
+
 // ------------------------------------------------------------------ attestation registry
 
 /// One recorded agent process: a sandbox child (with its pid namespace), a forward, an

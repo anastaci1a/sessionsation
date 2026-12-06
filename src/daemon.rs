@@ -776,6 +776,13 @@ pub async fn serve(paths: Paths) -> Result<()> {
                             if let Some(owner) = state.accounts.values().find(|a| a.provider == provider && a.display_name.as_deref() == Some(name)) { bail!("ACCOUNT_NAME_EXISTS: '{name}' is the display name of {}:{}; names and display names are unique per provider", owner.provider, owner.name); }
                             let key = crate::model::account_key(provider,name);
                             let config_dir = params["config_dir"].as_str().map(std::path::PathBuf::from);
+                            // Contract 1.77.0: a dedicated agent account, its home made by the agent.
+                            if let Some(user) = params["run_as"].as_str() {
+                                let account = crate::agent::enroll(&paths, provider, name, config_dir.as_deref(), user)?;
+                                state.insert_account(account); store.save(&state,now(),"account_added",name)?;
+                                return Ok(json!({"name":name,"provider":provider,"account_id":format!("{provider}:{name}"),"run_as":user,"confined":true,
+                                    "login":{"action":"exec","interactive":true,"command":["sessionsation","account","login",format!("{provider}:{name}")]}}));
+                            }
                             let enrollment = ops::facts(provider).enrollment;
                             if let Enrollment::ManagedHome { create_home, auth_report } = enrollment {
                                 ensure!(config_dir.is_none(), "INVALID_ARGUMENT: --config-dir is only supported for claude accounts");
@@ -1175,6 +1182,8 @@ pub async fn serve(paths: Paths) -> Result<()> {
             _ = interval.tick() => {
                 if now() - last_sender_sweep >= 60 {
                     last_sender_sweep = now();
+                    // Contract 1.77.0: namespaces of ended agent sessions go away.
+                    crate::agent::netns::reconcile(&paths);
                         for a in state.accounts.values().filter(|a| ops::facts(a.provider).live_steering == LiveSteering::ClaudePeer) {
                             if let Ok(home) = crate::provider::account_home(&paths, a) {
                                 crate::provider::claude::sender_registry::sweep(&home);
