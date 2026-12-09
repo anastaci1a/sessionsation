@@ -2438,6 +2438,10 @@ Options:
           Working directory (default: the current directory)
       --create-directory
           
+      --run-as <RUN_AS>
+          1.79.0: the agent user (must equal the account tag)
+      --writable <WRITABLE>
+          1.79.0: an extra writable path (repeatable; the directory is implied)
       --permissions <PERMISSIONS>
           [possible values: yolo, default]
       --herdr-session <HERDR_SESSION>
@@ -2489,6 +2493,10 @@ Options:
           Working directory (default: the current directory)
       --create-directory
           
+      --run-as <RUN_AS>
+          1.79.0: the agent user (must equal the account tag)
+      --writable <WRITABLE>
+          1.79.0: an extra writable path (repeatable; the directory is implied)
       --permissions <PERMISSIONS>
           [possible values: yolo, default]
       --herdr-session <HERDR_SESSION>

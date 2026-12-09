@@ -208,6 +208,8 @@ pub struct Args {
     pub initial_prompt: bool,
     pub directory: Option<PathBuf>,
     pub create_directory: bool,
+    pub run_as: Option<String>,
+    pub writable: Vec<PathBuf>,
     pub permissions: Option<crate::config::LaunchPermissions>,
     pub herdr_session: Option<String>,
     pub herdr_socket: Option<PathBuf>,
@@ -328,8 +330,8 @@ fn request(args: &Args, id: &str) -> Result<launch::Request> {
         permissions: args.permissions,
         model: Some(args.model.clone()),
         reasoning_effort: args.effort.clone(),
-        run_as: None,
-        writable: vec![],
+        run_as: args.run_as.clone(),
+        writable: args.writable.clone(),
     })
 }
 

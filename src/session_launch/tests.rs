@@ -55,6 +55,8 @@ fn args(dir: &Path) -> Args {
         initial_prompt: false,
         directory: Some(dir.to_path_buf()),
         create_directory: false,
+        run_as: None,
+        writable: vec![],
         permissions: None,
         herdr_session: Some("default".into()),
         herdr_socket: Some(dir.join("herdr.sock")),
@@ -75,6 +77,13 @@ fn request_carries_exact_model_and_a_confirmed_directory() {
     assert_eq!(r.reasoning_effort.as_deref(), Some("high"));
     assert!(r.directory.confirmed_existing && r.directory.create.is_empty());
     assert_eq!(r.space, launch::Space::Existing { id: "w1".into() });
+    assert!(r.run_as.is_none() && r.writable.is_empty());
+    let mut tagged = args(dir.path());
+    tagged.run_as = Some("agent".into());
+    tagged.writable = vec![dir.path().join("inbox.txt")];
+    let r = request(&tagged, id).unwrap();
+    assert_eq!(r.run_as.as_deref(), Some("agent"));
+    assert_eq!(r.writable, [dir.path().join("inbox.txt")]);
     let mut missing = args(dir.path());
     missing.directory = Some(dir.path().join("x/y"));
     assert!(

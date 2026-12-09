@@ -52,6 +52,8 @@ struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
+// Parsed once per process, as `api::Command`.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Commands {
     #[command(hide = true)]

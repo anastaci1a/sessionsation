@@ -2924,10 +2924,10 @@ not see it). `api state` lists it with `confined: true` and no file-derived fiel
 never swept, polled or linked to the shared Claude store. `account login` runs the
 provider's own login as the agent in a sandbox on an account network namespace.
 
-A tagged launch sets `run_as` and `writable` in the launch request (Claude terminal
-sessions in this release, else `RUN_AS_UNSUPPORTED`). It runs in a bwrap sandbox built by
-root: system trees and `agent.json` inputs read-only, the session home `<agent
-home>/sessions/<id>` (its `CLAUDE_CONFIG_DIR`) with the account allowlist bound in, and the
+A tagged launch sets `run_as` and `writable` (`session launch`: `--run-as`, `--writable`)
+for Claude terminal sessions only in this release, else `RUN_AS_UNSUPPORTED`. It runs in
+a bwrap sandbox built by root: system trees and `agent.json` inputs read-only, the session
+home `<agent home>/sessions/<id>` (its `CLAUDE_CONFIG_DIR`) with the account allowlist bound in, and the
 validated writable set (`WRITABLE_REFUSED`).
 
 The sandbox joins the session's own network namespace, refused unless the host's raw

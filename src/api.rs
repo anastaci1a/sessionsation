@@ -23,9 +23,9 @@ use std::{
 pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
-pub const CONTRACT_MINOR: u32 = 78;
+pub const CONTRACT_MINOR: u32 = 79;
 pub const CONTRACT_PATCH: u32 = 0;
-pub const CONTRACT_VERSION: &str = "1.78.0";
+pub const CONTRACT_VERSION: &str = "1.79.0";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -657,6 +657,12 @@ pub enum SessionAction {
         directory: Option<std::path::PathBuf>,
         #[arg(long)]
         create_directory: bool,
+        /// 1.79.0: the agent user (must equal the account tag).
+        #[arg(long)]
+        run_as: Option<String>,
+        /// 1.79.0: an extra writable path (repeatable; the directory is implied).
+        #[arg(long, requires = "run_as")]
+        writable: Vec<std::path::PathBuf>,
         #[arg(long)]
         permissions: Option<config::LaunchPermissions>,
         #[arg(long)]
@@ -4292,6 +4298,8 @@ async fn session_action(paths: &Paths, action: SessionAction) -> Result<Value> {
             brief_delivery,
             directory,
             create_directory,
+            run_as,
+            writable,
             permissions,
             herdr_session,
             herdr_socket,
@@ -4314,6 +4322,8 @@ async fn session_action(paths: &Paths, action: SessionAction) -> Result<Value> {
                     initial_prompt: brief_delivery.as_deref() == Some("initial-prompt"),
                     directory,
                     create_directory,
+                    run_as,
+                    writable,
                     permissions,
                     herdr_session,
                     herdr_socket,
