@@ -16,11 +16,11 @@
     "doc_bytes:agents/README.md": { "value": 10289 },
     "doc_bytes:docs/README.md": { "value": 891 },
     "doc_bytes:docs/architecture.md": { "value": 7740 },
-    "doc_bytes:docs/changelog.md": { "value": 22701 },
+    "doc_bytes:docs/changelog.md": { "value": 22697 },
     "doc_bytes:docs/cli.md": { "value": 19151 },
     "doc_bytes:docs/contract.md": { "value": 259544 },
     "doc_bytes:docs/operations.md": { "value": 23928 },
-    "doc_bytes_total": { "value": 346788 },
+    "doc_bytes_total": { "value": 346784 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "duration_literals": { "value": 186 },
     "env_scrub_sites": { "value": 42 },
@@ -3875,7 +3875,9 @@
     {"counter":"module_lines:src/api","by":-8,"reason":"operator-approved removal","step":"1.81.0-standalone"},
     {"counter":"module_lines:src/main","by":-9,"reason":"operator-approved removal","step":"1.81.0-standalone"},
     {"counter":"spawn_sites","by":-3,"reason":"operator-approved removal","step":"1.81.0-standalone"},
-    {"counter":"src_lines","by":-771,"reason":"operator-approved removal","step":"1.81.0-standalone","considered":"api exec, the root runner, the CI gate, the workflow scanner and sandbox-exec --session removed whole"}
+    {"counter":"src_lines","by":-771,"reason":"operator-approved removal","step":"1.81.0-standalone","considered":"api exec, the root runner, the CI gate, the workflow scanner and sandbox-exec --session removed whole"},
+    {"counter":"doc_bytes:docs/changelog.md","by":-4,"reason":"1.81.1 sandboxed hooks fix","step":"1.81.1"},
+    {"counter":"doc_bytes_total","by":-4,"reason":"1.81.1 sandboxed hooks fix","step":"1.81.1"}
   ],
   "enforced": { "identity": "1.66.0", "ledger": "1.66.1", "oauth": "S0", "provider-ops": "1.65.0", "typing": "1.67.0" },
   "steps": {

@@ -191,11 +191,11 @@ fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, peer: Peer) -
     Ok(status.code().unwrap_or(1))
 }
 
-/// Client mode: a non-root CLI with `SESSIONSATION_AGENT_SOCKET` forwards its argv and stdio.
+/// Client mode: a non-root CLI with `SESSIONSATION_AGENT_SOCKET` forwards argv and stdio (not `provider-hook`).
 pub fn client(args: &[String]) -> Option<i32> {
     let socket = std::env::var_os("SESSIONSATION_AGENT_SOCKET")?;
     // SAFETY: geteuid has no failure mode.
-    if unsafe { libc::geteuid() } == 0 {
+    if unsafe { libc::geteuid() } == 0 || args.get(1).is_some_and(|a| a == "provider-hook") {
         return None;
     }
     let run = || -> Result<i32> {

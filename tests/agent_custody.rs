@@ -1574,3 +1574,36 @@ fn another_agent_process_neither_runs_the_session_nor_is_what_stop_kills() {
     );
     exec.kill().unwrap();
 }
+
+/// 1.81.1: Claude's status line and hooks run in the sandbox as the agent; the agent socket
+/// (which admits only `api` verbs) never sees them, so readiness finds the status-line record.
+#[test]
+fn provider_hooks_run_locally_in_a_sandbox_not_through_the_broker() {
+    use std::io::Write;
+    let home = tempfile::tempdir().unwrap();
+    std::os::unix::fs::chown(home.path(), Some(AGENT_UID), Some(100)).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut child = std::process::Command::new("/usr/bin/setpriv")
+        .args(["--reuid", "1500", "--regid", "100", "--clear-groups", "--"])
+        .arg(env!("CARGO_BIN_EXE_sessionsation"))
+        .args(["provider-hook", "claude-statusline", "--record-only"])
+        .env("SESSIONSATION_AGENT_SOCKET", "/nonexistent/control.sock")
+        .env("CLAUDE_CONFIG_DIR", home.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let payload = json!({"session_id":id,"model":{"id":"claude-test-1"}}).to_string();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let record = sessionsation::session_model::hook_record(home.path(), &id);
+    assert!(
+        record.is_some(),
+        "the status line wrote its record in the session home"
+    );
+}
