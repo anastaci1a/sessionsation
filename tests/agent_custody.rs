@@ -513,6 +513,14 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
     command.arg("--session-id").arg("x").current_dir("/");
     give(&f);
     let plan = agent::sandbox::session_plan(&f.paths, &s, &a, &command, &[]).unwrap();
+    // `sessionsation` resolves by name inside: its bound directory leads PATH.
+    let exe = sessionsation::provider::claude::hooks::executable().unwrap();
+    let path: Vec<_> = plan.env.iter().filter(|(k, _)| k == "PATH").collect();
+    let want = format!(
+        "{}:/usr/local/bin:/usr/bin:/bin",
+        exe.parent().unwrap().display()
+    );
+    assert_eq!(path, [&("PATH".to_string(), want)]);
     let sh = f.home.join("sessions").join(&s.id);
     // The agent made the session dir and every bind destination.
     for name in agent::sandbox::CLAUDE_ALLOWLIST {
@@ -1012,8 +1020,8 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
     assert_eq!(v["session"], s.id.as_str());
     assert_eq!(v["lead"], false);
     assert_eq!(
-        v["uid"], 0,
-        "the forward runs as root, attributed to the agent"
+        v["uid"], 1500,
+        "the asking agent process, not the root forward"
     );
     assert!(!refused.status.success());
     let err = String::from_utf8_lossy(&refused.stderr);

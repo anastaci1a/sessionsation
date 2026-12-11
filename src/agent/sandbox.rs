@@ -643,7 +643,7 @@ pub fn session_plan(
     // The hooks and status line the account's settings name run this executable by its stable path.
     let stable = crate::provider::claude::hooks::executable()?;
     if stable != exe {
-        plan.ro.push((exe.clone(), stable, Kind::File));
+        plan.ro.push((exe.clone(), stable.clone(), Kind::File));
     }
     // The launcher (later the bwrap monitor) holds a receiver for the session's lifetime.
     let (pipe, receiver) = super::hook_pipe(paths, id)?;
@@ -681,8 +681,16 @@ pub fn session_plan(
         plan.env.retain(|(n, _)| n != k);
         plan.env.push((k.into(), sh.display().to_string()));
     }
+    // `sessionsation` resolves by name inside: the stable path's directory leads PATH.
+    plan.env.retain(|(k, _)| {
+        !["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR", "PATH"].contains(&k.as_str())
+    });
+    let bin = stable
+        .parent()
+        .context("no executable directory")?
+        .display();
     plan.env
-        .retain(|(k, _)| !["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"].contains(&k.as_str()));
+        .push(("PATH".into(), format!("{bin}:/usr/local/bin:/usr/bin:/bin")));
     plan.env.extend([
         (
             "SESSIONSATION_AGENT_SOCKET".into(),

@@ -123,7 +123,7 @@ fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, peer: Peer) -
     stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
     let mut buf = vec![0u8; 65536];
     let (n, fds) = super::recv_fds(stream.as_raw_fd(), &mut buf, 3)?;
-    let argv: Vec<String> = serde_json::from_slice(&buf[..n])?;
+    let mut argv: Vec<String> = serde_json::from_slice(&buf[..n])?;
     let [stdin, stdout, stderr]: [OwnedFd; 3] = fds
         .try_into()
         .map_err(|_| anyhow::anyhow!("BROKER_PROTOCOL: three descriptors"))?;
@@ -135,6 +135,25 @@ fn forward(paths: &Paths, stream: &std::os::unix::net::UnixStream, peer: Peer) -
     if let Err(e) = admit(&argv, &session) {
         writeln!(std::fs::File::from(stderr), "{}", super::envelope(&e))?;
         return Ok(1);
+    }
+    // `caller` with no pid describes the agent process that asked, not this root forward.
+    if let Ok(Forwarded {
+        api:
+            Api::Api {
+                command:
+                    C::Caller {
+                        pid: None,
+                        start: None,
+                    },
+            },
+    }) = Forwarded::try_parse_from(&argv)
+    {
+        argv.extend([
+            "--pid".into(),
+            pid.to_string(),
+            "--start".into(),
+            start.to_string(),
+        ]);
     }
     let exe = super::io::exe()?;
     let (gate_r, gate_w) = super::pipe("gate pipe")?;
