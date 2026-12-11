@@ -1,4 +1,4 @@
-221 command paths
+220 command paths
 ### -h
 exit 0
 --- stdout
@@ -198,7 +198,6 @@ Commands:
   hosted              Sessionsation-hosted Claude sessions (stream-json worker, viewer, permission prompts)
   answer              Answer an agent's pending question (`pending_questions` in state); answers JSON from --answers or stdin. Idempotent; an attempted answer is never resent
   caller              Contract 1.77.0: who is calling, from the kernel (uid, pid, start) and `attest.json`
-  exec                Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller
   lead-rebind         Contract 1.77.0 (root): which session is the lead of a policy Space (routing target)
   send                Read a versioned Submit/Queue/Resume/explicit Steer request from stdin
   receipt             
@@ -267,7 +266,6 @@ Commands:
   hosted              Sessionsation-hosted Claude sessions (stream-json worker, viewer, permission prompts)
   answer              Answer an agent's pending question (`pending_questions` in state); answers JSON from --answers or stdin. Idempotent; an attempted answer is never resent
   caller              Contract 1.77.0: who is calling, from the kernel (uid, pid, start) and `attest.json`
-  exec                Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller
   lead-rebind         Contract 1.77.0 (root): which session is the lead of a policy Space (routing target)
   send                Read a versioned Submit/Queue/Resume/explicit Steer request from stdin
   receipt             
@@ -4112,42 +4110,6 @@ Options:
 
 --- stderr
 
-### api exec -h
-exit 0
---- stdout
-Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller
-
-Usage: sessionsation api exec [OPTIONS] --target <TARGET> [-- <ARGS>...]
-
-Arguments:
-  [ARGS]...  
-
-Options:
-      --data-dir <DATA_DIR>        Private state directory; defaults to SESSIONSATION_HOME or ~/.local/share/sessionsation
-      --target <TARGET>            
-      --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
-  -h, --help                       Print help
-
---- stderr
-
-### api exec --help
-exit 0
---- stdout
-Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller
-
-Usage: sessionsation api exec [OPTIONS] --target <TARGET> [-- <ARGS>...]
-
-Arguments:
-  [ARGS]...  
-
-Options:
-      --data-dir <DATA_DIR>        Private state directory; defaults to SESSIONSATION_HOME or ~/.local/share/sessionsation
-      --target <TARGET>            
-      --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
-  -h, --help                       Print help
-
---- stderr
-
 ### api lead-rebind -h
 exit 0
 --- stdout
@@ -7851,18 +7813,14 @@ Options:
 ### sandbox-exec -h
 exit 0
 --- stdout
-Contract 1.77.0 (root): run a command as the agent in a sandboxed session's sandbox, or prove the sandbox on this host (`--self-test`, the cutover pre-flight)
+Contract 1.77.0 (root): prove the sandbox on this host (`--self-test`, the cutover pre-flight)
 
-Usage: sessionsation sandbox-exec [OPTIONS] [-- <COMMAND>...]
-
-Arguments:
-  [COMMAND]...  
+Usage: sessionsation sandbox-exec [OPTIONS] --self-test
 
 Options:
       --data-dir <DATA_DIR>        Private state directory; defaults to SESSIONSATION_HOME or ~/.local/share/sessionsation
-      --session <SESSION>          
-      --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
       --self-test                  
+      --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
   -h, --help                       Print help
 
 --- stderr
@@ -7870,18 +7828,14 @@ Options:
 ### sandbox-exec --help
 exit 0
 --- stdout
-Contract 1.77.0 (root): run a command as the agent in a sandboxed session's sandbox, or prove the sandbox on this host (`--self-test`, the cutover pre-flight)
+Contract 1.77.0 (root): prove the sandbox on this host (`--self-test`, the cutover pre-flight)
 
-Usage: sessionsation sandbox-exec [OPTIONS] [-- <COMMAND>...]
-
-Arguments:
-  [COMMAND]...  
+Usage: sessionsation sandbox-exec [OPTIONS] --self-test
 
 Options:
       --data-dir <DATA_DIR>        Private state directory; defaults to SESSIONSATION_HOME or ~/.local/share/sessionsation
-      --session <SESSION>          
-      --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
       --self-test                  
+      --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
   -h, --help                       Print help
 
 --- stderr
@@ -8216,7 +8170,6 @@ Commands:
   hosted              Sessionsation-hosted Claude sessions (stream-json worker, viewer, permission prompts)
   answer              Answer an agent's pending question (`pending_questions` in state); answers JSON from --answers or stdin. Idempotent; an attempted answer is never resent
   caller              Contract 1.77.0: who is calling, from the kernel (uid, pid, start) and `attest.json`
-  exec                Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller
   lead-rebind         Contract 1.77.0 (root): which session is the lead of a policy Space (routing target)
   send                Read a versioned Submit/Queue/Resume/explicit Steer request from stdin
   receipt             

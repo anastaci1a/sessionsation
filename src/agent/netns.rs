@@ -94,10 +94,6 @@ pub fn rules_ok() -> Result<()> {
     }
     Ok(())
 }
-/// A live namespace of this name (`sandbox-exec` joins a running session's, never recreates it).
-pub fn exists(name: &str) -> bool {
-    std::path::Path::new("/run/netns").join(name).exists()
-}
 fn allocations(paths: &Paths) -> std::path::PathBuf {
     paths.root.join("agent").join("netns.json")
 }
@@ -187,7 +183,7 @@ pub fn reconcile(paths: &Paths) {
     let fresh = crate::timing::now() - 120;
     let live: Vec<String> = super::attested(paths)
         .into_iter()
-        .filter(|a| matches!(a.kind.as_str(), super::SESSION_KIND | "sandbox"))
+        .filter(|a| a.kind == super::SESSION_KIND)
         .filter_map(|a| a.session.map(|s| session_name(&s)))
         .collect();
     let allocated = crate::record::load::<BTreeMap<String, (u16, i64)>>(&allocations(paths))

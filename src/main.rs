@@ -126,16 +126,11 @@ enum Commands {
         #[command(subcommand)]
         command: ProviderHookCommand,
     },
-    /// Contract 1.77.0 (root): run a command as the agent in a sandboxed session's sandbox, or
-    /// prove the sandbox on this host (`--self-test`, the cutover pre-flight).
+    /// Contract 1.77.0 (root): prove the sandbox on this host (`--self-test`, the cutover pre-flight).
     #[command(hide = true)]
     SandboxExec {
-        #[arg(long, required_unless_present = "self_test")]
-        session: Option<String>,
-        #[arg(long)]
+        #[arg(long, required = true)]
         self_test: bool,
-        #[arg(last = true)]
-        command: Vec<String>,
     },
     /// Versioned machine-readable backend contract (JSON/NDJSON).
     Api {
@@ -1005,13 +1000,9 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Commands::Api { command, .. } => api::run(&paths, command).await?,
-        Commands::SandboxExec {
-            session, command, ..
-        } => std::process::exit(sessionsation::agent::sandbox::exec_command(
-            &paths,
-            session.as_deref(),
-            &command,
-        )?),
+        Commands::SandboxExec { .. } => {
+            std::process::exit(sessionsation::agent::sandbox::self_test(&paths)?)
+        }
         Commands::Session { session } => {
             print_json(&cli_views::session(&paths, &session).await?)?;
         }

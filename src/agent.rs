@@ -7,9 +7,7 @@ pub mod broker;
 pub mod io;
 pub mod mirror;
 pub mod netns;
-pub mod runner;
 pub mod sandbox;
-pub mod workflow;
 
 use crate::provider::claude::{Observation, stop::Stopped};
 use crate::{catalog::Session, paths::Paths};
@@ -88,7 +86,7 @@ pub fn table(paths: &Paths) -> Result<Option<Table>> {
     }
     Ok(Some(read_root_json(&path).context("SANDBOX_UNPREPARED")?))
 }
-/// A root-owned 0600 JSON table (agent.json, runner tables), at most 1 MiB.
+/// A root-owned 0600 JSON table (agent.json), at most 1 MiB.
 pub(crate) fn read_root_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let f = crate::layout::open_nofollow(path).with_context(|| path.display().to_string())?;
     let m = f.metadata()?;
@@ -267,8 +265,8 @@ fn transcript_in(paths: &Paths, s: &Session) -> Result<(ConfinedHome, Option<Str
     let found = home.scan("projects", &format!("{}.jsonl", s.conversation_id), true)?;
     Ok((home, found))
 }
-/// A session's launch sandbox (attest kind `session`; `sandbox-exec` records `sandbox`) while that
-/// process lives; an unreadable `attest.json` is an error.
+/// A session's launch sandbox (attest kind `session`) while that process lives; an unreadable
+/// `attest.json` is an error.
 pub fn sandbox_of(paths: &Paths, session: &str) -> Result<Option<(u32, u64)>> {
     let mine = |a: &Attest| a.kind == SESSION_KIND && a.session.as_deref() == Some(session);
     Ok(attested_all(paths)?
@@ -537,7 +535,7 @@ fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
 // ------------------------------------------------------------------ attestation registry
 
 /// One recorded agent process: a sandbox child (with its pid namespace), a forward, an
-/// `agent_io` child or a runner container. Written before the process may run as the agent.
+/// `agent_io` child. Written before the process may run as the agent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Attest {
     pub pid: u32,
@@ -547,15 +545,13 @@ pub struct Attest {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub container: Option<String>,
 }
 fn attest_path(paths: &Paths) -> PathBuf {
     paths.root.join("agent").join("attest.json")
 }
 fn attest_edit(paths: &Paths, edit: impl FnOnce(&mut Vec<Attest>)) -> Result<()> {
     crate::record::edit(&attest_path(paths), |all: &mut Vec<Attest>| {
-        all.retain(|a| a.kind == "runner" || crate::proc::identity::same(a.pid, a.start));
+        all.retain(|a| crate::proc::identity::same(a.pid, a.start));
         edit(all);
         Ok(())
     })
@@ -578,8 +574,10 @@ pub fn attested_all(paths: &Paths) -> Result<Vec<Attest>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
         read => serde_json::from_slice(&read.context(unreadable)?).context(unreadable)?,
     };
-    let live = |a: &Attest| a.kind == "runner" || crate::proc::identity::alive(a.pid, a.start);
-    Ok(all.into_iter().filter(live).collect())
+    Ok(all
+        .into_iter()
+        .filter(|a| crate::proc::identity::alive(a.pid, a.start))
+        .collect())
 }
 /// The attest kind of a session's launch sandbox.
 pub const SESSION_KIND: &str = "session";
@@ -682,7 +680,7 @@ pub fn caller(paths: &Paths, pid: Option<u32>, start: Option<u64>) -> Result<Val
 pub fn capability() -> Value {
     json!({"since_contract":"1.77.0","table":TABLE,
         "launch_fields":["run_as","writable"],"launch_providers":["claude"],
-        "commands":["caller","exec","lead-rebind","sandbox-exec"],
+        "commands":["caller","lead-rebind","sandbox-exec --self-test"],
         "read_model":"read_as_agent","agent_io":{"caps":{"default":io::DEFAULT_CAP,"transcript":io::TRANSCRIPT_CAP},
             "timeout_s":io::TIMEOUT.as_secs(),"in_session_sandbox":true,"network":false},
         "session_home":"inverted","per_account_allowlist":{"claude":sandbox::CLAUDE_ALLOWLIST},
@@ -690,11 +688,11 @@ pub fn capability() -> Value {
         "seccomp":{"clone3":"ENOSYS","namespaces":"EPERM","mount_family":"EPERM"},
         "hook_ingest":{"transport":"per_session_pipe","line_max":HOOK_LINE_MAX,"pending_max":HOOK_PENDING_MAX},
         "broker":{"socket":"<runtime>/agent/socket/control.sock","env":"SESSIONSATION_AGENT_SOCKET","fd_passing":true,
-            "allowed":["capabilities","version","state --cached","caller","send","exec","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
-        "lead_rebind":["session"],"ci_gate":["isolated_repo","composed_tree","blob_pinned","deploy_key_push","yaml_workflow","hosted_labels","no_secret_or_token_expressions","public_receipt","rechecked_every_call"],
+            "allowed":["capabilities","version","state --cached","caller","send","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
+        "lead_rebind":["session"],
         "errors":["SANDBOX_UNPREPARED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",
             "AGENT_IO_TIMEOUT","AGENT_IO_CAP","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
-            "RUNNER_UNPREPARED","RUNNER_REFUSED","RUNNER_TIMEOUT","RUNNER_RATE_LIMITED","CI_RECEIPT_REFUSED","PROVIDER_INSTALL_UNLISTED",
+            "PROVIDER_INSTALL_UNLISTED",
             "LEAD_REBIND_REFUSED"]})
 }
 

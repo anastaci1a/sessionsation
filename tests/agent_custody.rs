@@ -731,7 +731,7 @@ fn sandbox_run(f: &Fixture, session: &str, script: &str) -> (String, std::proces
         gid: 100,
         home: f.home.clone(),
     };
-    let mut plan = agent::sandbox::Plan::new(&f.paths.root, "sandbox", Some(session), &user);
+    let mut plan = agent::sandbox::Plan::new(&f.paths.root, "self_test", Some(session), &user);
     plan.bind(&f.home.join("sessions").join(session));
     plan.ro
         .push((exe.clone(), exe.clone(), agent::sandbox::Kind::File));
@@ -850,7 +850,7 @@ fn host_gated_sandbox_child_namespace_is_recorded_and_not_the_hosts() {
 // ------------------------------------------- 3 / 4 / 15: the agent socket and api caller
 
 #[test]
-fn agent_allowlist_admits_only_own_session_reads_sends_and_runner_verbs() {
+fn agent_allowlist_admits_only_own_session_reads_and_sends() {
     use agent::broker::admit;
     let v = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
     for ok in [
@@ -862,7 +862,6 @@ fn agent_allowlist_admits_only_own_session_reads_sends_and_runner_verbs() {
         "api observe --session s1 --expected-generation g",
         "api session --session s1",
         "api events --session s1",
-        "api exec --target gated-run -- x",
         "api session compact --session s1 --expected-generation g --when-idle",
     ] {
         assert!(admit(&v(ok), "s1").is_ok(), "{ok}");
@@ -874,6 +873,7 @@ fn agent_allowlist_admits_only_own_session_reads_sends_and_runner_verbs() {
         "api session compact --session s2 --expected-generation g --when-idle",
         "api events",
         "api events --session s1 --wait 5",
+        "api exec --target gated-run -- x",
         "api launch start",
         "api account list",
         "api stop --session s1 --expected-generation g",
@@ -942,7 +942,7 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        attest_as(&paths, child.id(), "sandbox", &id);
+        attest_as(&paths, child.id(), agent::SESSION_KIND, &id);
         let mut stdin = child.stdin.take().unwrap();
         writeln!(stdin).unwrap();
         stdin.write_all(input.as_bytes()).unwrap();
@@ -1015,29 +1015,12 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
     server.abort();
 }
 
-// ------------------------------------------- 29 / 30 / 38 / 63: runner, writer, CI gate
+// ------------------------------------------------------- shared attestation helpers
 
 fn root_json(path: &Path, v: &serde_json::Value) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, v.to_string()).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-}
-/// A pinned tree holding `run.sh`, which prints its owner session and arguments.
-fn pinned_tree(f: &Fixture) -> PathBuf {
-    pinned_tree_of(f, b"#!/bin/sh\necho \"owner=$GATED_RUN_OWNER_SESSION name=$GATED_RUN_OWNER_NAME args=$* cwd=$(pwd) path=$PATH\"\n")
-}
-fn pinned_tree_of(f: &Fixture, body: &[u8]) -> PathBuf {
-    let manifest = format!("{}  run.sh\n", sha_hex(body));
-    let tree = f
-        .paths
-        .root
-        .join("runner")
-        .join(format!("tree-{}", sha_hex(&manifest)));
-    fs::create_dir_all(&tree).unwrap();
-    fs::write(tree.join("run.sh"), body).unwrap();
-    fs::set_permissions(tree.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(tree.join("MANIFEST"), manifest).unwrap();
-    tree
 }
 /// Record `pid` in `attest.json` as `kind` of `session`, as root's launchers do.
 fn attest_as(paths: &Paths, pid: u32, kind: &str, session: &str) {
@@ -1054,617 +1037,6 @@ fn attest_as(paths: &Paths, pid: u32, kind: &str, session: &str) {
 }
 fn as_session(f: &Fixture, id: &str) {
     attest_as(&f.paths, std::process::id(), "forward", id);
-}
-#[test]
-fn exec_runs_a_root_program_for_the_attested_owner_with_matched_arguments() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let tree = pinned_tree(&f);
-    root_json(
-        &f.paths.root.join("runner/targets.json"),
-        &json!({"gated-run":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),
-                    "args":["--queue","--name=localica-[a-z]+","^x$"],"env":{"K":"v"}},
-                "slow":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"timeout_s":1,"per_hour":2},
-                "bare":{"path":tree.join("run.sh")}}),
-    );
-    let s = launched(&f, "agent-1", "s");
-    as_session(&f, &s.id);
-    let ok = agent::runner::exec(
-        &f.paths,
-        "gated-run",
-        &["--queue".into(), "--name=localica-x".into(), "x".into()],
-    )
-    .unwrap();
-    assert_eq!(ok["status"], 0);
-    for (key, args, code) in [
-        (
-            "gated-run",
-            vec!["--queue", "--name=localica-x", "xx"],
-            "RUNNER_REFUSED",
-        ),
-        (
-            "gated-run",
-            vec!["--queue", "--name=localica-x\n", "x"],
-            "RUNNER_REFUSED",
-        ),
-        (
-            "gated-run",
-            vec!["--queue", "--name=/etc/x", "x"],
-            "RUNNER_REFUSED",
-        ),
-        ("gated-run", vec!["--queue"], "RUNNER_REFUSED"),
-        ("nope", vec![], "RUNNER_REFUSED"),
-    ] {
-        let args: Vec<String> = args.into_iter().map(Into::into).collect();
-        let e = agent::runner::exec(&f.paths, key, &args)
-            .unwrap_err()
-            .to_string();
-        assert!(e.starts_with(code), "{key}: {e}");
-    }
-    fs::write(tree.join("run.sh"), b"#!/bin/sh\necho swapped\n").unwrap();
-    let again = ["--queue", "--name=localica-x", "x"].map(String::from);
-    let e = agent::runner::exec(&f.paths, "gated-run", &again)
-        .unwrap_err()
-        .to_string();
-    assert!(e.starts_with("RUNNER_UNPREPARED"), "{e}");
-}
-
-#[test]
-fn exec_kills_the_group_on_timeout_and_limits_runs_per_session_and_target() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let tree = pinned_tree_of(&f, b"#!/bin/sh\nsleep 30 &\nwait\n");
-    root_json(
-        &f.paths.root.join("runner/targets.json"),
-        &json!({"slow":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"timeout_s":1,"per_hour":2},
-                "old":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"lead_only":true}}),
-    );
-    let s = launched(&f, "x", "s");
-    as_session(&f, &s.id);
-    let started = std::time::Instant::now();
-    let e = agent::runner::exec(&f.paths, "slow", &[])
-        .unwrap_err()
-        .to_string();
-    assert!(e.starts_with("RUNNER_TIMEOUT"), "{e}");
-    assert!(started.elapsed().as_secs() < 10);
-    let _ = agent::runner::exec(&f.paths, "slow", &[]);
-    let e = agent::runner::exec(&f.paths, "slow", &[])
-        .unwrap_err()
-        .to_string();
-    assert!(e.starts_with("RUNNER_RATE_LIMITED"), "{e}");
-}
-
-#[test]
-fn the_staged_localica_targets_table_loads_as_is() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let table = fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/runner-targets.stage.json"
-    ))
-    .unwrap();
-    let at = f.paths.root.join("runner/targets.json");
-    root_json(&at, &serde_json::from_slice(&table).unwrap());
-    let s = launched(&f, "x", "s");
-    as_session(&f, &s.id);
-    let run = |key: &str, args: &[&str]| {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        agent::runner::exec(&f.paths, key, &args)
-            .unwrap_err()
-            .to_string()
-    };
-    // Good arguments pass every pattern and stop at the program (absent in the test root).
-    for (key, args) in [
-        ("workarounds", vec!["prompt", "review", "--task", "t-1"]),
-        (
-            "incident",
-            vec!["log", "incident", "abcdefgh-1", "{\"a\":1}"],
-        ),
-        ("defect", vec!["promise", "--defect", "text of a defect"]),
-    ] {
-        let e = run(key, &args);
-        assert!(e.starts_with("RUNNER_UNPREPARED"), "{key}: {e}");
-    }
-    for (key, args) in [
-        ("workarounds", vec!["prompt", "review", "--task", "-bad"]),
-        ("defect", vec!["promise", "--defect", "-x"]),
-    ] {
-        let e = run(key, &args);
-        assert!(e.starts_with("RUNNER_REFUSED"), "{key}: {e}");
-    }
-}
-
-/// The pinned workflow: hosted runner, no secrets, no token.
-const GOOD_WORKFLOW: &str = "name: agent-ci
-on:
-  push:
-    branches: ['ci-*']
-permissions: {}
-jobs:
-  build:
-    runs-on: ubuntu-24.04
-    if: github.event_name == 'push'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - run: ./gradlew test
-        env:
-          RUN: ${{ github.run_id }}
-";
-#[test]
-fn ci_gate_scans_the_pinned_workflow() {
-    use agent::workflow::ci_workflow_ok;
-    ci_workflow_ok(GOOD_WORKFLOW).unwrap();
-    let env = "RUN: ${{ github.run_id }}";
-    for (from, to, why) in [
-        (env, "KEY: ${{ secrets.LASTFM_API_KEY }}", "secrets.X"),
-        (env, "KEY: ${{ secrets['X'] }}", "secrets['X']"),
-        (env, "KEY: ${{ toJSON(secrets) }}", "toJSON(secrets)"),
-        (env, "KEY: ${{ SeCrEtS.X }}", "secrets in any case"),
-        (
-            "if: github.event_name == 'push'",
-            "if: secrets.X != ''",
-            "an implicit if:",
-        ),
-        (
-            env,
-            "KEY: \"don't ${{ secrets.X }}\"",
-            "a quote cannot hide it",
-        ),
-        (env, "${{ secrets.X }}: v", "a key"),
-        (env, "KEY: ${{ github.token }}", "github.token"),
-        (env, "KEY: ${{ GitHub.Token }}", "github.token in any case"),
-        (env, "KEY: ${{ github['token'] }}", "github['token']"),
-        (env, "KEY: ${{ toJSON(github) }}", "toJSON(github)"),
-        (env, "GITHUB_TOKEN: x", "GITHUB_TOKEN"),
-        (env, "github_token: x", "github_token"),
-        ("runs-on: ubuntu-24.04", "runs-on: [ubuntu-24.04]", "a list"),
-        (
-            "runs-on: ubuntu-24.04",
-            "runs-on:\n      group: hosted",
-            "a group",
-        ),
-        (
-            "runs-on: ubuntu-24.04",
-            "runs-on: self-hosted",
-            "self-hosted",
-        ),
-        (
-            "runs-on: ubuntu-24.04",
-            "runs-on: ${{ inputs.runner }}",
-            "an expression",
-        ),
-        (
-            "runs-on: ubuntu-24.04",
-            "Runs-On: self-hosted",
-            "a case-variant key",
-        ),
-        (
-            "    runs-on: ubuntu-24.04\n",
-            "    runs-on: ubuntu-24.04\n    RUNS-ON: self-hosted\n",
-            "two case variants",
-        ),
-        (
-            "    runs-on: ubuntu-24.04\n",
-            "    uses: o/r/.github/workflows/x.yml@main\n",
-            "a reusable workflow",
-        ),
-        ("  build:\n", "  build: &b\n", "an anchor"),
-        (env, "KEY: !!str x", "an explicit tag"),
-        ("name: agent-ci\n", "name: [unclosed\n", "not YAML"),
-        (
-            "name: agent-ci\n",
-            "name: agent-ci\n---\nname: two\n",
-            "two documents",
-        ),
-    ] {
-        let bad = GOOD_WORKFLOW.replace(from, to);
-        assert_ne!(bad, GOOD_WORKFLOW, "{why}");
-        let e = ci_workflow_ok(&bad).unwrap_err().to_string();
-        assert!(e.starts_with("RUNNER_UNPREPARED"), "{why}: {e}");
-    }
-    let aliased = GOOD_WORKFLOW.replace(
-        "  build:\n",
-        "  build:\n    name: &n build\n    env: {N: *n}\n",
-    );
-    assert!(ci_workflow_ok(&aliased).is_err(), "an alias");
-    for (from, to, why) in [
-        (env, "KEY: ${{ github.event.inputs.x }}", "github.event"),
-        (env, "URL: https://github.com/o/r", "a github.com URL"),
-        (
-            "runs-on: ubuntu-24.04",
-            "runs-on: macos-15",
-            "another hosted label",
-        ),
-    ] {
-        let ok = GOOD_WORKFLOW.replace(from, to);
-        assert_ne!(ok, GOOD_WORKFLOW, "{why}");
-        ci_workflow_ok(&ok).unwrap_or_else(|e| panic!("{why}: {e}"));
-    }
-}
-
-/// Git on a bare repository (test objects are made with plumbing).
-fn git_in(dir: &Path, args: &[&str], input: &str) -> String {
-    String::from_utf8(git_raw_in(dir, args, input.as_bytes()))
-        .unwrap()
-        .trim_end()
-        .to_owned()
-}
-fn git_raw_in(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-    let mut c = std::process::Command::new("/usr/bin/git")
-        .env("GIT_DIR", dir)
-        .envs([
-            ("GIT_AUTHOR_NAME", "t"),
-            ("GIT_AUTHOR_EMAIL", "t@t"),
-            ("GIT_COMMITTER_NAME", "t"),
-            ("GIT_COMMITTER_EMAIL", "t@t"),
-        ])
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    c.stdin.take().unwrap().write_all(input).unwrap();
-    let out = c.wait_with_output().unwrap();
-    assert!(out.status.success(), "git {args:?}");
-    out.stdout
-}
-
-#[test]
-fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let tree_dir = pinned_tree(&f);
-    // LEAD: this test process is the root attachment of the policy's lead session.
-    let me = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
-    let attachment = sessionsation::catalog::Attachment {
-        host: "herdr".into(),
-        target: "t".into(),
-        pid: me,
-        process_start: start,
-    };
-    let lead = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "lead",
-        &uuid::Uuid::new_v4().to_string(),
-        "lead",
-        None,
-        Some(attachment),
-    )
-    .unwrap();
-    let mut table: serde_json::Value =
-        serde_json::from_slice(&fs::read(f.paths.root.join("agent.json")).unwrap()).unwrap();
-    table["space_policy"] = json!({"localica":{"space_id":"sp","lead_session":lead.id}});
-    root_json(&f.paths.root.join("agent.json"), &table);
-    // The mirror: the source repository at the pin, and the imported candidate.
-    let m = f.paths.root.join("runner/agent-ci.git");
-    git_in(&m, &["init", "--bare", "-q"], "");
-    let g = |args: &[&str], input: &str| git_in(&m, args, input);
-    let blob = |text: &str| g(&["hash-object", "-w", "--stdin"], text);
-    let tree = |rows: &str| g(&["mktree"], rows);
-    let commit = |tree: &str, parent: Option<&str>| {
-        let mut args = vec!["commit-tree", tree, "-m", "c"];
-        args.extend(parent.map(|p| ["-p", p]).into_iter().flatten());
-        g(&args, "")
-    };
-    let source = |workflow: &str, parent: Option<&str>| {
-        let b = blob(workflow);
-        let ci = tree(&format!("100644 blob {b}\tagent-ci.yml\n"));
-        let docs = tree(&format!("100644 blob {}\tREADME\n", blob("localica")));
-        (
-            commit(
-                &tree(&format!("040000 tree {ci}\tci\n040000 tree {docs}\tdocs\n")),
-                parent,
-            ),
-            b,
-        )
-    };
-    let (pin, wf) = source(GOOD_WORKFLOW, None);
-    let evil = blob("on: push\njobs: {x: {runs-on: self-hosted, steps: [{run: env}]}}\n");
-    let workflows = tree(&format!("100644 blob {evil}\tevil.yml\n"));
-    let github = tree(&format!(
-        "040000 tree {workflows}\tworkflows\n100644 blob {}\tCODEOWNERS\n",
-        blob("* @x")
-    ));
-    let src = tree(&format!("100755 blob {}\tbuild.sh\n", blob("#!/bin/sh\n")));
-    // Top-level names in any bytes: not UTF-8, an embedded tab, and one ending in "\t.github".
-    let mut top = format!(
-        "100644 blob {}\tREADME.md\0040000 tree {github}\t.github\0040000 tree {src}\tsrc\0",
-        blob("app")
-    )
-    .into_bytes();
-    for name in [&b"caf\xe9"[..], b"a\tb", b"x\t.github"] {
-        top.extend(format!("100644 blob {}\t", blob("odd")).bytes());
-        top.extend(name);
-        top.push(0);
-    }
-    let top = String::from_utf8(git_raw_in(&m, &["mktree", "-z"], &top)).unwrap();
-    let top = top.trim_end();
-    let base = commit(top, Some(&pin));
-    let cand = commit(top, Some(&base));
-    // Push and API stand-ins: git pushes are recorded (argv, ssh command, any token in its
-    // environment); every other git call is the real git. curl serves the public API.
-    let log = f.tools.join("ci.log");
-    let d = f.tools.display();
-    script(
-        &f.tools.join("git"),
-        &format!(
-            "case \" $* \" in *' push '*) echo \"$* | $GIT_SSH_COMMAND | $(env | grep -ci token)\" >> {log};; *) exec /usr/bin/git \"$@\";; esac",
-            log = log.display()
-        ),
-    );
-    script(
-        &f.tools.join("curl"),
-        &format!(
-            "echo \"curl $*\" >> {log}\ncase \"$*\" in\n *'runs/7/attempts/2/jobs?per_page=100&page=1') cat {d}/jobs1.json;;\n *'runs/7/attempts/2/jobs?per_page=100&page=2') cat {d}/jobs2.json;;\n *runs/7|*runs/7/attempts/2) cat {d}/run.json;;\n *) exit 22;;\nesac",
-            log = log.display()
-        ),
-    );
-    script(
-        &f.tools.join("gh"),
-        &format!("echo gh >> {}", log.display()),
-    );
-    let key = f.tools.join("deploy key");
-    fs::write(&key, "fake").unwrap();
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
-    let hosts = f.tools.join("known_hosts");
-    fs::write(&hosts, "github.com ssh-ed25519 AAAA\n").unwrap();
-    let targets = |pin: &str, wf: &str| {
-        root_json(
-            &f.paths.root.join("runner/targets.json"),
-            &json!({"ci":{"path":tree_dir.join("run.sh"),"manifest":tree_dir.join("MANIFEST"),
-                "pin":pin,"blob":wf,
-                "deploy_key":key,"known_hosts":hosts}}),
-        )
-    };
-    targets(&pin, &wf);
-    let ci = |args: &[&str]| {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        agent::runner::exec(&f.paths, "ci", &args)
-    };
-    // A candidate not imported into the mirror is refused.
-    let e = ci(&[&"b".repeat(40)]).unwrap_err().to_string();
-    assert!(e.contains("not imported"), "{e}");
-
-    let out = ci(&[&cand]).unwrap();
-    let composed = out["commit"].as_str().unwrap().to_owned();
-    // The composed tree: .github is exactly the pinned workflow; everything else identical.
-    let rows = |c: &str| -> Vec<Vec<u8>> {
-        let out = git_raw_in(&m, &["ls-tree", "-z", c], b"");
-        out.split(|b| *b == 0)
-            .filter(|r| !r.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
-    let other = |c: &str| -> Vec<Vec<u8>> {
-        rows(c)
-            .into_iter()
-            .filter(|r| r.splitn(2, |b| *b == b'\t').nth(1) != Some(b".github".as_slice()))
-            .collect()
-    };
-    assert_eq!(
-        other(&composed),
-        other(&cand),
-        "every other entry byte for byte"
-    );
-    assert_eq!(
-        other(&cand).len(),
-        5,
-        "README.md, src, caf\\xe9, a\\tb and x\\t.github"
-    );
-    assert_eq!(
-        g(&["ls-tree", "-r", &format!("{composed}:.github")], ""),
-        format!("100644 blob {wf}\tworkflows/agent-ci.yml")
-    );
-    assert_eq!(g(&["rev-parse", &format!("{composed}^")], ""), cand);
-    assert_eq!(g(&["rev-list", "--count", &composed], ""), "4");
-    // Publication scope: a foreign root or an unrelated history never leaves the mirror.
-    let foreign = commit(&tree(&format!("100644 blob {}\tx\n", blob("x"))), None);
-    let merged = g(
-        &[
-            "commit-tree",
-            &format!("{cand}^{{tree}}"),
-            "-p",
-            &cand,
-            "-p",
-            &foreign,
-            "-m",
-            "m",
-        ],
-        "",
-    );
-    let unrelated = commit(&format!("{cand}^{{tree}}"), None);
-    for c in [&merged, &unrelated] {
-        let e = ci(&[c]).unwrap_err().to_string();
-        assert!(e.contains("does not descend"), "{e}");
-    }
-    assert_eq!(
-        ci(&[&cand]).unwrap()["commit"],
-        composed,
-        "a pure function of the pins"
-    );
-    // The push golden: the deploy key only, never gh, no token in its environment.
-    let k = key.display();
-    let h = hosts.display();
-    let golden = format!(
-        "-c core.hooksPath=/dev/null -c core.fsmonitor=false push --force --no-verify git@github.com:anastaci1a/localica-agent-ci.git {composed}:refs/heads/ci-{cand} | {d}/ssh -F /dev/null -i '{k}' -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile='{h}' | 0"
-    );
-    assert_eq!(
-        fs::read_to_string(&log).unwrap().lines().next(),
-        Some(golden.as_str())
-    );
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
-    assert!(ci(&[&cand]).unwrap_err().to_string().contains("0600"));
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
-
-    // The receipt: the public API's facts about a run of the composed commit.
-    let api =
-        |name: &str, v: serde_json::Value| fs::write(f.tools.join(name), v.to_string()).unwrap();
-    let job = |id: u64, labels: serde_json::Value| json!({"id":id,"run_id":7,"run_attempt":2,"conclusion":"success","head_sha":composed,"runner_group_name":"GitHub Actions","labels":labels});
-    let page1 = json!({"total_count":101,"jobs":(0..100).map(|i| job(i, json!(["ubuntu-latest"]))).collect::<Vec<_>>()});
-    let run = json!({"id":7,"run_attempt":2,"repository":{"full_name":"anastaci1a/localica-agent-ci"},"path":".github/workflows/agent-ci.yml","head_branch":format!("ci-{cand}"),"event":"push","status":"completed","conclusion":"success","head_sha":composed});
-    api("run.json", run.clone());
-    api("jobs1.json", page1);
-    api(
-        "jobs2.json",
-        json!({"total_count":101,"jobs":[job(100, json!(["ubuntu-latest"]))]}),
-    );
-    let receipt = ci(&["receipt", "7", &cand]).unwrap();
-    assert_eq!(receipt["jobs"], 101, "every page read");
-    assert_eq!(receipt["attempt"], 2);
-    let log_text = fs::read_to_string(&log).unwrap();
-    assert!(log_text.contains("curl -q -fsS --proto =https --max-time 30 -H Accept: application/vnd.github+json https://api.github.com/repos/anastaci1a/localica-agent-ci/actions/runs/7/attempts/2/jobs?per_page=100&page=2"), "{log_text}");
-    assert!(
-        !log_text.contains("gh") && !log_text.contains("Authorization"),
-        "{log_text}"
-    );
-    assert!(
-        ci(&["receipt", "7", &base]).is_err(),
-        "another candidate's run"
-    );
-    // Each wrong fact refuses: the wrong repository, a commit whose tree is not the
-    // composition (the candidate's own .github), and the rest of the run.
-    let own = commit(
-        &g(&["rev-parse", &format!("{cand}^{{tree}}")], ""),
-        Some(&cand),
-    );
-    for (key, value) in [
-        ("repository", json!({"full_name":"anastaci1a/localica"})),
-        ("id", json!(8)),
-        ("head_sha", json!(own)),
-        ("head_branch", json!("main")),
-        ("path", json!(".github/workflows/evil.yml")),
-        ("event", json!("workflow_dispatch")),
-        ("status", json!(null)),
-        ("conclusion", json!(null)),
-    ] {
-        let mut bad = run.clone();
-        bad[key] = value;
-        api("run.json", bad);
-        let e = ci(&["receipt", "7", &cand]).unwrap_err().to_string();
-        assert!(e.starts_with("CI_RECEIPT_REFUSED"), "{key}: {e}");
-    }
-    api("run.json", run);
-    for (labels, why) in [
-        (json!([]), "no labels"),
-        (json!(null), "labels missing"),
-        (json!(["self-hosted", "linux"]), "self-hosted"),
-    ] {
-        api(
-            "jobs2.json",
-            json!({"total_count":101,"jobs":[job(100, labels)]}),
-        );
-        assert!(ci(&["receipt", "7", &cand]).is_err(), "{why}");
-    }
-    for (j, why) in [
-        (job(5, json!(["ubuntu-latest"])), "a repeated job id"),
-        (
-            {
-                let mut j = job(100, json!(["ubuntu-latest"]));
-                j["run_attempt"] = json!(1);
-                j
-            },
-            "another attempt's job",
-        ),
-        (
-            {
-                let mut j = job(100, json!(["ubuntu-latest"]));
-                j["run_id"] = json!(8);
-                j
-            },
-            "another run's job",
-        ),
-    ] {
-        api("jobs2.json", json!({"total_count":101,"jobs":[j]}));
-        assert!(
-            ci(&["receipt", "7", &cand])
-                .unwrap_err()
-                .to_string()
-                .starts_with("CI_RECEIPT_REFUSED"),
-            "{why}"
-        );
-    }
-    api("jobs2.json", json!({"total_count":101,"jobs":[]}));
-    assert!(ci(&["receipt", "7", &cand]).is_err(), "a page short");
-    api(
-        "jobs2.json",
-        json!({"total_count":101,"jobs":[job(100, json!(["ubuntu-latest"]))]}),
-    );
-    ci(&["receipt", "7", &cand]).unwrap();
-    // Every call re-reads the pins: a new pin moves the composition, so the old run no longer
-    // counts; a pin whose workflow fails the scan refuses both; a blob not at the pin refuses.
-    let (pin2, wf2) = source(
-        &GOOD_WORKFLOW.replace("./gradlew test", "./gradlew check"),
-        Some(&pin),
-    );
-    targets(&pin2, &wf2);
-    assert!(
-        ci(&["receipt", "7", &cand])
-            .unwrap_err()
-            .to_string()
-            .starts_with("CI_RECEIPT_REFUSED")
-    );
-    assert_ne!(ci(&[&cand]).unwrap()["commit"], composed);
-    let (pin3, wf3) = source(
-        &GOOD_WORKFLOW.replace("${{ github.run_id }}", "${{ secrets.X }}"),
-        Some(&pin),
-    );
-    targets(&pin3, &wf3);
-    for args in [vec!["receipt", "7", &cand], vec![&cand]] {
-        let e = ci(&args).unwrap_err().to_string();
-        assert!(e.contains("reads secrets"), "{e}");
-    }
-    targets(&pin, &wf2);
-    assert!(
-        ci(&[&cand])
-            .unwrap_err()
-            .to_string()
-            .contains("not the pinned blob")
-    );
-    assert!(
-        ci(&["revalidate"]).is_err(),
-        "no stored approval to refresh"
-    );
-}
-
-// BV-6 (when LEAD has created the isolated repository and pinned ci/agent-ci.yml): the
-// pinned workflow at localica main passes the scan.
-#[test]
-#[ignore = "host-gated: needs network; reads localica's ci/agent-ci.yml on main"]
-fn host_gated_ci_gate_passes_on_mains_pinned_workflow() {
-    let out = std::process::Command::new("curl")
-        .args([
-            "-fsSL",
-            "https://raw.githubusercontent.com/anastaci1a/localica/main/ci/agent-ci.yml",
-        ])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "ci/agent-ci.yml is not on main yet");
-    agent::workflow::ci_workflow_ok(&String::from_utf8_lossy(&out.stdout)).unwrap();
-}
-fn sha_hex(bytes: impl AsRef<[u8]>) -> String {
-    format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
 }
 
 // ---------------------------------------------------- 2.0.0: the tag file is retired
@@ -1909,10 +1281,7 @@ fn lead_rebind_names_any_session_and_the_caller_reports_facts() {
 #[ignore = "host-gated: real bwrap and setpriv as root"]
 fn host_gated_sandbox_self_test_passes_and_a_root_uid_fails_it() {
     let f = host_fixture();
-    assert_eq!(
-        agent::sandbox::exec_command(&f.paths, None, &[]).unwrap(),
-        0
-    );
+    assert_eq!(agent::sandbox::self_test(&f.paths).unwrap(), 0);
 }
 
 // ------------------------------------------ the helper deadline (stdin, output, exit)
@@ -2175,7 +1544,7 @@ fn an_unknown_sandbox_record_neither_reads_stale_nor_lets_stop_signal() {
 }
 
 #[test]
-fn a_sandbox_exec_entry_neither_runs_the_session_nor_is_what_stop_kills() {
+fn another_agent_process_neither_runs_the_session_nor_is_what_stop_kills() {
     if !as_root() {
         return;
     }
@@ -2190,7 +1559,7 @@ fn a_sandbox_exec_entry_neither_runs_the_session_nor_is_what_stop_kills() {
         .arg("600")
         .spawn()
         .unwrap();
-    attest_as(&f.paths, exec.id(), "sandbox", &s.id);
+    attest_as(&f.paths, exec.id(), "forward", &s.id);
     let o = &sessionsation::provider::native::reconcile(&f.paths).unwrap()[&s.id].0;
     assert_eq!(o.availability, "stopped");
     let g = s.generation();
@@ -2201,7 +1570,7 @@ fn a_sandbox_exec_entry_neither_runs_the_session_nor_is_what_stop_kills() {
     assert_eq!(stop["already_stopped"], true, "{stop}");
     assert!(
         exec.try_wait().unwrap().is_none(),
-        "sandbox-exec is not the session's sandbox"
+        "a forward is not the session's sandbox"
     );
     exec.kill().unwrap();
 }

@@ -2948,29 +2948,11 @@ A sandboxed session runs while its attested launch sandbox lives; `stop` SIGKILL
 
 The agent CLI (`SESSIONSATION_AGENT_SOCKET`) forwards argv and stdio to the supervisor,
 which attributes it from the kernel peer. It runs only `capabilities`, `version`, `state
---cached`, `caller`, `send`, `exec` and its own session's `observe`, `session`,
-`events` (no wait) and `answer`; anything else is `FORBIDDEN_FOR_ROLE`.
+--cached`, `caller`, `send` and its own session's `observe`, `session`, `events` (no
+wait) and `answer`; anything else is `FORBIDDEN_FOR_ROLE`.
 
 `api caller [--pid P --start T]` returns `uid`, `session`, `via`, `sandboxed` and `lead`
-(`PID_MISMATCH`). `api exec --target K -- ARGS` runs a `runner/targets.json` entry
-(`path`, `args` one regex per argument, whole match, `env`, `manifest`, `timeout_s`, `per_hour`)
-as root: cleared env, cwd `/`, own process group (`RUNNER_TIMEOUT`, `RUNNER_RATE_LIMITED`).
-
-The `ci` target (`<sha>`, `receipt <run> <sha>`) runs agent CI in an isolated repository
-(no secrets, self-hosted runners or consumers). It composes a commit: the candidate's tree with
-`.github` replaced by the pinned workflow alone, parent the candidate.
-
-It pushes that commit with a deploy key as branch `ci-<sha>`. The pinned blob is re-read
-and scanned at every call: hosted runners only, no `secrets`, `GITHUB_TOKEN` or
-`github.token`.
-
-A receipt reads the public API: one completed attempt of a run in the isolated repository at
-exactly the commit composed now, successful, every job of that attempt on a hosted runner.
-Candidates must descend from the source's main at the pin.
-
-A receipt is execution provenance only: the candidate's own build and tests ran green under
-the pinned workflow on hosted runners. It does not authorize acceptance; blind code review
-remains the acceptance gate.
+(`PID_MISMATCH`).
 
 Every sandbox bind source is resolved once without symlinks and bound by its descriptor; a
 writable one must be the agent's. `sandbox-exec --self-test` proves the sandbox with the

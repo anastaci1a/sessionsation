@@ -19,9 +19,8 @@ and package history are in Git.
   them before rolling back ([operations](operations.md#rolling-back-a-release)).
 
 ## Versions
-- **1.80.3** Sandboxed sessions: state, `stop` and `archive` follow the attested sandbox; readiness reads the own home.
-- **1.80.2** Sandboxed launches: folder pre-trust argv and a writable private /tmp.
-- **1.80.1** Sandboxed launches bind the cred mirror and hook pipe again.
+- **1.81.0** Removed the root runner (`api exec`), CI gate and `sandbox-exec --session` (not `--self-test`): sessionsation is standalone.
+- **1.80.1-3** Sandbox: cred mirror, hook pipe, folder pre-trust, writable private /tmp; state, stop, archive, readiness use the attested sandbox, own home.
 
 - **1.80.0 (BREAKING: agent_custody surfaces only; wire unchanged)** No account tag: `--run-as` sandboxes any account; `api caller` gives `sandboxed`, not `role`; `lead_account`, `--reserve` and `RUN_AS_*` are gone ([agent custody](contract.md#agent-custody)).
 - **1.79.0** `api session launch` takes `--run-as` and `--writable`.

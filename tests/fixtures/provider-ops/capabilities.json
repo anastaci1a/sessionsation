@@ -203,7 +203,6 @@
         "state --cached",
         "caller",
         "send",
-        "exec",
         "observe (own)",
         "session (own)",
         "events (own, no wait)",
@@ -213,22 +212,10 @@
       "fd_passing": true,
       "socket": "<runtime>/agent/socket/control.sock"
     },
-    "ci_gate": [
-      "isolated_repo",
-      "composed_tree",
-      "blob_pinned",
-      "deploy_key_push",
-      "yaml_workflow",
-      "hosted_labels",
-      "no_secret_or_token_expressions",
-      "public_receipt",
-      "rechecked_every_call"
-    ],
     "commands": [
       "caller",
-      "exec",
       "lead-rebind",
-      "sandbox-exec"
+      "sandbox-exec --self-test"
     ],
     "errors": [
       "SANDBOX_UNPREPARED",
@@ -240,11 +227,6 @@
       "FORBIDDEN_FOR_ROLE",
       "BROKER_UNREACHABLE",
       "PID_MISMATCH",
-      "RUNNER_UNPREPARED",
-      "RUNNER_REFUSED",
-      "RUNNER_TIMEOUT",
-      "RUNNER_RATE_LIMITED",
-      "CI_RECEIPT_REFUSED",
       "PROVIDER_INSTALL_UNLISTED",
       "LEAD_REBIND_REFUSED"
     ],

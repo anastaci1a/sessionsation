@@ -21,7 +21,7 @@ pub fn dir(paths: &Paths, session: &str) -> PathBuf {
 fn live(paths: &Paths) -> Vec<(String, crate::model::Account)> {
     let sandboxes = super::attested(paths)
         .into_iter()
-        .filter(|a| matches!(a.kind.as_str(), super::SESSION_KIND | "sandbox"));
+        .filter(|a| a.kind == super::SESSION_KIND);
     sandboxes
         .filter_map(|a| {
             let id = a.session?;

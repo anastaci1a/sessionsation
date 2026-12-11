@@ -47,7 +47,7 @@ fn setup(live: bool) -> Setup {
         let entry = Attest {
             pid,
             start,
-            kind: "sandbox".into(),
+            kind: crate::agent::SESSION_KIND.into(),
             session: Some(session.id.clone()),
             ..Default::default()
         };

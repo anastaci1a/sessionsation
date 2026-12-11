@@ -36,7 +36,8 @@ const ENV_ALLOW: [&str; 6] = ["TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE",
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     pub root: PathBuf,
-    /// `session` (a session launch), `sandbox` (`sandbox-exec`), `agent_io` or `login`: the attest kind.
+    /// The attest kind: `session` (a session launch), `self_test` (`sandbox-exec --self-test`),
+    /// `agent_io` or `login`.
     pub kind: String,
     pub session: Option<String>,
     pub uid: u32,
@@ -563,7 +564,6 @@ pub fn attest_helper(args: &[String]) -> Result<()> {
                 kind: kind.clone(),
                 session: (session != "-").then(|| session.clone()),
                 pid_ns: Some(ns),
-                container: None,
             },
         )?;
         // SAFETY: fd 4 was handed to this process by the launcher.
@@ -729,46 +729,15 @@ const CRED_IN: &str = "/run/sessionsation/cred";
 /// Where the root-owned `.claude.json` template appears in a sandbox.
 const TEMPLATE_IN: &str = "/run/sessionsation/claude-config.json";
 
-/// `sandbox-exec --session ID -- CMD…` (root; the gated suite runner): CMD as the agent in a
-/// fresh sandbox of that sandboxed session's home and writable set, on the session's network;
-/// inherited descriptors (the suite lease) stay open. `--self-test` (cutover pre-flight): the
-/// new binary proves the launcher, the agent uid and the seccomp filter on this host.
-pub fn exec_command(
-    paths: &crate::paths::Paths,
-    session: Option<&str>,
-    argv: &[String],
-) -> Result<i32> {
-    let (table, user) = super::principal(paths)?;
-    let mut plan = Plan::new(&paths.root, "sandbox", session, &user);
-    match session {
-        Some(id) => {
-            let s = crate::catalog::find(paths, id)?;
-            let directory = s
-                .directory
-                .as_deref()
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            let writable = super::session_writable(paths, &s, &directory)?
-                .context("INVALID_ARGUMENT: not a sandboxed session")?;
-            let home = crate::provider::resolve::session_home(paths, id)?;
-            plan.session(&table, &home, &writable);
-            // A running session's namespace is joined as it is (its rules re-checked).
-            let ns = super::netns::session_name(id);
-            plan.netns = Some(match super::netns::exists(&ns) {
-                true => super::netns::rules_ok().map(|()| ns)?,
-                false => super::netns::up(paths, &table, &ns)?,
-            });
-            plan.cwd = directory;
-            plan.argv = argv.iter().map(PathBuf::from).collect();
-        }
-        None => {
-            ensure!(argv.is_empty(), "usage: sandbox-exec --self-test");
-            let check = format!(
-                "test \"$(id -u)\" = {} && ! unshare -Urm true 2>/dev/null && grep -q 'Seccomp:.*2' /proc/self/status",
-                user.uid
-            );
-            plan.argv = ["/bin/sh", "-c", &check].map(PathBuf::from).to_vec();
-        }
-    }
+/// `sandbox-exec --self-test` (root; cutover pre-flight): the new binary proves the launcher, the
+/// agent uid and the seccomp filter on this host.
+pub fn self_test(paths: &crate::paths::Paths) -> Result<i32> {
+    let (_, user) = super::principal(paths)?;
+    let mut plan = Plan::new(&paths.root, "self_test", None, &user);
+    let check = format!(
+        "test \"$(id -u)\" = {} && ! unshare -Urm true 2>/dev/null && grep -q 'Seccomp:.*2' /proc/self/status",
+        user.uid
+    );
+    plan.argv = ["/bin/sh", "-c", &check].map(PathBuf::from).to_vec();
     Ok(plan.command()?.status()?.code().unwrap_or(1))
 }

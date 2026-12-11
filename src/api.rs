@@ -23,9 +23,9 @@ use std::{
 pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
-pub const CONTRACT_MINOR: u32 = 80;
-pub const CONTRACT_PATCH: u32 = 3;
-pub const CONTRACT_VERSION: &str = "1.80.3";
+pub const CONTRACT_MINOR: u32 = 81;
+pub const CONTRACT_PATCH: u32 = 0;
+pub const CONTRACT_VERSION: &str = "1.81.0";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -454,13 +454,6 @@ pub enum Command {
         pid: Option<u32>,
         #[arg(long)]
         start: Option<u64>,
-    },
-    /// Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller.
-    Exec {
-        #[arg(long)]
-        target: String,
-        #[arg(last = true)]
-        args: Vec<String>,
     },
     /// Contract 1.77.0 (root): which session is the lead of a policy Space (routing target).
     LeadRebind {
@@ -3550,7 +3543,6 @@ async fn run_resolved(
         } => attachment(paths, &session, &expected_generation)?,
         Command::Capabilities => capabilities(),
         Command::Caller { pid, start } => crate::agent::caller(paths, pid, start)?,
-        Command::Exec { target, args } => crate::agent::runner::exec(paths, &target, &args)?,
         Command::LeadRebind { space, session } => {
             crate::agent::lead_rebind(paths, &space, &session)?
         }
