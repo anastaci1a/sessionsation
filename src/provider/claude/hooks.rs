@@ -183,7 +183,7 @@ pub fn install(home: &Path, command: &str) -> Result<bool> {
     }
     let mut bytes = serde_json::to_vec_pretty(&Value::Object(settings))?;
     bytes.push(b'\n');
-    replace(&settings_file(home), &bytes)?;
+    replace(&settings_file(home), &bytes, None)?;
     Ok(true)
 }
 /// The account's hook health with this executable (read-only).

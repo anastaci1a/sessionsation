@@ -40,7 +40,7 @@ pub fn set(home: &Path, skip_warning: bool) -> Result<Toggle> {
     map.insert(SETTING.into(), Value::Bool(skip_warning));
     let mut bytes = serde_json::to_vec_pretty(&Value::Object(map))?;
     bytes.push(b'\n');
-    replace(&settings_file(home), &bytes)?;
+    replace(&settings_file(home), &bytes, None)?;
     Ok(Toggle {
         changed: true,
         previous,

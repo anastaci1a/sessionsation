@@ -25,7 +25,7 @@ pub fn default_new(home: &Path, command: &str) -> Result<bool> {
     map.insert(KEY.into(), json!({"type":"command","command":command}));
     let mut bytes = serde_json::to_vec_pretty(&Value::Object(map))?;
     bytes.push(b'\n');
-    replace(&settings_file(home), &bytes)?;
+    replace(&settings_file(home), &bytes, None)?;
     Ok(true)
 }
 

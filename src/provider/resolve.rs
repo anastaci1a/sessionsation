@@ -36,22 +36,19 @@ pub fn home(paths: &Paths, a: &Account) -> Result<std::path::PathBuf> {
 }
 
 /// A sandboxed session's own home `agent-home/sessions/<id>` (its `CLAUDE_CONFIG_DIR`, where its
-/// transcripts live), with the account allowlist bound into it.
-pub fn session_home(paths: &Paths, session: &str, account: &Account) -> Result<ConfinedHome> {
+/// transcripts live), with the root-made snapshot of the account allowlist ([`agent::mirror`])
+/// bound into it.
+pub fn session_home(paths: &Paths, session: &str) -> Result<ConfinedHome> {
     crate::paths::validate_name(session)?;
     let user = agent::principal(paths)?.1;
     let base = user.home.join("sessions").join(session);
-    let account_home = home(paths, account)?;
+    let snapshot = agent::mirror::cfg_dir(paths, session);
     let extra = agent::sandbox::CLAUDE_ALLOWLIST
         .iter()
         .map(|n| {
             let kind = agent::sandbox::Kind::of(n);
             let n = n.trim_end_matches('/');
-            // The account's `commands/` and `agents/` are links into the shared store: the bind
-            // source is the real target (the pin refuses links).
-            let source = account_home.join(n);
-            let source = crate::alias::canonical(&source).unwrap_or(source);
-            (source, base.join(n), kind)
+            (snapshot.join(n), base.join(n), kind)
         })
         .collect();
     Ok(ConfinedHome::new(paths, RecordedPath::new(base), user).session(session, extra))

@@ -98,7 +98,7 @@ pub fn set(home: &Path, enable: bool) -> Result<Toggle> {
     }
     let mut bytes = serde_json::to_vec_pretty(&Value::Object(map))?;
     bytes.push(b'\n');
-    replace(&settings_file(home), &bytes)?;
+    replace(&settings_file(home), &bytes, None)?;
     Ok(Toggle {
         changed: true,
         previous,
@@ -106,22 +106,39 @@ pub fn set(home: &Path, enable: bool) -> Result<Toggle> {
     })
 }
 
-/// Atomic same-directory replacement that keeps the file's mode (0600 when new)
-/// and never alters the (possibly adopted) home's own permissions. A symlinked
-/// settings file is refused rather than silently replaced by a regular file.
-pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::{io::Write, os::unix::fs::PermissionsExt};
-    let mode = match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            bail!("SETTINGS_IS_SYMLINK: settings.json is a symlink; edit it manually")
-        }
-        Ok(m) => m.permissions().mode() & 0o777,
-        Err(_) => 0o600,
+/// Atomic same-directory replacement keeping the file's mode (0600 when new) and owner; a symlink
+/// is refused. `share` (a group id): 0640 in that group, set before the rename.
+pub(crate) fn replace(path: &Path, bytes: &[u8], share: Option<u32>) -> Result<()> {
+    use std::{
+        io::Write,
+        os::unix::fs::{MetadataExt as _, PermissionsExt},
+    };
+    let old = fs::symlink_metadata(path).ok();
+    if old.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+        bail!(
+            "SETTINGS_IS_SYMLINK: {} is a symlink; edit it manually",
+            path.display()
+        )
+    }
+    let mode = match share {
+        Some(_) => 0o640,
+        None => old
+            .as_ref()
+            .map_or(0o600, |m| m.permissions().mode() & 0o777),
     };
     let parent = path.parent().context("missing parent")?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
+    let owner = old.as_ref().map(|m| (m.uid(), m.gid()));
+    let done = std::os::unix::fs::fchown(
+        tmp.as_file(),
+        owner.map(|o| o.0),
+        share.or(owner.map(|o| o.1)),
+    );
+    if share.is_some() {
+        done?;
+    }
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;

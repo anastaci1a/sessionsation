@@ -196,7 +196,6 @@
       "network": false,
       "timeout_s": 5
     },
-    "allowlist_access": "read_only",
     "broker": {
       "allowed": [
         "capabilities",
@@ -231,12 +230,6 @@
       "lead-rebind",
       "sandbox-exec"
     ],
-    "credentials_mirror": {
-      "refresh_token": false,
-      "renew_ahead_s": 600,
-      "sync_interval_s": 15,
-      "transport": "read_only_directory_bind"
-    },
     "errors": [
       "SANDBOX_UNPREPARED",
       "RUN_AS_UNSUPPORTED",
@@ -255,20 +248,6 @@
       "PROVIDER_INSTALL_UNLISTED",
       "LEAD_REBIND_REFUSED"
     ],
-    "exec": {
-      "args": "regex_per_argument",
-      "env": [
-        "PATH",
-        "GATED_RUN_OWNER_SESSION",
-        "GATED_RUN_OWNER_NAME",
-        "GATED_RUN_STATE_DIR"
-      ],
-      "per_hour_default": 30,
-      "timeout_s": {
-        "default": 60,
-        "max": 600
-      }
-    },
     "hook_ingest": {
       "line_max": 4096,
       "pending_max": 1048576,

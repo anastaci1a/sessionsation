@@ -604,7 +604,7 @@ fn copy(paths: &Paths, r: &mut Record) -> Result<()> {
             files::remove_tree(&stage)?;
         }
         files::ensure_parent(&stage)?;
-        files::copy_tree(&src, &stage)?;
+        files::copy_tree(&src, &stage, None)?;
         ensure!(
             files::tree_digest(&stage)?.1 == e.digest,
             "HISTORY_COPY_MISMATCH: {}",

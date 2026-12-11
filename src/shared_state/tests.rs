@@ -313,7 +313,7 @@ fn generic_symlink_checks_still_refuse_the_links() {
         files::reject_symlink(&link).map(|_| ()),
         files::tree_digest(&link).map(|_| ()),
         files::remove_tree(&link),
-        files::copy_tree(&link, &f._dir.path().join("copy")),
+        files::copy_tree(&link, &f._dir.path().join("copy"), None),
     ] {
         assert!(
             format!("{:#}", result.unwrap_err()).contains("HISTORY_SYMLINK"),

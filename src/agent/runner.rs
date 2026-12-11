@@ -170,16 +170,12 @@ pub fn exec(paths: &Paths, key: &str, args: &[String]) -> Result<Value> {
         // SAFETY: kill of the child's own process group (it leads it).
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
     };
-    let waited = match crate::proc::identity::Pidfd::open(child.id()) {
-        Ok(fd) => super::io::wait_ready(fd.as_raw_fd(), libc::POLLIN, deadline),
-        Err(e) => {
-            kill_group(&child);
-            let _ = child.wait();
-            bail!("RUNNER_REFUSED: {key} could not be supervised: {e}");
-        }
-    };
+    let waited = crate::proc::identity::Pidfd::open(child.id())
+        .map(|fd| super::io::wait_ready(fd.as_raw_fd(), libc::POLLIN, deadline));
     kill_group(&child);
     let status = child.wait()?;
+    let waited = waited
+        .map_err(|e| anyhow::anyhow!("RUNNER_REFUSED: {key} could not be supervised: {e}"))?;
     ensure!(waited.is_ok(), "RUNNER_TIMEOUT: {key} ran past its timeout");
     Ok(json!({"target":key,"status":status.code()}))
 }

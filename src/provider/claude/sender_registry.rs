@@ -117,7 +117,7 @@ pub fn register(home: &Path, name: &str, socket: &Path) -> Result<Registration> 
         "name":name,"nameSource":"peer","nameSince":now,"updatedAt":now});
     let mut bytes = serde_json::to_vec(&entry)?;
     bytes.push(b'\n');
-    super::peer::replace(&path, &bytes)?;
+    super::peer::replace(&path, &bytes, None)?;
     Ok(Registration { path, pid })
 }
 

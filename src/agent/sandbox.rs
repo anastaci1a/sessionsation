@@ -145,13 +145,15 @@ impl Plan {
             "--unshare-uts",
             "--die-with-parent",
         ];
-        const MOUNTS: [&str; 10] = [
+        const MOUNTS: [&str; 12] = [
             "--tmpfs",
             "/etc/libvirt",
             "--proc",
             "/proc",
             "--dev",
             "/dev",
+            "--perms",
+            "1777",
             "--tmpfs",
             "/tmp",
             "--tmpfs",
@@ -437,10 +439,8 @@ pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
         .iter()
         .map(|(f, p)| (f.as_raw_fd(), p.clone()))
         .collect();
-    let hook = crate::paths::runtime_for(&plan.root)
-        .join("agent")
-        .join("spool");
-    let hook = plan.session.as_ref().map(|s| hook.join(s).join("hooks"));
+    let spool = crate::paths::runtime_for(&plan.root).join("agent/spool");
+    let hook = plan.session.as_ref().map(|s| spool.join(s).join("hooks"));
     let ro = plan.ro.iter().map(|b| source(b, None, None));
     let rw = plan
         .rw
@@ -624,7 +624,7 @@ pub fn session_plan(
     use crate::provider::resolve;
     let (table, user) = super::principal(paths)?;
     let id = &session.id;
-    let allow = CLAUDE_ALLOWLIST;
+
     // The agent creates its session dir and every bind destination (never root, never bwrap).
     let sessions = super::ConfinedHome::new(
         paths,
@@ -632,13 +632,9 @@ pub fn session_plan(
         user.clone(),
     );
     let mut entries = vec![format!("{id}/")];
-    entries.extend(allow.iter().map(|n| format!("{id}/{n}")));
-    entries.push(format!(
-        "{id}/{}",
-        crate::provider::claude::oauth::CREDENTIALS_FILE
-    ));
+    entries.extend(CLAUDE_ALLOWLIST.iter().map(|n| format!("{id}/{n}")));
     sessions.ensure(&entries.iter().map(String::as_str).collect::<Vec<_>>())?;
-    let home = resolve::session_home(paths, id, account)?;
+    let home = resolve::session_home(paths, id)?;
     let install = table.install(account.provider)?;
     let mut plan = Plan::new(&paths.root, "sandbox", Some(id), &user);
     plan.session(&table, &home, writable);
@@ -651,6 +647,7 @@ pub fn session_plan(
     }
     // The launcher (later the bwrap monitor) holds a receiver for the session's lifetime.
     let (pipe, receiver) = super::hook_pipe(paths, id)?;
+    mirror::snapshot_config(paths, id, account, user.gid)?;
     let receiver = OwnedFd::from(receiver);
     inheritable(&receiver)?;
     std::mem::forget(receiver);
@@ -701,11 +698,11 @@ pub fn session_plan(
     if resolve::sandbox_supported(account.provider) {
         let template = paths.root.join(super::TEMPLATE);
         plan.ro.push((template, TEMPLATE_IN.into(), Kind::File));
-        argv.extend(["--template", TEMPLATE_IN, "--trust"].map(PathBuf::from));
+        argv.extend(["--template", TEMPLATE_IN].map(PathBuf::from));
         if linked {
             argv.extend(["--creds-link", CRED_IN].map(PathBuf::from));
         }
-        argv.push(plan.cwd.clone());
+        argv.extend(["--trust".into(), plan.cwd.clone()]);
     }
     argv.push("--".into());
     argv.push(install.binary.clone());
@@ -739,8 +736,7 @@ pub fn exec_command(
                 .unwrap_or_default();
             let writable = super::session_writable(paths, &s, &directory)?
                 .context("INVALID_ARGUMENT: not a sandboxed session")?;
-            let account = crate::provider::resolve::account_of(paths, &s)?;
-            let home = crate::provider::resolve::session_home(paths, id, &account)?;
+            let home = crate::provider::resolve::session_home(paths, id)?;
             plan.session(&table, &home, &writable);
             // A running session's namespace is joined as it is (its rules re-checked).
             let ns = super::netns::session_name(id);

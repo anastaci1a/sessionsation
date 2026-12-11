@@ -337,21 +337,38 @@ pub(crate) fn tree_digest(p: &Path) -> Result<(u64, String)> {
     }
     Ok((bytes, format!("{:x}", hash.finalize())))
 }
-pub(crate) fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
-    let m = reject_symlink(src)?;
+/// Snapshot for group `gid` (dirs 0750, files 0640): links and special files skipped, `left` bytes at most.
+pub(crate) struct Share {
+    pub gid: u32,
+    pub left: u64,
+}
+pub(crate) fn copy_tree(src: &Path, dst: &Path, mut share: Option<&mut Share>) -> Result<()> {
+    let m = match share {
+        Some(_) => fs::symlink_metadata(src)?,
+        None => reject_symlink(src)?,
+    };
     if m.is_dir() {
         std::fs::DirBuilder::new().mode(0o700).create(dst)?;
         for c in fs::read_dir(src)? {
             let c = c?;
-            copy_tree(&c.path(), &dst.join(c.file_name()))?;
+            copy_tree(&c.path(), &dst.join(c.file_name()), share.as_deref_mut())?;
         }
-        return Ok(());
+        return share.map_or(Ok(()), |s| crate::agent::grant(dst, s.gid, 0o750));
+    }
+    if let Some(s) = share.as_deref_mut() {
+        if !m.is_file() || m.len() > s.left {
+            if m.is_file() && std::mem::take(&mut s.left) != 0 {
+                eprintln!("config snapshot over its size cap");
+            }
+            return Ok(());
+        }
+        s.left -= m.len();
     }
     let mut input = crate::layout::open_nofollow(src)?;
     let mut out = crate::layout::create_private(dst)?;
     std::io::copy(&mut input, &mut out)?;
     out.sync_all()?;
-    Ok(())
+    share.map_or(Ok(()), |s| crate::agent::grant(dst, s.gid, 0o640))
 }
 pub(crate) fn remove_tree(p: &Path) -> Result<()> {
     if reject_symlink(p)?.is_dir() {
@@ -394,7 +411,7 @@ fn move_entry(src: &Path, dst: &Path, expected: &str) -> Result<()> {
     match fs::rename(src, dst) {
         Ok(()) => {}
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-            copy_tree(src, dst)?;
+            copy_tree(src, dst, None)?;
             ensure!(tree_digest(dst)?.1 == expected, "HISTORY_COPY_MISMATCH");
             remove_tree(src)?;
         }

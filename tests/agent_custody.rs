@@ -150,7 +150,21 @@ fn account(name: &str, home: &Path) -> Account {
 /// The home of the sandboxed session `session`: `<agent-home>/sessions/<session>`.
 fn confined(f: &Fixture, session: &str) -> agent::ConfinedHome {
     give(f);
-    resolve::session_home(&f.paths, session, &account("work", &f.home)).unwrap()
+    resolve::session_home(&f.paths, session).unwrap()
+}
+/// A catalog session of a Claude account.
+fn launched(f: &Fixture, account: &str, label: &str) -> sessionsation::catalog::Session {
+    let conv = uuid::Uuid::new_v4().to_string();
+    sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        account,
+        &conv,
+        label,
+        None,
+        None,
+    )
+    .unwrap()
 }
 /// Record a launch receipt with `run_as` (what makes a session sandboxed) for `id`.
 fn sandboxed_launch(f: &Fixture, id: &str, writable: &[&Path]) {
@@ -169,7 +183,7 @@ fn absent_table_is_inert_and_a_sandbox_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
     assert!(agent::table(&paths).unwrap().is_none());
-    let refused = resolve::session_home(&paths, "s1", &account("work", dir.path())).unwrap_err();
+    let refused = resolve::session_home(&paths, "s1").unwrap_err();
     assert!(
         refused.to_string().starts_with("SANDBOX_UNPREPARED"),
         "{refused}"
@@ -269,11 +283,10 @@ fn agent_io_sandbox_sees_only_the_session_view_without_network() {
         return;
     }
     let f = fixture();
-    let a = account("agent-1", &f.home);
     fs::create_dir_all(f.home.join("sessions/s1")).unwrap();
     fs::create_dir_all(f.home.join("sessions/s2")).unwrap();
     give(&f);
-    let home = resolve::session_home(&f.paths, "s1", &a).unwrap();
+    let home = resolve::session_home(&f.paths, "s1").unwrap();
     assert_eq!(home.find("", ".jsonl").unwrap(), None);
     let log = fs::read_to_string(f.tools.join("bwrap.log")).unwrap();
     let s1 = f.home.join("sessions/s1").display().to_string();
@@ -495,16 +508,7 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
     }
     fs::create_dir_all(f.home.join("sessions")).unwrap();
     register(&f, std::slice::from_ref(&a));
-    let s = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "agent-1",
-        &uuid::Uuid::new_v4().to_string(),
-        "s",
-        None,
-        None,
-    )
-    .unwrap();
+    let s = launched(&f, "agent-1", "s");
     let mut command = std::process::Command::new("claude");
     command.arg("--session-id").arg("x").current_dir("/");
     give(&f);
@@ -535,12 +539,16 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
     for name in agent::sandbox::CLAUDE_ALLOWLIST {
         let n = name.trim_end_matches('/');
         let pair = (
-            f.home.join("claude/agent-1").join(n),
+            agent::mirror::cfg_dir(&f.paths, &s.id).join(n),
             sh.join(n),
             agent::sandbox::Kind::of(name),
         );
         // Read-only, mounted after the read-write session home they sit in.
         assert!(!plan.rw.contains(&pair), "{n} must not be writable");
+        assert!(
+            !pair.0.starts_with(&src),
+            "{n}: bound from the snapshot, not the account"
+        );
         let i = plan
             .nested
             .iter()
@@ -583,6 +591,13 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
     assert!(!text.contains(&f.paths.root.join("agent.json").display().to_string()));
     let tail = &args[args.iter().position(|a| a == "launch-prep").unwrap()..];
     assert_eq!(tail[1..3], ["--home".to_owned(), sh.display().to_string()]);
+    let trust = tail.iter().position(|a| a == "--trust").unwrap();
+    assert_eq!(
+        tail[trust + 1..trust + 3],
+        ["/", "--"],
+        "--trust takes the directory"
+    );
+    assert!(text.contains("--perms 1777 --tmpfs /tmp"));
     assert!(tail.ends_with(&[bin.display().to_string(), "--session-id".into(), "x".into()]));
     assert_eq!(
         plan.netns.as_deref(),
@@ -646,17 +661,7 @@ fn hook_pipe_accepts_only_this_sessions_bounded_lines_and_appends() {
         return;
     }
     let f = fixture();
-    let conv = uuid::Uuid::new_v4().to_string();
-    let s = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "agent-1",
-        &conv,
-        "s",
-        None,
-        None,
-    )
-    .unwrap();
+    let s = launched(&f, "agent-1", "s");
     // The launcher holds this receiver for the session's life (as the bwrap monitor).
     let (pipe, _receiver) = agent::hook_pipe(&f.paths, &s.id).unwrap();
     let mode = fs::metadata(&pipe).unwrap().permissions().mode();
@@ -667,9 +672,9 @@ fn hook_pipe_accepts_only_this_sessions_bounded_lines_and_appends() {
         .open(&pipe)
         .unwrap();
     use std::io::Write;
-    let ok = json!({"session_id":conv,"at_ms":1,"event":"Stop"}).to_string();
+    let ok = json!({"session_id":s.conversation_id,"at_ms":1,"event":"Stop"}).to_string();
     let other = json!({"session_id":"someone-else","at_ms":1}).to_string();
-    let big = json!({"session_id":conv,"pad":"x".repeat(5000)}).to_string();
+    let big = json!({"session_id":s.conversation_id,"pad":"x".repeat(5000)}).to_string();
     write!(w, "{ok}\nnot json\n{other}\n{big}\n").unwrap();
     drop(w);
     let homes = agent::drain_hooks(&f.paths);
@@ -743,7 +748,6 @@ fn sandbox_run(f: &Fixture, session: &str, script: &str) -> (String, std::proces
 #[ignore = "host-gated: real bwrap and setpriv as root"]
 fn host_gated_agent_io_denies_out_of_session_paths_for_every_op() {
     let f = host_fixture();
-    let a = account("agent-1", &f.home);
     for d in ["sessions/s1", "sessions/s2", "claude/agent-1"] {
         fs::create_dir_all(f.home.join(d)).unwrap();
     }
@@ -765,7 +769,7 @@ fn host_gated_agent_io_denies_out_of_session_paths_for_every_op() {
         chown(&f.home.join(e));
     }
     give(&f);
-    let home = resolve::session_home(&f.paths, "s1", &a).unwrap();
+    let home = resolve::session_home(&f.paths, "s1").unwrap();
     assert_eq!(home.tail("own", 64).unwrap(), b"own");
     for rel in [
         "peer/secret",
@@ -881,16 +885,7 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
         return;
     }
     let f = fixture();
-    let s = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "agent-1",
-        &uuid::Uuid::new_v4().to_string(),
-        "s",
-        None,
-        None,
-    )
-    .unwrap();
+    let s = launched(&f, "agent-1", "s");
     let server = tokio::spawn(agent::broker::serve(f.paths.clone()));
     let sock = agent::broker::socket(&f.paths);
     for _ in 0..100 {
@@ -1090,16 +1085,7 @@ fn exec_runs_a_root_program_for_the_attested_owner_with_matched_arguments() {
                 "slow":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"timeout_s":1,"per_hour":2},
                 "bare":{"path":tree.join("run.sh")}}),
     );
-    let s = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "agent-1",
-        &uuid::Uuid::new_v4().to_string(),
-        "s",
-        None,
-        None,
-    )
-    .unwrap();
+    let s = launched(&f, "agent-1", "s");
     as_session(&f, &s.id);
     let ok = agent::runner::exec(
         &f.paths,
@@ -1153,16 +1139,7 @@ fn exec_kills_the_group_on_timeout_and_limits_runs_per_session_and_target() {
         &json!({"slow":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"timeout_s":1,"per_hour":2},
                 "old":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"lead_only":true}}),
     );
-    let s = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "x",
-        &uuid::Uuid::new_v4().to_string(),
-        "s",
-        None,
-        None,
-    )
-    .unwrap();
+    let s = launched(&f, "x", "s");
     as_session(&f, &s.id);
     let started = std::time::Instant::now();
     let e = agent::runner::exec(&f.paths, "slow", &[])
@@ -1190,16 +1167,7 @@ fn the_staged_localica_targets_table_loads_as_is() {
     .unwrap();
     let at = f.paths.root.join("runner/targets.json");
     root_json(&at, &serde_json::from_slice(&table).unwrap());
-    let s = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "x",
-        &uuid::Uuid::new_v4().to_string(),
-        "s",
-        None,
-        None,
-    )
-    .unwrap();
+    let s = launched(&f, "x", "s");
     as_session(&f, &s.id);
     let run = |key: &str, args: &[&str]| {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -1909,17 +1877,7 @@ fn sandbox_state_outlives_the_launch_receipt_and_fails_closed() {
         return;
     }
     let f = fixture();
-    let conv = uuid::Uuid::new_v4().to_string();
-    let s = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "work",
-        &conv,
-        "n",
-        None,
-        None,
-    )
-    .unwrap();
+    let s = launched(&f, "work", "n");
     sandboxed_launch(&f, &s.id, &[]);
     assert!(agent::sandboxed(&f.paths, &s));
     let json = format!("{}.json", s.id);
@@ -1930,10 +1888,7 @@ fn sandbox_state_outlives_the_launch_receipt_and_fails_closed() {
     fs::create_dir(&mark).unwrap();
     assert!(agent::sandboxed(&f.paths, &s));
     let refused = agent::session_writable(&f.paths, &s, Path::new("/x")).unwrap_err();
-    assert!(
-        refused.to_string().starts_with("SANDBOX_UNPREPARED"),
-        "{refused}"
-    );
+    assert!(refused.to_string().starts_with("SANDBOX_UNPREPARED"));
 }
 
 #[test]
@@ -1944,24 +1899,12 @@ fn lead_rebind_names_any_session_and_the_caller_reports_facts() {
     let f = fixture();
     let mut table: serde_json::Value =
         serde_json::from_slice(&fs::read(f.paths.root.join("agent.json")).unwrap()).unwrap();
-    // A 1.79.0 table with `lead_account` still loads: the field is ignored.
     table["space_policy"] =
         json!({"localica":{"space_id":"sp","lead_account":"claude:x","lead_session":"L1"}});
     root_json(&f.paths.root.join("agent.json"), &table);
-    let conv = uuid::Uuid::new_v4().to_string();
-    let s = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "any",
-        &conv,
-        "n",
-        None,
-        None,
-    )
-    .unwrap();
+    let s = launched(&f, "any", "n");
     assert!(agent::lead_rebind(&f.paths, "nowhere", &s.id).is_err());
     assert!(agent::lead_rebind(&f.paths, "localica", "nosuchsession").is_err());
-    // No account check, sandboxed or not.
     sandboxed_launch(&f, &s.id, &[]);
     agent::lead_rebind(&f.paths, "localica", &s.id).unwrap();
     let table = agent::table(&f.paths).unwrap().unwrap();
@@ -2052,26 +1995,8 @@ fn agent_sends_to_lead_side_sessions_are_plain_text() {
     }
     let f = fixture();
     register(&f, &[account("agent-1", &f.home)]);
-    let lead = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "work",
-        &uuid::Uuid::new_v4().to_string(),
-        "lead",
-        None,
-        None,
-    )
-    .unwrap();
-    let peer = sessionsation::catalog::record_provider_launch(
-        &f.paths,
-        ProviderId::Claude,
-        "agent-1",
-        &uuid::Uuid::new_v4().to_string(),
-        "peer",
-        None,
-        None,
-    )
-    .unwrap();
+    let lead = launched(&f, "work", "lead");
+    let peer = launched(&f, "agent-1", "peer");
     let send = |to: &str| {
         let mut v = json!({"session_id":to,"text":"/clear\u{1b}[201~"});
         agent::sanitize_send(&f.paths, &mut v).map(|()| v["text"].as_str().unwrap().to_owned())

@@ -27,8 +27,6 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime},
@@ -562,21 +560,12 @@ pub fn sync_mirror(home: &Path, dir: &Path, gid: u32) -> Result<bool> {
     .filter_map(|k| Some((k.to_owned(), login.get(k)?.clone())))
     .collect();
     let bytes = serde_json::to_vec(&json!({"claudeAiOauth": kept}))?;
-    if let Err(e) = fs::create_dir(dir) {
-        anyhow::ensure!(e.kind() == std::io::ErrorKind::AlreadyExists, "{e}");
-    }
-    let m = fs::symlink_metadata(dir)?;
-    anyhow::ensure!(
-        m.is_dir() && m.uid() == 0,
-        "the mirror directory is not root's"
-    );
-    std::os::unix::fs::chown(dir, None, Some(gid))?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o750))?;
+    crate::agent::share_dir(dir, gid)?;
     let target = dir.join(CREDENTIALS_FILE);
     if fs::read(&target).is_ok_and(|old| old == bytes) {
         return Ok(false);
     }
-    write_private(&target, &bytes, Some(gid))?;
+    super::peer::replace(&target, &bytes, Some(gid))?;
     Ok(true)
 }
 
@@ -784,41 +773,8 @@ async fn save(home: &Path, posted: &Secret, fresh: &Fresh) -> Result<Option<Secr
     {
         o["scopes"] = json!(scopes);
     }
-    write_private(&path, &serde_json::to_vec(&file)?, None)?;
+    super::peer::replace(&path, &serde_json::to_vec(&file)?, None)?;
     Ok(None)
-}
-/// Atomic replace, mode 0600 (0640 and group `share` for the mirror), same directory; never
-/// through a symlink. Owner and mode are set on the temp file before the rename, so a reader
-/// never sees the file unreadable.
-fn write_private(path: &Path, bytes: &[u8], share: Option<u32>) -> Result<()> {
-    let dir = path.parent().context("missing parent")?;
-    let tmp = dir.join(format!(
-        ".credentials.json.sessionsation-{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let written = (|| -> Result<()> {
-        let mut f = crate::layout::create_private(&tmp)?;
-        f.write_all(bytes)?;
-        f.set_permissions(fs::Permissions::from_mode(if share.is_some() {
-            0o640
-        } else {
-            0o600
-        }))?;
-        match (share, fs::metadata(path)) {
-            (Some(gid), _) => std::os::unix::fs::fchown(&f, None, Some(gid))?,
-            // Keep the owner the file had (root-run tools write for their user).
-            (None, Ok(m)) => drop(std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()))),
-            (None, Err(_)) => {}
-        }
-        f.sync_all()?;
-        fs::rename(&tmp, path)?;
-        fs::File::open(dir)?.sync_all()?;
-        Ok(())
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written.context("writing the renewed credentials failed")
 }
 
 #[cfg(test)]

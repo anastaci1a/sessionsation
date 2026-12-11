@@ -11,7 +11,7 @@ pub mod runner;
 pub mod sandbox;
 pub mod workflow;
 
-use crate::{paths::Paths, provider::claude::oauth};
+use crate::paths::Paths;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -253,8 +253,7 @@ pub fn session_transcript(
     if !sandboxed(paths, session) {
         return Ok(None);
     }
-    let account = resolve::account_of(paths, session)?;
-    let home = resolve::session_home(paths, &session.id, &account)?;
+    let home = resolve::session_home(paths, &session.id)?;
     let found = home.find("projects", &format!("{}.jsonl", session.conversation_id))?;
     Ok(Some((home, found)))
 }
@@ -298,10 +297,7 @@ pub fn validate_writable(table: &Table, user: &User, paths: &[PathBuf]) -> Resul
 /// at the launch commit so it outlives the launch receipt (receipts are pruned).
 fn mark_path(paths: &Paths, id: &str) -> Result<PathBuf> {
     crate::paths::validate_name(id)?;
-    Ok(paths
-        .root
-        .join("agent/sandboxed")
-        .join(format!("{id}.json")))
+    Ok(paths.root.join(format!("agent/sandboxed/{id}.json")))
 }
 pub fn mark_sandboxed(paths: &Paths, id: &str, request: &crate::launch::Request) -> Result<()> {
     match request.run_as {
@@ -314,14 +310,10 @@ pub fn mark_sandboxed(paths: &Paths, id: &str, request: &crate::launch::Request)
 fn recorded(paths: &Paths, id: &str) -> Result<Option<Vec<PathBuf>>> {
     let unknown = |e: String| anyhow::anyhow!("SANDBOX_UNPREPARED: sandbox state of {id}: {e}");
     let file = mark_path(paths, id)?;
-    match std::fs::symlink_metadata(&file) {
-        Ok(_) => {
-            return read_root_json(&file)
-                .map(Some)
-                .map_err(|e| unknown(format!("{e:#}")));
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(unknown(e.to_string())),
+    if file.try_exists().map_err(|e| unknown(e.to_string()))? {
+        return read_root_json(&file)
+            .map(Some)
+            .map_err(|e| unknown(format!("{e:#}")));
     }
     match crate::launch::status(paths, id) {
         Ok(r) => {
@@ -352,6 +344,31 @@ pub fn session_writable(
     Ok(Some(set))
 }
 
+/// `<runtime>/agent/spool`: root's per-session directories.
+pub fn spool(paths: &Paths) -> PathBuf {
+    paths.runtime.join("agent").join("spool")
+}
+/// A root-owned real directory for the agent group (0750), made if missing.
+pub(crate) fn share_dir(dir: &Path, gid: u32) -> Result<()> {
+    if let Err(e) = std::fs::create_dir(dir) {
+        ensure!(e.kind() == std::io::ErrorKind::AlreadyExists, "{e}");
+    }
+    let m = std::fs::symlink_metadata(dir)?;
+    ensure!(
+        m.is_dir() && m.uid() == 0,
+        "{} is not root's directory",
+        dir.display()
+    );
+    grant(dir, gid, 0o750)
+}
+/// Give the agent group access to a root-made path.
+pub(crate) fn grant(path: &Path, gid: u32, mode: u32) -> Result<()> {
+    std::os::unix::fs::chown(path, None, Some(gid))?;
+    Ok(std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(mode),
+    )?)
+}
 /// The session's hook pipe `<runtime>/agent/spool/<id>/hooks` (root, 0666 so a writer opens it
 /// read-write and never blocks, in a 0700 dir): bound into that session's sandbox only, so the
 /// line's session is the receiver's fact.
@@ -359,7 +376,7 @@ pub fn session_writable(
 /// hook that has already exited stays in the pipe until a drain reads it.
 pub fn hook_pipe(paths: &Paths, session: &str) -> Result<(PathBuf, std::fs::File)> {
     crate::paths::validate_name(session)?;
-    let dir = paths.runtime.join("agent").join("spool").join(session);
+    let dir = spool(paths).join(session);
     crate::paths::private_dir(&dir)?;
     let pipe = dir.join("hooks");
     if std::fs::symlink_metadata(&pipe).is_err() {
@@ -399,7 +416,7 @@ const HOOK_PENDING_MAX: u64 = 1 << 20;
 /// cap is dropped, and nothing is accepted past the pending cap. An agent can only add lines;
 /// accepted records are root's. Returns the journal homes the existing hook ingest reads.
 pub fn drain_hooks(paths: &Paths) -> Vec<PathBuf> {
-    let spool = paths.runtime.join("agent").join("spool");
+    let spool = spool(paths);
     let Ok(entries) = std::fs::read_dir(&spool) else {
         return vec![];
     };
@@ -603,9 +620,6 @@ pub fn capability() -> Value {
         "read_model":"read_as_agent","agent_io":{"caps":{"default":io::DEFAULT_CAP,"transcript":io::TRANSCRIPT_CAP},
             "timeout_s":io::TIMEOUT.as_secs(),"in_session_sandbox":true,"network":false},
         "session_home":"inverted","per_account_allowlist":{"claude":sandbox::CLAUDE_ALLOWLIST},
-        "allowlist_access":"read_only",
-        "credentials_mirror":{"transport":"read_only_directory_bind","refresh_token":false,"renew_ahead_s":oauth::RENEW_AHEAD_MS / 1000,"sync_interval_s":15},
-        "exec":{"args":"regex_per_argument","timeout_s":{"default":60,"max":600},"per_hour_default":30,"env":["PATH","GATED_RUN_OWNER_SESSION","GATED_RUN_OWNER_NAME","GATED_RUN_STATE_DIR"]},
         "network":"per_session_netns+raw_prerouting",
         "seccomp":{"clone3":"ENOSYS","namespaces":"EPERM","mount_family":"EPERM"},
         "hook_ingest":{"transport":"per_session_pipe","line_max":HOOK_LINE_MAX,"pending_max":HOOK_PENDING_MAX},

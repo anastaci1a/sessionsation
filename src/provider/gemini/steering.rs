@@ -134,7 +134,7 @@ pub fn set(home: &Path, enable: bool) -> Result<Toggle> {
     }
     let mut bytes = serde_json::to_vec_pretty(&Value::Object(map))?;
     bytes.push(b'\n');
-    peer::replace(&path, &bytes)?;
+    peer::replace(&path, &bytes, None)?;
     Ok(Toggle {
         changed: true,
         previous,
