@@ -20,7 +20,7 @@ and package history are in Git.
 
 ## Versions
 
-- **Unreleased (breaking)** No account tag: `--run-as` sandboxes any account; `api caller` gives `sandboxed`, not `role`; `lead_account`, `--reserve` and `RUN_AS_*` (but `_UNSUPPORTED`) are gone ([agent custody](contract.md#agent-custody)).
+- **1.80.0 (BREAKING: agent_custody surfaces only; wire unchanged)** No account tag: `--run-as` sandboxes any account; `api caller` gives `sandboxed`, not `role`; `lead_account`, `--reserve` and `RUN_AS_*` are gone ([agent custody](contract.md#agent-custody)).
 - **1.79.0** `api session launch` takes `--run-as` and `--writable`.
 - **1.78.0** Retirement stops: `--retirement`/`--succeeds` journal one stop per predecessor; launches join a cgroup leaf that a stop kills and proves closed (`reap`).
 - **1.77.1** `pending_operations` never lists a settled job whose worker is still exiting (live or cached); that worker still blocks admission until it exits.
