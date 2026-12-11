@@ -542,19 +542,26 @@ pub async fn renew_ahead(
     Ok(renewed != entry)
 }
 
-/// The account's login without its refresh token, as `CREDENTIALS_FILE` in `dir`: a root-owned
-/// directory (0750, group `gid`) that a sandbox binds read-only, the session's own
-/// `.credentials.json` being a link into it. The file (0640, group `gid`) is replaced by an
-/// atomic rename in that directory, so a reader never sees a half-written login (a file bind
-/// would keep the old inode, and an in-place rewrite can be read torn). Nothing is followed:
-/// the directory must be a real root-owned one. Ok(true): the content changed.
+/// The account's login, allowlisted and without refresh token, as `CREDENTIALS_FILE` in the
+/// root-owned directory `dir` (0750, group `gid`), replaced by atomic rename so no reader sees a
+/// partial file. Nothing is followed. Ok(true): the content changed.
 pub fn sync_mirror(home: &Path, dir: &Path, gid: u32) -> Result<bool> {
-    let mut file = credentials(home)?.context("no Claude login is stored")?;
+    // An allowlist: no refresh token, no `mcpOAuth`, nothing else the file may hold.
+    let file = credentials(home)?.context("no Claude login is stored")?;
     let login = file["claudeAiOauth"]
-        .as_object_mut()
+        .as_object()
         .context("the credentials file has no claudeAiOauth")?;
-    login.remove("refreshToken");
-    let bytes = serde_json::to_vec(&file)?;
+    let kept: serde_json::Map<String, Value> = [
+        "accessToken",
+        "expiresAt",
+        "scopes",
+        "subscriptionType",
+        "rateLimitTier",
+    ]
+    .into_iter()
+    .filter_map(|k| Some((k.to_owned(), login.get(k)?.clone())))
+    .collect();
+    let bytes = serde_json::to_vec(&json!({"claudeAiOauth": kept}))?;
     if let Err(e) = fs::create_dir(dir) {
         anyhow::ensure!(e.kind() == std::io::ErrorKind::AlreadyExists, "{e}");
     }
@@ -569,9 +576,7 @@ pub fn sync_mirror(home: &Path, dir: &Path, gid: u32) -> Result<bool> {
     if fs::read(&target).is_ok_and(|old| old == bytes) {
         return Ok(false);
     }
-    write_private(&target, &bytes)?;
-    std::os::unix::fs::chown(&target, None, Some(gid))?;
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o640))?;
+    write_private(&target, &bytes, Some(gid))?;
     Ok(true)
 }
 
@@ -779,11 +784,13 @@ async fn save(home: &Path, posted: &Secret, fresh: &Fresh) -> Result<Option<Secr
     {
         o["scopes"] = json!(scopes);
     }
-    write_private(&path, &serde_json::to_vec(&file)?)?;
+    write_private(&path, &serde_json::to_vec(&file)?, None)?;
     Ok(None)
 }
-/// Atomic replace, mode 0600, same owner directory; never through a symlink.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Atomic replace, mode 0600 (0640 and group `share` for the mirror), same directory; never
+/// through a symlink. Owner and mode are set on the temp file before the rename, so a reader
+/// never sees the file unreadable.
+fn write_private(path: &Path, bytes: &[u8], share: Option<u32>) -> Result<()> {
     let dir = path.parent().context("missing parent")?;
     let tmp = dir.join(format!(
         ".credentials.json.sessionsation-{}.tmp",
@@ -792,14 +799,19 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let written = (|| -> Result<()> {
         let mut f = crate::layout::create_private(&tmp)?;
         f.write_all(bytes)?;
-        f.set_permissions(fs::Permissions::from_mode(0o600))?;
-        if let Ok(m) = fs::metadata(path) {
+        f.set_permissions(fs::Permissions::from_mode(if share.is_some() {
+            0o640
+        } else {
+            0o600
+        }))?;
+        match (share, fs::metadata(path)) {
+            (Some(gid), _) => std::os::unix::fs::fchown(&f, None, Some(gid))?,
             // Keep the owner the file had (root-run tools write for their user).
-            let _ = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()));
+            (None, Ok(m)) => drop(std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()))),
+            (None, Err(_)) => {}
         }
         f.sync_all()?;
         fs::rename(&tmp, path)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         fs::File::open(dir)?.sync_all()?;
         Ok(())
     })();

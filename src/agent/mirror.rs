@@ -1,10 +1,8 @@
-//! The credentials mirror of a sandboxed Claude session (contract 2.0.0). The session's
-//! `.credentials.json` links into a read-only directory bind of root's copy of the account login without
-//! its refresh token, kept in the session's root-only spool directory: the agent can read
-//! the access token, never rotate or write the login. While a sandboxed session of an
-//! account runs, the supervisor renews the token [`RENEW_AHEAD_MS`] before it expires
-//! (Claude Code's lock and compare-and-swap, in `oauth`) and keeps every mirror equal to the
-//! account file, whoever rotated it.
+//! The credentials mirror of a sandboxed Claude session (contract 1.80.0): the session's
+//! `.credentials.json` links into a read-only directory bind of root's copy of the account
+//! login (allowlisted fields, no refresh token). While a sandboxed session of an account runs,
+//! the supervisor renews the token [`RENEW_AHEAD_MS`] early (Claude Code's lock and
+//! compare-and-swap, in `oauth`) and keeps every mirror equal to the account file.
 use crate::{
     paths::Paths,
     provider::claude::oauth::{self, Client, RENEW_AHEAD_MS},
@@ -47,18 +45,50 @@ pub async fn tick(paths: &Paths, client: &Client, gid: u32) {
         let Ok(home) = crate::provider::account_home(paths, account) else {
             continue;
         };
-        if renewed.insert(account.key())
-            && let Err(e) = oauth::renew_ahead(client, &home, &account.key(), RENEW_AHEAD_MS).await
-        {
-            eprintln!("credentials renewal of {}: {e:#}", account.key());
+        let key = account.key();
+        if !renewed.insert(key.clone()) || !due(&key) {
+            continue;
+        }
+        match oauth::renew_ahead(client, &home, &key, RENEW_AHEAD_MS).await {
+            Ok(_) => drop(retry(&key, true)),
+            Err(e) => {
+                eprintln!(
+                    "credentials renewal of {key} (next try in {} s): {e:#}",
+                    retry(&key, false)
+                );
+            }
         }
     }
     for (id, account) in &live {
-        if let Err(e) = sync(paths, id, account, gid) {
+        // An account with no login has nothing to mirror: not an error to repeat.
+        if let Err(e) = sync(paths, id, account, gid)
+            && !format!("{e:#}").contains("no Claude login")
+        {
             eprintln!("credentials mirror of {id}: {e:#}");
         }
     }
 }
+/// Renewal retry state per account: (next attempt at, failures). 15 s doubling to 5 min.
+static BACKOFF: std::sync::Mutex<std::collections::BTreeMap<String, (i64, u32)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+fn due(key: &str) -> bool {
+    let all = BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(key)
+        .is_none_or(|(at, _)| crate::timing::now() >= *at)
+}
+/// Record an outcome; returns the delay (seconds) until the next try after a failure.
+fn retry(key: &str, ok: bool) -> i64 {
+    let mut all = BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
+    if ok {
+        all.remove(key);
+        return 0;
+    }
+    let fails = all.get(key).map_or(0, |(_, n)| *n);
+    let delay = (15i64 << fails.min(5)).min(300);
+    all.insert(key.to_owned(), (crate::timing::now() + delay, fails + 1));
+    delay
+}
+
 /// Write the session's mirror from the account's file (false: it already matched).
 pub fn sync(
     paths: &Paths,

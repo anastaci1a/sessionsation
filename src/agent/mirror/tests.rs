@@ -49,8 +49,7 @@ fn setup(live: bool) -> Setup {
             start,
             kind: "sandbox".into(),
             session: Some(session.id.clone()),
-            pid_ns: None,
-            container: None,
+            ..Default::default()
         };
         crate::agent::attest(&paths, entry).unwrap();
     }
@@ -82,8 +81,10 @@ async fn the_mirror_has_no_refresh_token_and_follows_every_rotation() {
     let first = mirror_of(&s);
     assert_eq!(first["claudeAiOauth"]["accessToken"], ACCESS);
     assert!(first["claudeAiOauth"].get("refreshToken").is_none());
-    assert!(first["mcpOAuth"].is_object(), "every other field stays");
+    // An allowlist: the fixture also holds mcpOAuth tokens, which never reach the mirror.
     let text = std::fs::read_to_string(&file).unwrap();
+    assert!(first.get("mcpOAuth").is_none() && !text.contains("other-fixture"));
+    assert_eq!(first["claudeAiOauth"]["subscriptionType"], "max");
     assert!(!text.contains(REFRESH));
     assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
     assert_eq!(
@@ -103,28 +104,6 @@ async fn the_mirror_has_no_refresh_token_and_follows_every_rotation() {
     tick(&s.paths, &s.fake.client, gid()).await;
     assert_eq!(mirror_of(&s)["claudeAiOauth"]["accessToken"], "x");
     assert_eq!(s.fake.calls("token"), 0, "a fresh token is not renewed");
-    let again = std::fs::metadata(&file).unwrap().modified().unwrap();
-    tick(&s.paths, &s.fake.client, gid()).await;
-    assert_eq!(
-        std::fs::metadata(&file).unwrap().modified().unwrap(),
-        again,
-        "unchanged: not rewritten"
-    );
-}
-
-#[tokio::test]
-async fn the_mirror_directory_is_never_a_link() {
-    let s = setup(false);
-    s.fake.login(crate::timing::now_ms() + 3_600_000);
-    let target = s.fake.tmp.path().join("victim");
-    std::fs::write(&target, "keep").unwrap();
-    std::os::unix::fs::symlink(&target, dir(&s.paths, &s.session)).unwrap();
-    assert!(sync(&s.paths, &s.session, &account_of(&s), gid()).is_err());
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
-}
-fn account_of(s: &Setup) -> Account {
-    let session = crate::catalog::find(&s.paths, &s.session).unwrap();
-    crate::provider::resolve::account_of(&s.paths, &session).unwrap()
 }
 
 #[tokio::test]

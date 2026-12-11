@@ -28,7 +28,6 @@ pub const CLAUDE_ALLOWLIST: [&str; 6] = [
     "plugins/",
     "skills/",
 ];
-pub const CODEX_ALLOWLIST: [&str; 2] = ["auth.json", "config.toml"];
 /// Where a session's hook pipe appears inside its sandbox.
 pub const HOOK_PIPE: &str = "/run/sessionsation/hooks";
 const ENV_ALLOW: [&str; 6] = ["TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE", "COLUMNS"];
@@ -621,7 +620,7 @@ pub fn session_plan(
     use crate::provider::resolve;
     let (table, user) = super::principal(paths)?;
     let id = &session.id;
-    let allow = resolve::allowlist(account.provider);
+    let allow = CLAUDE_ALLOWLIST;
     // The agent creates its session dir and every bind destination (never root, never bwrap).
     let sessions = super::ConfinedHome::new(
         paths,
@@ -677,7 +676,7 @@ pub fn session_plan(
             plan.env.push((k.into(), v.to_string_lossy().into_owned()));
         }
     }
-    for k in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"] {
+    for k in ["CLAUDE_CONFIG_DIR", "HOME"] {
         plan.env.retain(|(n, _)| n != k);
         plan.env.push((k.into(), sh.display().to_string()));
     }

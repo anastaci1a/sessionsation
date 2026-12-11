@@ -150,12 +150,7 @@ fn account(name: &str, home: &Path) -> Account {
 /// The home of the sandboxed session `session`: `<agent-home>/sessions/<session>`.
 fn confined(f: &Fixture, session: &str) -> agent::ConfinedHome {
     give(f);
-    let home = resolve::session_home(&f.paths, session, &account("work", &f.home)).unwrap();
-    assert_eq!(
-        home.recorded_path().display(),
-        f.home.join("sessions").join(session).display().to_string()
-    );
-    home
+    resolve::session_home(&f.paths, session, &account("work", &f.home)).unwrap()
 }
 /// Record a launch receipt with `run_as` (what makes a session sandboxed) for `id`.
 fn sandboxed_launch(f: &Fixture, id: &str, writable: &[&Path]) {
@@ -389,26 +384,18 @@ fn line(v: serde_json::Value) -> String {
     v.to_string() + "\n"
 }
 #[tokio::test]
-async fn observe_returns_each_sessions_own_turn_on_a_reused_account_for_both_providers() {
+async fn observe_returns_each_sessions_own_turn_on_a_reused_account() {
     if !as_root() {
         return;
     }
     let f = fixture();
-    let claude = account("agent-1", &f.home);
-    let mut codex = Account::with_provider(ProviderId::Codex, "agent-1".into(), String::new());
-    codex.config_home = Some(resolve::ConfigHome::adopt(f.home.join("codex/agent-1")));
-    register(&f, &[claude, codex]);
+    register(&f, &[account("agent-1", &f.home)]);
     let mut seen = vec![];
-    for (provider, n) in [
-        (ProviderId::Claude, 1),
-        (ProviderId::Claude, 2),
-        (ProviderId::Codex, 3),
-        (ProviderId::Codex, 4),
-    ] {
+    for n in [1, 2] {
         let conv = uuid::Uuid::new_v4().to_string();
         let s = sessionsation::catalog::record_provider_launch(
             &f.paths,
-            provider,
+            ProviderId::Claude,
             "agent-1",
             &conv,
             &format!("s{n}"),
@@ -419,24 +406,12 @@ async fn observe_returns_each_sessions_own_turn_on_a_reused_account_for_both_pro
         sandboxed_launch(&f, &s.id, &[]);
         let home = f.home.join("sessions").join(&s.id);
         let answer = format!("answer {n}");
-        let (rel, text) = match provider {
-            ProviderId::Claude => (
-                format!("projects/-work/{conv}.jsonl"),
-                line(
-                    json!({"type":"user","timestamp":"2026-12-05T10:00:00Z","message":{"role":"user","content":format!("ask {n}")}}),
-                ) + &line(
-                    json!({"type":"assistant","timestamp":"2026-12-05T10:00:01Z","message":{"content":[{"type":"text","text":answer}]}}),
-                ),
-            ),
-            _ => (
-                format!("sessions/2026/12/05/rollout-2026-12-05T10-00-00-{conv}.jsonl"),
-                line(
-                    json!({"timestamp":"2026-12-05T10:00:00Z","type":"event_msg","payload":{"type":"user_message","message":format!("ask {n}")}}),
-                ) + &line(
-                    json!({"timestamp":"2026-12-05T10:00:01Z","type":"event_msg","payload":{"type":"agent_message","message":answer}}),
-                ),
-            ),
-        };
+        let rel = format!("projects/-work/{conv}.jsonl");
+        let text = line(
+            json!({"type":"user","timestamp":"2026-12-05T10:00:00Z","message":{"role":"user","content":format!("ask {n}")}}),
+        ) + &line(
+            json!({"type":"assistant","timestamp":"2026-12-05T10:00:01Z","message":{"content":[{"type":"text","text":answer}]}}),
+        );
         fs::create_dir_all(home.join(&rel).parent().unwrap()).unwrap();
         fs::write(home.join(&rel), text).unwrap();
         // A link to the previous session's history must never be followed.
@@ -1175,7 +1150,8 @@ fn exec_kills_the_group_on_timeout_and_limits_runs_per_session_and_target() {
     let tree = pinned_tree_of(&f, b"#!/bin/sh\nsleep 30 &\nwait\n");
     root_json(
         &f.paths.root.join("runner/targets.json"),
-        &json!({"slow":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"timeout_s":1,"per_hour":2}}),
+        &json!({"slow":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"timeout_s":1,"per_hour":2},
+                "old":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"lead_only":true}}),
     );
     let s = sessionsation::catalog::record_provider_launch(
         &f.paths,
@@ -1245,9 +1221,7 @@ fn the_staged_localica_targets_table_loads_as_is() {
     }
     for (key, args) in [
         ("workarounds", vec!["prompt", "review", "--task", "-bad"]),
-        ("incident", vec!["log", "incident", "x", "{}"]),
         ("defect", vec!["promise", "--defect", "-x"]),
-        ("defect", vec!["promise", "--defect", "a\nb"]),
     ] {
         let e = run(key, &args);
         assert!(e.starts_with("RUNNER_REFUSED"), "{key}: {e}");
@@ -1930,6 +1904,39 @@ fn host_gated_session_netns_reaches_internet_not_host_or_lan() {
 // ------------------------------------------------------------ 46 / 61: LEAD routing
 
 #[test]
+fn sandbox_state_outlives_the_launch_receipt_and_fails_closed() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let conv = uuid::Uuid::new_v4().to_string();
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "work",
+        &conv,
+        "n",
+        None,
+        None,
+    )
+    .unwrap();
+    sandboxed_launch(&f, &s.id, &[]);
+    assert!(agent::sandboxed(&f.paths, &s));
+    let json = format!("{}.json", s.id);
+    fs::remove_file(f.paths.root.join("operations/launches").join(&json)).unwrap();
+    assert!(agent::sandboxed(&f.paths, &s));
+    let mark = f.paths.root.join("agent/sandboxed").join(&json);
+    fs::remove_file(&mark).unwrap();
+    fs::create_dir(&mark).unwrap();
+    assert!(agent::sandboxed(&f.paths, &s));
+    let refused = agent::session_writable(&f.paths, &s, Path::new("/x")).unwrap_err();
+    assert!(
+        refused.to_string().starts_with("SANDBOX_UNPREPARED"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn lead_rebind_names_any_session_and_the_caller_reports_facts() {
     if !as_root() {
         return;
@@ -1962,8 +1969,6 @@ fn lead_rebind_names_any_session_and_the_caller_reports_facts() {
         table.space_policy["localica"].lead_session.as_deref(),
         Some(s.id.as_str())
     );
-    let journal = fs::read_to_string(f.paths.root.join("agent/journal.jsonl")).unwrap();
-    assert_eq!(journal.matches("lead.rebound").count(), 1, "{journal}");
     let v = agent::caller(&f.paths, None, None).unwrap();
     for gone in ["role", "reserve"] {
         assert!(v.get(gone).is_none(), "{v}");

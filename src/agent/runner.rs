@@ -29,6 +29,11 @@ struct Target {
     timeout_s: Option<u64>,
     #[serde(default)]
     per_hour: Option<u32>,
+    /// Fields of the retired gates: an entry still carrying one is refused, not opened to all.
+    #[serde(default)]
+    lead_only: Option<Value>,
+    #[serde(default)]
+    allow: Option<Value>,
     #[serde(flatten)]
     ci: Ci,
 }
@@ -122,6 +127,10 @@ fn verify_tree(manifest: &std::path::Path, program: &std::path::Path) -> Result<
 
 pub fn exec(paths: &Paths, key: &str, args: &[String]) -> Result<Value> {
     let t: Target = load(paths, "targets.json", key)?;
+    ensure!(
+        t.lead_only.is_none() && t.allow.is_none(),
+        "RUNNER_UNPREPARED: {key} carries lead_only or allow (retired); use args"
+    );
     let caller = super::caller(paths, None, None)?;
     let session = caller["session"]
         .as_str()
@@ -154,19 +163,25 @@ pub fn exec(paths: &Paths, key: &str, args: &[String]) -> Result<Value> {
         .process_group(0);
     crate::background::no_inherited_fds(&mut command);
     let mut child = command.spawn().context("RUNNER_UNPREPARED: target")?;
-    let pidfd = crate::proc::identity::Pidfd::open(child.id());
     let deadline = std::time::Instant::now()
         + std::time::Duration::from_secs(t.timeout_s.unwrap_or(60).clamp(1, 600));
-    let done = pidfd
-        .map_err(Into::into)
-        .and_then(|fd| super::io::wait_ready(fd.as_raw_fd(), libc::POLLIN, deadline));
-    if done.is_err() {
+    // The group dies with the run, however it ended: no root grandchild is left behind.
+    let kill_group = |child: &std::process::Child| {
         // SAFETY: kill of the child's own process group (it leads it).
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-        let _ = child.wait();
-        bail!("RUNNER_TIMEOUT: {key} ran past its timeout");
-    }
-    Ok(json!({"target":key,"status":child.wait()?.code()}))
+    };
+    let waited = match crate::proc::identity::Pidfd::open(child.id()) {
+        Ok(fd) => super::io::wait_ready(fd.as_raw_fd(), libc::POLLIN, deadline),
+        Err(e) => {
+            kill_group(&child);
+            let _ = child.wait();
+            bail!("RUNNER_REFUSED: {key} could not be supervised: {e}");
+        }
+    };
+    kill_group(&child);
+    let status = child.wait()?;
+    ensure!(waited.is_ok(), "RUNNER_TIMEOUT: {key} ran past its timeout");
+    Ok(json!({"target":key,"status":status.code()}))
 }
 /// At most `per_hour` runs of `key` per calling session in any hour (`runner/state`).
 fn rate_limit(paths: &Paths, session: &str, key: &str, per_hour: u32) -> Result<()> {

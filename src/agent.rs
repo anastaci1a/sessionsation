@@ -171,14 +171,6 @@ impl RecordedPath {
     pub(crate) fn new(path: PathBuf) -> Self {
         Self(path)
     }
-    /// Either contains the other (the adoption overlap rule).
-    pub fn overlaps(&self, other: &Path) -> bool {
-        // raw-path: both sides are the canonical spelling the registry recorded
-        self.0.starts_with(other) || other.starts_with(&self.0)
-    }
-    pub fn display(&self) -> String {
-        self.0.display().to_string()
-    }
     pub(in crate::agent) fn fs(&self) -> &Path {
         &self.0
     }
@@ -213,9 +205,6 @@ impl ConfinedHome {
         self.session = Some(id.to_owned());
         self.extra = extra;
         self
-    }
-    pub fn recorded_path(&self) -> &RecordedPath {
-        &self.base
     }
     /// The last `cap` bytes of a file.
     pub fn tail(&self, rel: &str, cap: u64) -> Result<Vec<u8>> {
@@ -255,8 +244,7 @@ impl ConfinedHome {
         io::call(self, io::Op::Ensure, "", 0, Some(list.as_bytes())).map(drop)
     }
 }
-/// A sandboxed session's home and its transcript (Claude `projects/*/<id>.jsonl`, Codex
-/// `sessions/**/rollout-*-<id>.jsonl`), found as the agent; None for an unsandboxed session.
+/// A sandboxed session's home and its transcript (Claude `projects/*/<id>.jsonl`), found as the agent; None for an unsandboxed session.
 pub fn session_transcript(
     paths: &Paths,
     session: &crate::catalog::Session,
@@ -267,11 +255,8 @@ pub fn session_transcript(
     }
     let account = resolve::account_of(paths, session)?;
     let home = resolve::session_home(paths, &session.id, &account)?;
-    let glob = resolve::transcript_glob(account.provider, &session.conversation_id);
-    let found = glob
-        .map(|(dir, suffix)| home.find(dir, &suffix))
-        .transpose()?;
-    Ok(Some((home, found.flatten())))
+    let found = home.find("projects", &format!("{}.jsonl", session.conversation_id))?;
+    Ok(Some((home, found)))
 }
 
 /// Each `--writable` path (and the launch directory) must lie under a table root: canonical
@@ -309,27 +294,59 @@ pub fn validate_writable(table: &Table, user: &User, paths: &[PathBuf]) -> Resul
     Ok(())
 }
 
-/// Whether the session was launched with `run_as` (its launch receipt records it).
-pub fn sandboxed(paths: &Paths, session: &crate::catalog::Session) -> bool {
-    crate::launch::status(paths, &session.id).is_ok_and(|r| r.request.run_as.is_some())
+/// A sandboxed session's record `<root>/agent/sandboxed/<id>.json` (its `writable` set), written
+/// at the launch commit so it outlives the launch receipt (receipts are pruned).
+fn mark_path(paths: &Paths, id: &str) -> Result<PathBuf> {
+    crate::paths::validate_name(id)?;
+    Ok(paths
+        .root
+        .join("agent/sandboxed")
+        .join(format!("{id}.json")))
 }
-/// The writable set of a sandboxed session (None: not sandboxed): its launch request's
-/// `writable` plus the directory, re-validated at every start (a resume has the recorded
-/// directory only).
+pub fn mark_sandboxed(paths: &Paths, id: &str, request: &crate::launch::Request) -> Result<()> {
+    match request.run_as {
+        Some(_) => crate::record::store(&mark_path(paths, id)?, &request.writable),
+        None => Ok(()),
+    }
+}
+/// The recorded writable set (None: not sandboxed); a pre-record launch receipt is migrated.
+/// Anything unreadable fails closed (`SANDBOX_UNPREPARED`), never "not sandboxed".
+fn recorded(paths: &Paths, id: &str) -> Result<Option<Vec<PathBuf>>> {
+    let unknown = |e: String| anyhow::anyhow!("SANDBOX_UNPREPARED: sandbox state of {id}: {e}");
+    let file = mark_path(paths, id)?;
+    match std::fs::symlink_metadata(&file) {
+        Ok(_) => {
+            return read_root_json(&file)
+                .map(Some)
+                .map_err(|e| unknown(format!("{e:#}")));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unknown(e.to_string())),
+    }
+    match crate::launch::status(paths, id) {
+        Ok(r) => {
+            mark_sandboxed(paths, id, &r.request).map_err(|e| unknown(format!("{e:#}")))?;
+            Ok(r.request.run_as.map(|_| r.request.writable))
+        }
+        Err(e) if format!("{e:#}").starts_with("LAUNCH_NOT_FOUND") => Ok(None),
+        Err(e) => Err(unknown(format!("{e:#}"))),
+    }
+}
+/// Whether the session is sandboxed (an unknown state counts as sandboxed).
+pub fn sandboxed(paths: &Paths, session: &crate::catalog::Session) -> bool {
+    recorded(paths, &session.id).map_or(true, |w| w.is_some())
+}
+/// The writable set of a sandboxed session (None: not sandboxed): its recorded `writable` plus
+/// the directory, re-validated at every start (a resume has the recorded directory only).
 pub fn session_writable(
     paths: &Paths,
     session: &crate::catalog::Session,
     cwd: &Path,
 ) -> Result<Option<Vec<PathBuf>>> {
-    let Some(request) = crate::launch::status(paths, &session.id)
-        .ok()
-        .map(|r| r.request)
-        .filter(|r| r.run_as.is_some())
-    else {
+    let Some(mut set) = recorded(paths, &session.id)? else {
         return Ok(None);
     };
     let (table, user) = principal(paths)?;
-    let mut set = request.writable;
     set.push(cwd.to_path_buf());
     validate_writable(&table, &user, &set)?;
     Ok(Some(set))
@@ -446,7 +463,7 @@ fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
 
 /// One recorded agent process: a sandbox child (with its pid namespace), a forward, an
 /// `agent_io` child or a runner container. Written before the process may run as the agent.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Attest {
     pub pid: u32,
     pub start: u64,
@@ -585,10 +602,9 @@ pub fn capability() -> Value {
         "commands":["caller","exec","lead-rebind","sandbox-exec"],
         "read_model":"read_as_agent","agent_io":{"caps":{"default":io::DEFAULT_CAP,"transcript":io::TRANSCRIPT_CAP},
             "timeout_s":io::TIMEOUT.as_secs(),"in_session_sandbox":true,"network":false},
-        "session_home":"inverted","per_account_allowlist":{"claude":sandbox::CLAUDE_ALLOWLIST,"codex":sandbox::CODEX_ALLOWLIST},
+        "session_home":"inverted","per_account_allowlist":{"claude":sandbox::CLAUDE_ALLOWLIST},
         "allowlist_access":"read_only",
         "credentials_mirror":{"transport":"read_only_directory_bind","refresh_token":false,"renew_ahead_s":oauth::RENEW_AHEAD_MS / 1000,"sync_interval_s":15},
-        "caller_fields":["uid","pid","process_start","session","via","sandboxed","lead"],
         "exec":{"args":"regex_per_argument","timeout_s":{"default":60,"max":600},"per_hour_default":30,"env":["PATH","GATED_RUN_OWNER_SESSION","GATED_RUN_OWNER_NAME","GATED_RUN_STATE_DIR"]},
         "network":"per_session_netns+raw_prerouting",
         "seccomp":{"clone3":"ENOSYS","namespaces":"EPERM","mount_family":"EPERM"},

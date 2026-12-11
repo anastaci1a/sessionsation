@@ -1163,12 +1163,17 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 // Contract 2.0.0: sandboxed sessions' credentials mirrors follow their account (at most every 30 s).
                 if now() - last_mirror_sync >= 15 && !mirror_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     last_mirror_sync = now();
-                    let (owned, busy, curl) = (paths.clone(), mirror_busy.clone(), config.curl_binary.clone());
+                    // The flag is released however the task ends (a panic included).
+                    struct Release(std::sync::Arc<std::sync::atomic::AtomicBool>);
+                    impl Drop for Release {
+                        fn drop(&mut self) { self.0.store(false, std::sync::atomic::Ordering::SeqCst); }
+                    }
+                    let (owned, busy, curl) = (paths.clone(), Release(mirror_busy.clone()), config.curl_binary.clone());
                     tokio::spawn(async move {
                         if let Ok(Some(user)) = crate::agent::table(&owned).map(|t| t.and_then(|t| t.user().ok())) {
                             crate::agent::mirror::tick(&owned, &crate::provider::claude::oauth::Client::new(curl), user.gid).await;
                         }
-                        busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                        drop(busy);
                     });
                 }
                 if now() - last_sender_sweep >= 60 {

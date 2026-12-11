@@ -29,6 +29,29 @@ const IDLE_UNOBSERVED_SECONDS: i64 = 120;
 /// Waiting attempts a typing mismatch may use before the operation fails.
 const MAX_TYPING_ATTEMPTS: u32 = 3;
 
+/// The account home's observation; a sandboxed session's live process is its recorded attachment.
+fn observed(
+    paths: &Paths,
+    session: &crate::catalog::Session,
+    home: &std::path::Path,
+) -> crate::provider::claude::Observation {
+    let mut o = crate::provider::claude::observe(
+        home,
+        &session.conversation_id,
+        session.attachment.as_ref(),
+    );
+    if let Some(a) = session.attachment.as_ref().filter(|a| {
+        o.availability != "running"
+            && crate::agent::sandboxed(paths, session)
+            && !crate::external::attachment_definitely_gone(a.pid, a.process_start)
+    }) {
+        o.availability = "running";
+        (o.pid, o.process_start, o.attachment) =
+            (Some(a.pid), Some(a.process_start), Some(a.clone()));
+    }
+    o
+}
+
 /// Admission for a Claude session: terminal input on, the exact process running in a verified
 /// HERDR pane. Returns the runtime key and the account home.
 pub(crate) fn admit(
@@ -37,11 +60,7 @@ pub(crate) fn admit(
 ) -> anyhow::Result<(String, PathBuf)> {
     ensure!(term::enabled(paths), "{}", term::DISABLED);
     let account = crate::provider::claude::account(paths, &session.account)?;
-    let o = crate::provider::claude::observe(
-        &account.home,
-        &session.conversation_id,
-        session.attachment.as_ref(),
-    );
+    let o = observed(paths, session, &account.home);
     ensure!(o.availability == "running", "SESSION_NOT_RUNNING");
     let t = term::eligible(&o).map_err(|code| anyhow::anyhow!("{code}"))?;
     Ok((runtime_key(&t), account.home))
@@ -61,11 +80,7 @@ fn target(paths: &Paths, r: &Record) -> std::result::Result<(term::Terminal, Pat
     if session.conversation_id != r.conversation_id {
         return Err("generation_changed".into());
     }
-    let o = crate::provider::claude::observe(
-        &account.home,
-        &r.conversation_id,
-        session.attachment.as_ref(),
-    );
+    let o = observed(paths, &session, &account.home);
     if o.availability != "running" {
         return Err("session_not_running".into());
     }

@@ -195,6 +195,10 @@ pub async fn start(
         f.native_account_switch
     }))?;
     ensure!(s.account != target, "SWITCH_SAME_ACCOUNT");
+    ensure!(
+        !crate::agent::sandboxed(paths, &s),
+        "RUN_AS_UNSUPPORTED: a sandboxed session cannot be switched to another account"
+    );
     let source = native::account(paths, ProviderId::Claude, &s.account)?;
     let dest = native::account(paths, ProviderId::Claude, &target)
         .map_err(|_| anyhow::anyhow!("ACCOUNT_UNAVAILABLE: claude:{target} is not enrolled"))?;

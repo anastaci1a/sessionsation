@@ -1058,6 +1058,8 @@ pub fn attached(
     let directory = crate::provider::native::is_native(account.provider)
         .then(|| receipt.request.directory.path.to_str())
         .flatten();
+    // Before the session exists: it must never start without its sandbox record.
+    crate::agent::mark_sandboxed(paths, id, &receipt.request)?;
     let session = catalog::complete_reserved(
         paths,
         id,

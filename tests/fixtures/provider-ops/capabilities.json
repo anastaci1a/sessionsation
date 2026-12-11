@@ -214,15 +214,6 @@
       "fd_passing": true,
       "socket": "<runtime>/agent/socket/control.sock"
     },
-    "caller_fields": [
-      "uid",
-      "pid",
-      "process_start",
-      "session",
-      "via",
-      "sandboxed",
-      "lead"
-    ],
     "ci_gate": [
       "isolated_repo",
       "composed_tree",
@@ -302,10 +293,6 @@
         "agents/",
         "plugins/",
         "skills/"
-      ],
-      "codex": [
-        "auth.json",
-        "config.toml"
       ]
     },
     "read_model": "read_as_agent",
