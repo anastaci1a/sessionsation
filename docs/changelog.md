@@ -19,16 +19,17 @@ and package history are in Git.
   them before rolling back ([operations](operations.md#rolling-back-a-release)).
 
 ## Versions
+- **1.80.1** Sandboxed launches bind runtime-dir sources (cred mirror, hook pipe) again.
 
 - **1.80.0 (BREAKING: agent_custody surfaces only; wire unchanged)** No account tag: `--run-as` sandboxes any account; `api caller` gives `sandboxed`, not `role`; `lead_account`, `--reserve` and `RUN_AS_*` are gone ([agent custody](contract.md#agent-custody)).
 - **1.79.0** `api session launch` takes `--run-as` and `--writable`.
 - **1.78.0** Retirement stops: `--retirement`/`--succeeds` journal one stop per predecessor; launches join a cgroup leaf that a stop kills and proves closed (`reap`).
-- **1.77.1** `pending_operations` never lists a settled job whose worker is still exiting (live or cached); that worker still blocks admission until it exits.
+- **1.77.1** `pending_operations` never lists a settled job whose worker is still exiting; that worker still blocks admission until it exits.
 - **1.77.0** Agent custody: sandboxed Claude sessions, READ-AS-AGENT, agent socket, `api caller`/`exec`/`append`/`lead-rebind`, CI gate ([agent custody](contract.md#agent-custody)).
 - **1.76.2** Stopping a loaded idle Codex terminal works again; a settled stop's worker frees its lock first.
 - **1.76.1** Stopping a live Codex terminal whose idle conversation the app-server unloaded: a complete, closed history stops at once; otherwise `SOURCE_UNLOADED_UNSETTLED`.
 - **1.76.0** Launch admission: the receipt save is the commit; validate, dry-run and start free a reservation no receipt explains; a replay returns the reconciled receipt; `expires_at` bounds the first start (`LAUNCH_EXPIRED`); `capabilities.launch.admission` ([new-session launch](contract.md#new-session-launch)).
-- **1.75.0** SR-1: `run_started`, `run_ended` and `run_gap` events for every provider (process-proven ends, held Codex threads, gaps), and `cut` on `api events` and every full `api state`; the 1.73.11 Codex/Antigravity `session_*` keep their instants ([session events](contract.md#session-events)). Changes for 1.73.11 consumers: a reboot ends `exited` at the observation (also with a new process of the same session); a switch back starts again; at upgrade, processes then running end normally, but one exiting between the last 1.74 and the first 1.75 observation gets no `session_ended`. `api events` now needs a writable data root (it can mint the epoch).
+- **1.75.0** SR-1: `run_started`, `run_ended` and `run_gap` events for every provider, and `cut` on `api events` and every full `api state`; the 1.73.11 Codex/Antigravity `session_*` keep their instants ([session events](contract.md#session-events)). Changes for 1.73.11 consumers: a reboot ends `exited` at the observation; a switch back starts again; at upgrade, processes then running end normally, but one exiting between the last 1.74 and the first 1.75 observation gets no `session_ended`. `api events` now needs a writable data root (it can mint the epoch).
 - **1.74.0** Consolidation release (redesign pass 2 bundle): no behaviour or contract change; src_lines 84,352 → 83,496.
 - **1.73.1** A new launch left `uncertain` that is provably dead (worker gone, no process carries the session id, no conversation bound) settles `failed` with a `settled: launch worker gone, no session was bound` detail and frees its name, on `api launch status` and on a retry with that name; otherwise the `SESSION_NAME_EXISTS` names the holding launch ([launch acknowledgement](contract.md#launch-acknowledgement-and-abandoning-uncertain-operations)).
 - **1.73.2** Headless runs (all providers), hosted Claude, `claude attach` and the private stdio Codex app-server get the same temp variables; `capabilities.session_tmp.covers`.

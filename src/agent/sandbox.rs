@@ -474,7 +474,7 @@ pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
     bail!("SANDBOX_FAILED: bwrap: {error}")
 }
 /// `unshare -m`, private propagation, rbind `/` onto an empty dir, move it over `/`, chroot.
-/// The empty dir is made on a tmpfs over `/tmp` in the new namespace: nothing on the host.
+/// The empty dir is on a tmpfs over `/tmp`, detached after the chroot: nothing on the host.
 fn pivot() -> Result<()> {
     let c = |p: &str| CString::new(p);
     let (root, tmp, dir, dot, fs) = (c("/")?, c("/tmp")?, c("/tmp/sbx")?, c(".")?, c("tmpfs")?);
@@ -510,7 +510,11 @@ fn pivot() -> Result<()> {
     ok(unsafe { libc::chdir(dir.as_ptr()) }, "chdir")?;
     mount(dot.as_ptr(), &root, none, libc::MS_MOVE, "move")?;
     ok(unsafe { libc::chroot(dot.as_ptr()) }, "chroot")?;
-    ok(unsafe { libc::chdir(root.as_ptr()) }, "chdir /")
+    ok(unsafe { libc::chdir(root.as_ptr()) }, "chdir /")?;
+    ok(
+        unsafe { libc::umount2(tmp.as_ptr(), libc::MNT_DETACH) },
+        "pivot dir",
+    )
 }
 
 /// `sandbox-attest ROOT KIND SESSION MONITOR`: read the child pid from bwrap's info fd (3),
