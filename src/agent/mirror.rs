@@ -21,7 +21,7 @@ pub fn dir(paths: &Paths, session: &str) -> PathBuf {
 fn live(paths: &Paths) -> Vec<(String, crate::model::Account)> {
     let sandboxes = super::attested(paths)
         .into_iter()
-        .filter(|a| a.kind == "sandbox");
+        .filter(|a| matches!(a.kind.as_str(), super::SESSION_KIND | "sandbox"));
     sandboxes
         .filter_map(|a| {
             let id = a.session?;
@@ -67,7 +67,7 @@ static BACKOFF: std::sync::Mutex<std::collections::BTreeMap<String, (i64, u32)>>
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// `None`: seconds left to wait; `Some(ok)`: record the outcome.
 fn backoff(key: &str, outcome: Option<bool>) -> i64 {
-    let mut all = BACKOFF.lock().unwrap();
+    let mut all = BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
     let (at, fails) = all.get(key).copied().unwrap_or_default();
     let now = crate::timing::now();
     match outcome {

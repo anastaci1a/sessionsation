@@ -16,6 +16,7 @@
 //! never left open (`pane_left_in_dialog` names the pane when closing it cannot be verified).
 use super::*;
 use crate::messaging::claude_steer::terminal::{self as term, Cell, Host, View, classify, squash};
+use crate::messaging::compaction::claude::observed;
 use crate::provider::claude;
 use crate::session_model::HookRecord;
 use std::path::Path;
@@ -40,11 +41,7 @@ pub(crate) fn admit(
 ) -> anyhow::Result<(term::Terminal, HookRecord)> {
     ensure!(term::enabled(paths), "{}", term::DISABLED);
     let account = claude::account(paths, &session.account)?;
-    let o = claude::observe(
-        &account.home,
-        &session.conversation_id,
-        session.attachment.as_ref(),
-    );
+    let o = observed(paths, session, &account.home);
     ensure!(o.availability == "running", "SESSION_NOT_RUNNING");
     let t = term::eligible(&o).map_err(|code| anyhow::anyhow!("{code}"))?;
     let started = o
@@ -76,14 +73,11 @@ pub(crate) fn hook_verdict(
 /// (a freshly launched session). Retryable, unlike the other `SESSION_STATE_UNVERIFIED` causes.
 #[derive(Debug)]
 pub struct HookNotRecorded;
-impl std::fmt::Display for HookNotRecorded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "SESSION_STATE_UNVERIFIED: hook_not_recorded: the session has not written its first status-line record yet (freshly launched); retry shortly or pass --wait",
-        )
-    }
-}
-impl std::error::Error for HookNotRecorded {}
+crate::error_type!(HookNotRecorded, |_s, f| {
+    f.write_str(
+    "SESSION_STATE_UNVERIFIED: hook_not_recorded: the session has not written its first status-line record yet (freshly launched); retry shortly or pass --wait",
+)
+});
 
 /// Re-observe the target: same process and pane as admitted.
 fn target(paths: &Paths, r: &Record) -> std::result::Result<(term::Terminal, PathBuf), String> {
@@ -98,11 +92,7 @@ fn target(paths: &Paths, r: &Record) -> std::result::Result<(term::Terminal, Pat
     if crate::provider::claude::hosted::ensure_not_hosted(paths, &r.conversation_id).is_err() {
         return Err("generation_changed".into());
     }
-    let o = claude::observe(
-        &account.home,
-        &r.conversation_id,
-        session.attachment.as_ref(),
-    );
+    let o = observed(paths, &session, &account.home);
     if o.availability != "running" {
         return Err("session_not_running".into());
     }

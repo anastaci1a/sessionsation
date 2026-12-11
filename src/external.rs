@@ -6,6 +6,7 @@ use crate::{
     daemon,
     paths::{Paths, atomic_write, prepared_dir, private_dir, validate_name},
     proc::identity::{Pidfd, Stat as ProcessInfo, alive, gone, stat as process_info},
+    provider::claude::stop::Stopped,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use fs2::FileExt;
@@ -2458,6 +2459,20 @@ pub(crate) fn attachment_definitely_gone(pid: u32, start: u64) -> bool {
             .downcast_ref::<std::io::Error>()
             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound),
     }
+}
+/// Wait up to `wait` for the signalled process to exit, else fail with `timeout` (never killed here).
+pub(crate) fn wait_exit(id: (u32, u64), wait: Duration, timeout: String) -> Result<Stopped> {
+    let ((pid, start), deadline) = (id, std::time::Instant::now() + wait);
+    while !gone(pid, start) {
+        ensure!(std::time::Instant::now() < deadline, "{timeout}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let process_start = start;
+    Ok(Stopped {
+        pid,
+        process_start,
+        was_busy: false,
+    })
 }
 pub(crate) fn attachment_is_live(pid: u32, start: u64) -> Result<bool> {
     let info = process_info(pid)?;

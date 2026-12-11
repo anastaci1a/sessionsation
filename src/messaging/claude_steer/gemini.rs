@@ -26,17 +26,16 @@
 //! faster Enter into a newline). Esc and Ctrl+C cancel a running request in
 //! Gemini and are never sent; neither are Ctrl+D or Ctrl+L.
 use super::{
-    Record, Request, abandon_unsent, change, close, is_terminal, pane_lock, read,
+    Record, Request, abandon_unsent, change, is_terminal, pane_lock,
     terminal::{self, Cell, Host, Terminal, Turn, columns, reason, row_text, squash, timestamp_ms},
     typing::{
         self, ClearKeys, Draft, Key, Leave, Prefix, Screen, ScreenProfile, SessionInput, Typing,
         code,
     },
-    worker_lock,
 };
 use crate::{
     catalog,
-    paths::{Paths, lock_file},
+    paths::Paths,
     provider::{ProviderId, claude, gemini, gemini::steering},
 };
 use anyhow::{Result, ensure};
@@ -512,17 +511,10 @@ impl ScreenProfile for Gemini {
 }
 
 pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
-    let lock = lock_file(&worker_lock(paths, id)?)?;
-    if lock.try_lock_exclusive().is_err() {
+    let Some((_lock, r)) = super::claimed(paths, id, |r| r.kind == "terminal" && is_gemini(r))?
+    else {
         return Ok(());
-    }
-    let r = read(paths, id)?;
-    if r.phase != "admitted" || r.kind != "terminal" || !is_gemini(&r) {
-        return Ok(());
-    }
-    if r.request.expires_at <= crate::daemon::now() {
-        return close(paths, id, "expired", Some("EXPIRED_BEFORE_DELIVERY"));
-    }
+    };
     // Same catalog entry, live process and pane; the steering state re-read.
     let (t, s) = match typing::recheck::<Gemini>(paths, &r) {
         Ok((t, home, o)) => (t, steering_of(&home, &o)),

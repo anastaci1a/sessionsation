@@ -36,7 +36,7 @@ const ENV_ALLOW: [&str; 6] = ["TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE",
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     pub root: PathBuf,
-    /// `sandbox` (a session), `agent_io` or `login`: the attest kind.
+    /// `session` (a session launch), `sandbox` (`sandbox-exec`), `agent_io` or `login`: the attest kind.
     pub kind: String,
     pub session: Option<String>,
     pub uid: u32,
@@ -334,7 +334,8 @@ fn pin(path: &Path, sha256: &str) -> Result<OwnedFd> {
 
 /// Pin a bind source: resolved once, with no symlink in any component and no `..`, to the
 /// descriptor bwrap then binds (never the path again). A writable source must be the agent's
-/// and not group/other-writable (root's hook FIFO excepted). Absent: None (the bind is skipped).
+/// and not group/other-writable (root's hook FIFO excepted). Absent: None (the bind is skipped),
+/// except a required table input (`SANDBOX_UNPREPARED`).
 fn source(bind: &Bind, writer: Option<u32>, hook: Option<&Path>) -> Result<Option<OwnedFd>> {
     let (path, kind) = (bind.0.as_path(), bind.2);
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
@@ -371,6 +372,11 @@ fn source(bind: &Bind, writer: Option<u32>, hook: Option<&Path>) -> Result<Optio
             e.kind() == std::io::ErrorKind::NotFound,
             "{}: {e}",
             refused()
+        );
+        ensure!(
+            kind != Kind::Input,
+            "SANDBOX_UNPREPARED: missing input {}",
+            path.display()
         );
         return Ok(None);
     }
@@ -636,7 +642,7 @@ pub fn session_plan(
     sessions.ensure(&entries.iter().map(String::as_str).collect::<Vec<_>>())?;
     let home = resolve::session_home(paths, id)?;
     let install = table.install(account.provider)?;
-    let mut plan = Plan::new(&paths.root, "sandbox", Some(id), &user);
+    let mut plan = Plan::new(&paths.root, super::SESSION_KIND, Some(id), &user);
     plan.session(&table, &home, writable);
     let exe = super::io::exe()?;
     plan.ro.push((exe.clone(), exe.clone(), Kind::File));

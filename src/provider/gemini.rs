@@ -695,9 +695,7 @@ pub fn reconcile(paths: &Paths) -> Result<BTreeMap<String, (Observation, PathBuf
             let next = if o.availability == "running" {
                 o.attachment.clone()
             } else {
-                s.attachment.clone().filter(|r| {
-                    !crate::external::attachment_definitely_gone(r.pid, r.process_start)
-                })
+                s.attachment.clone().filter(|r| !r.ended())
             };
             attachments.push((s.clone(), next, o.directory.clone()));
         }

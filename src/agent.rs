@@ -11,7 +11,8 @@ pub mod runner;
 pub mod sandbox;
 pub mod workflow;
 
-use crate::paths::Paths;
+use crate::provider::claude::{Observation, stop::Stopped};
+use crate::{catalog::Session, paths::Paths};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -212,12 +213,17 @@ impl ConfinedHome {
     }
     /// The first file below `dir` whose name ends with `suffix` (relative to the home).
     pub fn find(&self, dir: &str, suffix: &str) -> Result<Option<String>> {
+        self.scan(dir, suffix, false)
+    }
+    /// [`ConfinedHome::find`]; `missing_ok`: a missing `dir` itself is no match (else an error).
+    pub(crate) fn scan(&self, dir: &str, suffix: &str, missing_ok: bool) -> Result<Option<String>> {
+        let input = format!("{}{suffix}", ["", "?"][usize::from(missing_ok)]);
         let bytes = io::call(
             self,
             io::Op::Find,
             dir,
             io::DEFAULT_CAP,
-            Some(suffix.as_bytes()),
+            Some(input.as_bytes()),
         )?;
         let found = String::from_utf8_lossy(&bytes);
         Ok(found
@@ -245,19 +251,71 @@ impl ConfinedHome {
     }
 }
 /// A sandboxed session's home and its transcript (Claude `projects/*/<id>.jsonl`), found as the agent; None for an unsandboxed session.
+/// An unknown sandbox state is an error, never "not sandboxed".
 pub fn session_transcript(
     paths: &Paths,
-    session: &crate::catalog::Session,
+    session: &Session,
 ) -> Result<Option<(ConfinedHome, Option<String>)>> {
-    use crate::provider::resolve;
-    if !sandboxed(paths, session) {
-        return Ok(None);
+    match recorded(paths, &session.id)? {
+        Some(_) => transcript_in(paths, session).map(Some),
+        None => Ok(None),
     }
-    let home = resolve::session_home(paths, &session.id)?;
-    let found = home.find("projects", &format!("{}.jsonl", session.conversation_id))?;
-    Ok(Some((home, found)))
+}
+/// The transcript lookup of a session recorded as sandboxed: a missing `projects/` is no match.
+fn transcript_in(paths: &Paths, s: &Session) -> Result<(ConfinedHome, Option<String>)> {
+    let home = crate::provider::resolve::session_home(paths, &s.id)?;
+    let found = home.scan("projects", &format!("{}.jsonl", s.conversation_id), true)?;
+    Ok((home, found))
+}
+/// A session's launch sandbox (attest kind `session`; `sandbox-exec` records `sandbox`) while that
+/// process lives; an unreadable `attest.json` is an error.
+pub fn sandbox_of(paths: &Paths, session: &str) -> Result<Option<(u32, u64)>> {
+    let mine = |a: &Attest| a.kind == SESSION_KIND && a.session.as_deref() == Some(session);
+    Ok(attested_all(paths)?
+        .into_iter()
+        .find(mine)
+        .map(|a| (a.pid, a.start)))
+}
+/// 1.80.3: a sandboxed session's state from root's records: `running` while its attested sandbox
+/// lives, else `stopped`/`stale` by its own home's transcript (read as the agent). Only a definite
+/// sandbox record confines; an unknown one (or an unreadable `attest.json`) reads `unknown`.
+pub fn confine(paths: &Paths, s: &Session, o: &mut Observation) {
+    let live = match recorded(paths, &s.id) {
+        Ok(None) => return,
+        Ok(Some(_)) => sandbox_of(paths, &s.id),
+        Err(e) => Err(e),
+    };
+    let found = live.and_then(|live| match live {
+        Some(_) => Ok((live, None)),
+        None => transcript_in(paths, s).map(|(_, t)| (None, t)),
+    });
+    let (live, t) = found
+        .as_ref()
+        .map_or((None, None), |(l, t)| (*l, t.clone()));
+    (o.pid, o.process_start) = (live.map(|l| l.0), live.map(|l| l.1));
+    (o.attachment, o.attachment_switched) = (live.and(s.attachment.clone()), false);
+    (o.transcript, o.detail) = (t.map(Into::into), found.err().map(|e| format!("{e:#}")));
+    o.availability = match (&o.detail, live, &o.transcript) {
+        (Some(_), ..) => "unknown",
+        (None, Some(_), _) => "running",
+        (None, None, t) => ["stale", "stopped"][usize::from(t.is_some())],
+    };
 }
 
+/// 1.80.3: SIGKILL the attested sandbox, its pid-namespace init (which ignores SIGTERM from
+/// outside): the namespace ends with it.
+pub fn stop_sandbox(expected: (u32, u64), wait: std::time::Duration) -> Result<Stopped> {
+    use crate::proc::identity::{Signalled, signal_exact};
+    let timeout = format!(
+        "STOP_TIMEOUT: sandbox process {} outlived SIGKILL",
+        expected.0
+    );
+    match signal_exact(expected.0, expected.1, libc::SIGKILL) {
+        Ok(Signalled::Sent) => crate::external::wait_exit(expected, wait, timeout),
+        Ok(Signalled::Gone) => bail!("SESSION_NOT_RUNNING: the sandbox has already exited"),
+        Err(e) => bail!("STOP_FAILED: could not signal the sandbox: {e:?}"),
+    }
+}
 /// Each `--writable` path (and the launch directory) must lie under a table root: canonical
 /// `/mnt/disk1` spelling with no symlink component, at most `max_depth` below the prefix,
 /// a directory (or the root's file), agent-owned, not group/other-writable.
@@ -325,14 +383,14 @@ fn recorded(paths: &Paths, id: &str) -> Result<Option<Vec<PathBuf>>> {
     }
 }
 /// Whether the session is sandboxed (an unknown state counts as sandboxed).
-pub fn sandboxed(paths: &Paths, session: &crate::catalog::Session) -> bool {
+pub fn sandboxed(paths: &Paths, session: &Session) -> bool {
     recorded(paths, &session.id).map_or(true, |w| w.is_some())
 }
 /// The writable set of a sandboxed session (None: not sandboxed): its recorded `writable` plus
 /// the directory, re-validated at every start (a resume has the recorded directory only).
 pub fn session_writable(
     paths: &Paths,
-    session: &crate::catalog::Session,
+    session: &Session,
     cwd: &Path,
 ) -> Result<Option<Vec<PathBuf>>> {
     let Some(mut set) = recorded(paths, &session.id)? else {
@@ -511,12 +569,20 @@ pub fn unattest(paths: &Paths, pid: u32, start: u64) {
     });
 }
 pub fn attested(paths: &Paths) -> Vec<Attest> {
-    crate::record::load::<Vec<Attest>>(&attest_path(paths))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|a| a.kind == "runner" || crate::proc::identity::alive(a.pid, a.start))
-        .collect()
+    attested_all(paths).unwrap_or_default()
 }
+/// [`attested`], with an unreadable `attest.json` an error (a missing one is empty).
+pub fn attested_all(paths: &Paths) -> Result<Vec<Attest>> {
+    let unreadable = "SESSION_STATE_UNKNOWN: attest.json is unreadable";
+    let all: Vec<Attest> = match std::fs::read(attest_path(paths)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        read => serde_json::from_slice(&read.context(unreadable)?).context(unreadable)?,
+    };
+    let live = |a: &Attest| a.kind == "runner" || crate::proc::identity::alive(a.pid, a.start);
+    Ok(all.into_iter().filter(live).collect())
+}
+/// The attest kind of a session's launch sandbox.
+pub const SESSION_KIND: &str = "session";
 /// The session a recorded agent process (or one of its ancestors) belongs to.
 pub fn attested_session(paths: &Paths, pid: u32) -> Option<String> {
     let all = attested(paths);

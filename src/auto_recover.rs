@@ -491,12 +491,14 @@ async fn live_for_enable(paths: &Paths, s: &Session) -> Result<Option<String>> {
             .as_ref()
             .and_then(|m| m.get(&s.id).map(|(o, _)| o.clone()))
             .unwrap_or_else(|| {
-                native::observe(
+                let mut o = native::observe(
                     provider,
                     &account.home,
                     &s.conversation_id,
                     current.attachment.as_ref(),
-                )
+                );
+                crate::agent::confine(paths, &current, &mut o);
+                o
             });
         ensure!(
             o.native_kind.as_deref().is_none_or(|k| k == "interactive") && o.job_id.is_none(),
@@ -1425,14 +1427,10 @@ async fn dispatch(paths: &Paths, r: &mut Record) -> Result<()> {
     let pane = r.pane.clone().context("SESSION_PANE_UNKNOWN")?;
     let cwd = r.directory.clone().context("SAVED_DIRECTORY_UNAVAILABLE")?;
     // The pane gets a few seconds to show its shell (a fresh tab starts one).
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !terminal::state(&pane).is_ok_and(|(idle, _)| idle) {
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "PANE_NOT_AVAILABLE: the pane did not show an idle shell; the resume was not dispatched"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    ensure!(
+        terminal::idle_shell(&pane, None, Duration::from_secs(10)).await,
+        "PANE_NOT_AVAILABLE: the pane did not show an idle shell; the resume was not dispatched"
+    );
     // Final no-duplicate check on fresh evidence, then the generation the resume binds to.
     let s = catalog::find(paths, &r.session_id)?;
     let live = {

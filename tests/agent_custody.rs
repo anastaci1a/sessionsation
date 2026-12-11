@@ -942,25 +942,7 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let stat = fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
-        let start = stat
-            .rsplit_once(") ")
-            .unwrap()
-            .1
-            .split_whitespace()
-            .nth(19)
-            .unwrap()
-            .parse()
-            .unwrap();
-        let rec = agent::Attest {
-            pid: child.id(),
-            start,
-            kind: "sandbox".into(),
-            session: Some(id.clone()),
-            pid_ns: None,
-            container: None,
-        };
-        agent::attest(&paths, rec).unwrap();
+        attest_as(&paths, child.id(), "sandbox", &id);
         let mut stdin = child.stdin.take().unwrap();
         writeln!(stdin).unwrap();
         stdin.write_all(input.as_bytes()).unwrap();
@@ -1057,27 +1039,21 @@ fn pinned_tree_of(f: &Fixture, body: &[u8]) -> PathBuf {
     fs::write(tree.join("MANIFEST"), manifest).unwrap();
     tree
 }
-fn as_session(f: &Fixture, id: &str) {
-    let me = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
-    let start = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+/// Record `pid` in `attest.json` as `kind` of `session`, as root's launchers do.
+fn attest_as(paths: &Paths, pid: u32, kind: &str, session: &str) {
+    let (start, kind) = (start_of(pid), kind.into());
+    let session = Some(session.into());
     let rec = agent::Attest {
-        pid: me,
+        pid,
         start,
-        kind: "forward".into(),
-        session: Some(id.into()),
-        pid_ns: None,
-        container: None,
+        kind,
+        session,
+        ..Default::default()
     };
-    agent::attest(&f.paths, rec).unwrap();
+    agent::attest(paths, rec).unwrap();
+}
+fn as_session(f: &Fixture, id: &str) {
+    attest_as(&f.paths, std::process::id(), "forward", id);
 }
 #[test]
 fn exec_runs_a_root_program_for_the_attested_owner_with_matched_arguments() {
@@ -2024,4 +2000,208 @@ fn agent_sends_to_lead_side_sessions_are_plain_text() {
         "/clear\u{1b}[201~",
         "to itself stays as sent"
     );
+}
+
+// ----------------------------------- 1.80.3: a sandboxed session is read from root's records
+
+/// `api ARGS` on the fixture root: the result, else the error output.
+fn api(f: &Fixture, args: &[&str]) -> serde_json::Value {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_sessionsation"));
+    let out = c.arg("--data-dir").arg(&f.paths.root).arg("api");
+    let out = out.args(args).output().unwrap();
+    match out.status.success() {
+        true => serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["result"].clone(),
+        false => json!(String::from_utf8_lossy(&out.stderr)),
+    }
+}
+/// A sandboxed session of the account `work` and a writer of files into its own home.
+fn sandboxed_session(f: &Fixture) -> (sessionsation::catalog::Session, impl Fn(&str, String)) {
+    register(f, &[account("work", &f.home)]);
+    let s = launched(f, "work", "s");
+    sandboxed_launch(f, &s.id, &[]);
+    let home = f.home.join("sessions").join(&s.id);
+    let put = move |rel: &str, text: String| {
+        fs::create_dir_all(home.join(rel).parent().unwrap()).unwrap();
+        fs::write(home.join(rel), text).unwrap();
+    };
+    put(".keep", String::new());
+    fs::create_dir_all(f.home.join("claude/work")).unwrap();
+    give(f);
+    (s, put)
+}
+
+#[test]
+fn a_sandboxed_session_runs_stops_and_archives_by_its_attested_sandbox() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let (s, put) = sandboxed_session(&f);
+    let seen = || {
+        let o = &sessionsation::provider::native::reconcile(&f.paths).unwrap()[&s.id].0;
+        (o.availability, o.pid)
+    };
+    // Its own home holds no transcript (the account home is never consulted): stale.
+    assert_eq!(seen(), ("stale", None));
+    let user = json!({"type":"user","message":{"content":"hi"}});
+    put(
+        &format!("projects/-x/{}.jsonl", s.conversation_id),
+        line(user),
+    );
+    give(&f);
+    assert_eq!(seen(), ("stopped", None));
+    // Running while root's record of its sandbox names this exact live process.
+    let mut sandbox = std::process::Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    attest_as(&f.paths, sandbox.id(), "session", &s.id);
+    assert_eq!(seen(), ("running", Some(sandbox.id())));
+    let (g, rid) = (s.generation(), uuid::Uuid::new_v4().to_string());
+    let target = ["--session", &s.id, "--expected-generation", &g];
+    let archive = [
+        &["archive", "--request-id", &rid, "--confirm", &s.id][..],
+        &target,
+    ]
+    .concat();
+    let refused = api(&f, &archive).to_string();
+    assert!(refused.contains("SESSION_RUNNING"), "{refused}");
+    // The stop kills exactly the attested sandbox (its pid namespace with it).
+    let stop = api(&f, &[&["stop"][..], &target].concat());
+    assert_eq!(stop["signal"], "SIGKILL", "{stop}");
+    assert_eq!(stop["pid"], sandbox.id(), "{stop}");
+    assert!(sandbox.wait().unwrap().code().is_none());
+    assert_eq!(seen(), ("stopped", None));
+}
+
+#[tokio::test]
+async fn one_pass_readiness_of_a_sandboxed_launch_reads_its_own_home() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let (s, put) = sandboxed_session(&f);
+    let (id, conv) = (uuid::Uuid::new_v4().to_string(), &s.conversation_id);
+    let receipt = f.paths.root.join(sessionsation::layout::LAUNCHES);
+    let receipt = fs::read(receipt.join(format!("{}.json", s.id))).unwrap();
+    let request = serde_json::from_slice::<serde_json::Value>(&receipt).unwrap()["request"].take();
+    let now = sessionsation::daemon::now();
+    let brief = json!({"delivery":"initial_prompt","state":"x","sha256":"","bytes":5,"attempts":0});
+    let record = json!({"schema_version":1,"id":id,"request":request,"provider":"claude",
+        "brief":brief,"model_requested":"claude-opus-4","model_confirmed":false,
+        "effort_confirmed":false,"phase":"verifying_model","session_id":s.id,
+        "conversation_id":conv,"created_at":now,"updated_at":now,"deadline_at":now + 300});
+    let dir = f.paths.root.join(sessionsation::layout::SESSION_LAUNCHES);
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+    fs::write(dir.join(format!("{id}.brief")), "brief").unwrap();
+    let phase = || sessionsation::session_launch::status(&f.paths, &id).unwrap()["phase"].take();
+    // The status line runs in the sandbox with CLAUDE_CONFIG_DIR = the session's own home.
+    let hook = json!({"schema_version":1,"session_id":conv,"model_id":"claude-opus-4",
+        "observed_at_ms":now * 1000,"changed_at_ms":now * 1000});
+    put(
+        &format!(".sessionsation/model/{conv}.json"),
+        hook.to_string(),
+    );
+    give(&f);
+    sessionsation::session_launch::tick(&f.paths).await;
+    assert_eq!(phase(), "delivering_brief");
+    let user = json!({"type":"user","uuid":"u1","timestamp":"2026-12-11T00:00:00Z",
+        "message":{"role":"user","content":"brief"}});
+    put(&format!("projects/-x/{conv}.jsonl"), line(user));
+    give(&f);
+    sessionsation::session_launch::tick(&f.paths).await;
+    assert_eq!(phase(), "complete");
+}
+/// The kernel start time of `pid` (`/proc/<pid>/stat` field 22).
+fn start_of(pid: u32) -> u64 {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let start = stat.rsplit_once(") ").unwrap().1.split_whitespace().nth(19);
+    start.unwrap().parse().unwrap()
+}
+
+#[test]
+fn an_unknown_sandbox_record_neither_reads_stale_nor_lets_stop_signal() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    register(&f, &[account("work", &f.home)]);
+    fs::create_dir_all(f.home.join("claude/work")).unwrap();
+    // An unsandboxed session attached to a live process, whose sandbox record is unreadable.
+    let mut live = std::process::Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    let attachment = sessionsation::catalog::Attachment {
+        host: "tmux".into(),
+        target: "%1".into(),
+        pid: live.id(),
+        process_start: start_of(live.id()),
+    };
+    let conv = uuid::Uuid::new_v4().to_string();
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "work",
+        &conv,
+        "s",
+        None,
+        Some(attachment),
+    )
+    .unwrap();
+    fs::create_dir_all(
+        f.paths
+            .root
+            .join("agent/sandboxed")
+            .join(format!("{}.json", s.id)),
+    )
+    .unwrap();
+    let o = &sessionsation::provider::native::reconcile(&f.paths).unwrap()[&s.id].0;
+    assert_eq!(o.availability, "unknown", "{:?}", o.detail);
+    let g = s.generation();
+    let stop = api(
+        &f,
+        &["stop", "--session", &s.id, "--expected-generation", &g],
+    )
+    .to_string();
+    assert!(stop.contains("SESSION_STATE_UNVERIFIED"), "{stop}");
+    assert!(
+        live.try_wait().unwrap().is_none(),
+        "the attached process was never signalled"
+    );
+    live.kill().unwrap();
+}
+
+#[test]
+fn a_sandbox_exec_entry_neither_runs_the_session_nor_is_what_stop_kills() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let (s, put) = sandboxed_session(&f);
+    put(
+        &format!("projects/-x/{}.jsonl", s.conversation_id),
+        line(json!({"type":"user"})),
+    );
+    give(&f);
+    let mut exec = std::process::Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    attest_as(&f.paths, exec.id(), "sandbox", &s.id);
+    let o = &sessionsation::provider::native::reconcile(&f.paths).unwrap()[&s.id].0;
+    assert_eq!(o.availability, "stopped");
+    let g = s.generation();
+    let stop = api(
+        &f,
+        &["stop", "--session", &s.id, "--expected-generation", &g],
+    );
+    assert_eq!(stop["already_stopped"], true, "{stop}");
+    assert!(
+        exec.try_wait().unwrap().is_none(),
+        "sandbox-exec is not the session's sandbox"
+    );
+    exec.kill().unwrap();
 }

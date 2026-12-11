@@ -24,16 +24,15 @@
 //! and Ctrl+C / Ctrl+D arm agy's exit; Ctrl+K approves a subagent, up/down
 //! edit queued messages or history: none of these is ever sent.
 use super::{
-    Record, Request, abandon_unsent, change, close, pane_lock, read,
+    Record, Request, abandon_unsent, change, pane_lock, read,
     terminal::{self, Cell, Host, Terminal, Turn, columns, reason, row_text, squash, timestamp_ms},
     typing::{
         self, ClearKeys, Draft, Key, Prefix, Screen, ScreenProfile, SessionInput, Typing, code,
     },
-    worker_lock,
 };
 use crate::{
     catalog,
-    paths::{Paths, lock_file},
+    paths::Paths,
     provider::{ProviderId, antigravity, antigravity::QueueMode, claude},
 };
 use anyhow::{Result, ensure};
@@ -459,17 +458,11 @@ impl ScreenProfile for Antigravity {
 }
 
 pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
-    let lock = lock_file(&worker_lock(paths, id)?)?;
-    if lock.try_lock_exclusive().is_err() {
+    let Some((_lock, r)) =
+        super::claimed(paths, id, |r| r.kind == "terminal" && is_antigravity(r))?
+    else {
         return Ok(());
-    }
-    let r = read(paths, id)?;
-    if r.phase != "admitted" || r.kind != "terminal" || !is_antigravity(&r) {
-        return Ok(());
-    }
-    if r.request.expires_at <= crate::daemon::now() {
-        return close(paths, id, "expired", Some("EXPIRED_BEFORE_DELIVERY"));
-    }
+    };
     let (t, home) = match typing::recheck::<Antigravity>(paths, &r) {
         Ok((t, home, _)) => (t, home),
         Err(e) => return abandon_unsent(paths, id, &reason(&e)),

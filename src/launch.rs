@@ -881,9 +881,7 @@ fn exit_window() -> Duration {
 }
 /// The session's exact recorded provider process (pid and start time) is gone.
 pub(crate) fn provider_exited(s: &catalog::Session) -> bool {
-    s.attachment
-        .as_ref()
-        .is_some_and(|a| crate::external::attachment_definitely_gone(a.pid, a.process_start))
+    s.attachment.as_ref().is_some_and(|a| a.ended())
 }
 /// After `running`: watch the exact provider process for the launch window. An exit turns the
 /// receipt `failed` with `PROVIDER_EXITED` (the session entry stays, as a stopped session).

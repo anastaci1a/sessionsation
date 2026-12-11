@@ -386,7 +386,7 @@ async fn a_running_process_is_stopped_by_exact_identity_on_recovery() {
     );
     let value = recover(&f.paths, &f.record.id).await.unwrap();
     assert_eq!(value["phase"], "complete", "{value}");
-    assert!(child.try_wait().unwrap().is_some() || gone(pid, start));
+    assert!(child.try_wait().unwrap().is_some() || crate::proc::identity::gone(pid, start));
     let _ = child.wait();
     // The stale registry entry of the stopped process left with the source copies.
     assert!(!f.a.join(format!("sessions/{pid}.json")).exists());

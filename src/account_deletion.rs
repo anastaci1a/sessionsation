@@ -394,16 +394,20 @@ async fn perform(paths: &Paths, r: &mut Record) -> Result<()> {
     }
     perform_codex(paths, r).await
 }
-async fn perform_codex(paths: &Paths, r: &mut Record) -> Result<()> {
+/// The record's history vault is `<root>/<preserved>/<id>/home`, nothing else.
+fn vault_checked(paths: &Paths, r: &Record) -> Result<()> {
+    let vault = paths
+        .root
+        .join(crate::layout::PRESERVED_CONVERSATIONS)
+        .join(&r.id);
     ensure!(
-        r.history_home
-            == paths
-                .root
-                .join(crate::layout::PRESERVED_CONVERSATIONS)
-                .join(&r.id)
-                .join("home"),
+        r.history_home == vault.join("home"), // raw-path: spelled from this root, as recorded
         "INVALID_HISTORY_VAULT"
     );
+    Ok(())
+}
+async fn perform_codex(paths: &Paths, r: &mut Record) -> Result<()> {
+    vault_checked(paths, r)?;
     let name = ops::supervised_name(&r.account_id)
         .context(ops::UNSUPPORTED)?
         .to_owned();
@@ -641,15 +645,7 @@ pub(crate) fn native_idle(
 }
 async fn perform_native(paths: &Paths, r: &mut Record, provider: ProviderId) -> Result<()> {
     let title = native::title(provider);
-    ensure!(
-        r.history_home
-            == paths
-                .root
-                .join(crate::layout::PRESERVED_CONVERSATIONS)
-                .join(&r.id)
-                .join("home"),
-        "INVALID_HISTORY_VAULT"
-    );
+    vault_checked(paths, r)?;
     let name = r
         .account_id
         .strip_prefix(&format!("{provider}:"))

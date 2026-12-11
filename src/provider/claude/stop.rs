@@ -68,19 +68,16 @@ pub fn stop(
     }
     let was_busy = l.status.as_deref() == Some("busy");
     terminate(pid, start)?;
-    let deadline = std::time::Instant::now() + wait;
-    while !gone(pid, start) {
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "STOP_TIMEOUT: Claude process {pid} did not exit within {}s of SIGTERM; it was not killed (retry the stop, or end it in its terminal)",
-            wait.as_secs()
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
     Ok(Stopped {
-        pid,
-        process_start: start,
         was_busy,
+        ..crate::external::wait_exit(
+            expected,
+            wait,
+            format!(
+                "STOP_TIMEOUT: Claude process {pid} did not exit within {}s of SIGTERM; it was not killed (retry the stop, or end it in its terminal)",
+                wait.as_secs()
+            ),
+        )?
     })
 }
 

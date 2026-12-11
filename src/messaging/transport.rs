@@ -93,16 +93,11 @@ pub struct NativeReadFailure {
     pub method: String,
     pub code: i64,
 }
-impl std::fmt::Display for NativeReadFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Native read rejected (method={}, code={})",
-            self.method, self.code
-        )
-    }
-}
-impl std::error::Error for NativeReadFailure {}
+crate::error_type!(NativeReadFailure, |s, f| write!(
+    f,
+    "Native read rejected (method={}, code={})",
+    s.method, s.code
+));
 
 pub(super) struct Transport {
     writer: futures_util::stream::SplitSink<WebSocketStream<UnixStream>, Message>,
@@ -121,7 +116,25 @@ impl Drop for Transport {
         self.reader.abort();
     }
 }
+/// The acknowledgement of a started turn.
+#[derive(Deserialize)]
+struct Ack {
+    turn: Turn,
+}
+#[derive(Deserialize)]
+struct Turn {
+    id: String,
+    status: String,
+}
 impl Transport {
+    /// Every id is a UUID and the server profile is verified (else `unsupported`).
+    fn verified(&self, ids: &[&str]) -> Result<()> {
+        ids.iter().try_for_each(|id| super::uuid(id))?;
+        match self.verified_profile {
+            true => Ok(()),
+            false => Err(Fault("unsupported")),
+        }
+    }
     pub(super) async fn connect(path: &Path, max_bytes: usize) -> Result<Self> {
         tokio::time::timeout(Duration::from_secs(3), Self::open(path, max_bytes))
             .await
@@ -250,22 +263,9 @@ impl Transport {
         client: &str,
         text: &str,
     ) -> Result<String> {
-        super::uuid(session)?;
-        super::uuid(client)?;
-        if !self.verified_profile {
-            return Err(Fault("unsupported"));
-        }
+        self.verified(&[session, client])?;
         if text.is_empty() || text.len() > 16384 {
             return Err(Fault("invalid_request"));
-        }
-        #[derive(Deserialize)]
-        struct Ack {
-            turn: Turn,
-        }
-        #[derive(Deserialize)]
-        struct Turn {
-            id: String,
-            status: String,
         }
         let ack:Ack=self.rpc("turn/start",json!({"threadId":session,"clientUserMessageId":client,"input":[{"type":"text","text":text,"text_elements":[]}]})).await?;
         if ack.turn.id.is_empty()
@@ -281,10 +281,7 @@ impl Transport {
     /// `turn/start` it has no atomic idle guard: the caller verifies idle and an empty native
     /// queue under session ownership first. The response is empty; the turn is observed.
     pub(super) async fn compact_start(&mut self, session: &str) -> Result<()> {
-        super::uuid(session)?;
-        if !self.verified_profile {
-            return Err(Fault("unsupported"));
-        }
+        self.verified(&[session])?;
         let _: Value = self
             .rpc("thread/compact/start", json!({"threadId":session}))
             .await?;
@@ -299,10 +296,7 @@ impl Transport {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<()> {
-        super::uuid(session)?;
-        if !self.verified_profile {
-            return Err(Fault("unsupported"));
-        }
+        self.verified(&[session])?;
         let mut params = json!({"threadId":session});
         if let Some(m) = model {
             params["model"] = json!(m);
@@ -331,15 +325,6 @@ impl Transport {
         if !self.verified_profile || queued.is_empty() || queued.len() > 256 {
             return Err(Fault("unsupported"));
         }
-        #[derive(Deserialize)]
-        struct Ack {
-            turn: Turn,
-        }
-        #[derive(Deserialize)]
-        struct Turn {
-            id: String,
-            status: String,
-        }
         let ack: Ack = self
             .rpc(
                 "thread/queue/start",
@@ -363,11 +348,7 @@ impl Transport {
         turn: &str,
         text: &str,
     ) -> Result<String> {
-        super::uuid(session)?;
-        super::uuid(client)?;
-        if !self.verified_profile {
-            return Err(Fault("unsupported"));
-        }
+        self.verified(&[session, client])?;
         if turn.is_empty()
             || turn.len() > 256
             || turn.chars().any(char::is_control)

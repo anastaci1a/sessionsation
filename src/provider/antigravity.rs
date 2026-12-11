@@ -554,15 +554,11 @@ pub fn stop(home: &Path, conversation: &str, wait: Duration) -> Result<Stopped> 
     if let Err(e) = sent {
         bail!("STOP_FAILED: could not signal process {pid}: {e}");
     }
-    let deadline = std::time::Instant::now() + wait;
-    while !gone(pid, start) {
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "STOP_TIMEOUT: Antigravity process {pid} did not exit within {}s of SIGTERM; it was not killed",
-            wait.as_secs()
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let timeout = format!(
+        "STOP_TIMEOUT: Antigravity process {pid} did not exit within {}s of SIGTERM; it was not killed",
+        wait.as_secs()
+    );
+    crate::external::wait_exit((pid, start), wait, timeout)?;
     Ok(Stopped {
         pid,
         process_start: start,
@@ -850,10 +846,9 @@ pub fn reconcile(paths: &Paths) -> Result<BTreeMap<String, (Observation, PathBuf
             let next = if o.availability == "running" {
                 o.attachment.clone()
             } else {
-                s.attachment.clone().filter(|r| {
-                    !o.attachment_switched
-                        && !crate::external::attachment_definitely_gone(r.pid, r.process_start)
-                })
+                s.attachment
+                    .clone()
+                    .filter(|r| !o.attachment_switched && !r.ended())
             };
             attachments.push((s.clone(), next, o.directory.clone()));
         }

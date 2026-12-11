@@ -47,12 +47,7 @@ pub const VERSION: &str = "1.2.1";
 type Result<T> = std::result::Result<T, Fault>;
 #[derive(Debug, Clone, Copy)]
 pub struct Fault(pub &'static str);
-impl std::fmt::Display for Fault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
-    }
-}
-impl std::error::Error for Fault {}
+crate::error_type!(Fault, |s, f| f.write_str(s.0));
 impl From<rusqlite::Error> for Fault {
     fn from(_: rusqlite::Error) -> Self {
         Self("storage_error")

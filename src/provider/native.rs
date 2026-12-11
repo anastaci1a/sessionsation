@@ -221,6 +221,32 @@ pub fn observe(
 ) -> Observation {
     native_member!(provider, observe(home, id, recorded))
 }
+/// A session's observation, confined if sandboxed (1.80.3).
+pub fn observed(paths: &Paths, p: ProviderId, home: &Path, s: &catalog::Session) -> Observation {
+    let mut o = observe(p, home, &s.conversation_id, s.attachment.as_ref());
+    crate::agent::confine(paths, s, &mut o);
+    o
+}
+/// A terminal resume's session: `p`'s, at generation `g` (every native provider).
+pub fn resumed(paths: &Paths, p: ProviderId, id: &str, g: &str) -> Result<catalog::Session> {
+    let s = catalog::resolve(paths, id, g)?;
+    ensure!(s.provider == p.as_str(), "UNSUPPORTED_PROVIDER_OPERATION");
+    Ok(s)
+}
+/// A resume's admission (no lifecycle operation, lock, no headless run): its lock and observation.
+pub fn admitted(
+    paths: &Paths,
+    s: &catalog::Session,
+    home: &Path,
+) -> Result<(fs::File, Observation)> {
+    crate::lifecycle::ensure_available(paths, &s.conversation_id, None)?;
+    let lock = crate::external::conversation_lock(paths, &s.conversation_id)?;
+    crate::messaging::headless::ensure_idle(paths, &s.conversation_id)?;
+    Ok((
+        lock,
+        observed(paths, ProviderId::parse(&s.provider)?, home, s),
+    ))
+}
 /// Per-session `add_to_herdr` capability and reason.
 pub fn add_to_herdr_capability(
     provider: ProviderId,

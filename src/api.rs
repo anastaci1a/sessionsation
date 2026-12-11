@@ -24,8 +24,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 80;
-pub const CONTRACT_PATCH: u32 = 2;
-pub const CONTRACT_VERSION: &str = "1.80.2";
+pub const CONTRACT_PATCH: u32 = 3;
+pub const CONTRACT_VERSION: &str = "1.80.3";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -716,12 +716,7 @@ pub(crate) fn native_selected(
     let s = catalog::resolve(paths, id, generation)?;
     let provider = native::of(&s.provider).context(ops::UNSUPPORTED)?;
     let account = native::account(paths, provider, &s.account)?;
-    let observation = native::observe(
-        provider,
-        &account.home,
-        &s.conversation_id,
-        s.attachment.as_ref(),
-    );
+    let observation = native::observed(paths, provider, &account.home, &s);
     Ok((s, observation))
 }
 
@@ -2297,9 +2292,9 @@ fn claude_input_delivery() -> Value {
 
 /// A verified-live HERDR attachment (set-space refuses these).
 fn live_in_herdr(s: &catalog::Session) -> bool {
-    s.attachment.as_ref().is_some_and(|a| {
-        a.host == "herdr" && !external::attachment_definitely_gone(a.pid, a.process_start)
-    })
+    s.attachment
+        .as_ref()
+        .is_some_and(|a| a.host == "herdr" && !a.ended())
 }
 
 /// Contract 1.48.0 row fields: `space` (always present, null when unscoped) and
@@ -4762,6 +4757,8 @@ async fn close_stopped_pane(
     }
 }
 
+const CLAUDE_STOPPED: &str = "Claude Code received SIGTERM and exited; its transcript is saved and the session can be resumed.";
+const SANDBOX_STOPPED: &str = "The session's sandbox received SIGKILL and ended with Claude Code; its transcript is saved and the session can be resumed.";
 /// Stop one running interactive Claude session (contract 1.59.0): SIGTERM to the exact
 /// process Claude Code's registry names as the holder, re-verified by pid and start time
 /// (see `provider::claude::stop`). Synchronous like the Antigravity stop: `phase:"complete"`
@@ -4795,13 +4792,15 @@ async fn stop_claude(paths: &Paths, id: &str, generation: &str, keep_pane: bool)
     let launch = external::retire::launch();
     let bound = launch.unwrap_or_else(|| external::reap::bind(paths, &s.id, Some(expected)));
     external::retire::provider_call(paths)?;
+    // Contract 1.80.3: only the session's own attested sandbox, observed as this exact process,
+    // is stopped as a sandbox; anything else takes the registry-verified SIGTERM stop.
+    let sandboxed = crate::agent::sandbox_of(paths, &s.id)? == Some(expected);
     let stopped = tokio::task::spawn_blocking(move || {
-        claude::stop::stop(
-            &home,
-            &conversation,
-            expected,
-            std::time::Duration::from_secs(claude::stop::STOP_SECONDS),
-        )
+        let wait = std::time::Duration::from_secs(claude::stop::STOP_SECONDS);
+        match sandboxed {
+            true => crate::agent::stop_sandbox(expected, wait),
+            false => claude::stop::stop(&home, &conversation, expected, wait),
+        }
     })
     .await?;
     let stopped = match stopped {
@@ -4822,9 +4821,9 @@ async fn stop_claude(paths: &Paths, id: &str, generation: &str, keep_pane: bool)
     let (pane_closed, pane_close_reason) = close_stopped_pane(paths, keep_pane, target).await?;
     Ok(provider::stop_shape::shape(
         json!({"id":id,"source_session_id":s.id,"kind":"terminate","phase":"complete",
-        "detail":"Claude Code received SIGTERM and exited; its transcript is saved and the session can be resumed.",
+        "detail":([CLAUDE_STOPPED, SANDBOX_STOPPED][usize::from(sandboxed)]),
         "pane_closed":pane_closed,"pane_close_reason":pane_close_reason,
-        "provider":"claude","signal":"SIGTERM","pid":stopped.pid,"process_start":stopped.process_start,
+        "provider":"claude","signal":(["SIGTERM","SIGKILL"][usize::from(sandboxed)]),"pid":stopped.pid,"process_start":stopped.process_start,
         "interrupted_turn":stopped.was_busy,
         "provider_conversation_id":s.conversation_id,"source_account_id":format!("claude:{}",s.account),"reap":reap}),
         &s,
@@ -4905,7 +4904,7 @@ async fn already_stopped(paths: &Paths, s: &catalog::Session, keep_pane: bool) -
         .or_else(|| {
             s.attachment
                 .as_ref()
-                .filter(|a| external::attachment_definitely_gone(a.pid, a.process_start))
+                .filter(|a| a.ended())
                 .map(|a| a.target.clone())
         });
     // 1.78.0: what the stopped generation left behind is reaped too.

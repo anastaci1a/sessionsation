@@ -950,41 +950,44 @@ async fn stop(paths: &Paths, r: &mut SessionRec, home: &Path) -> Result<()> {
         "stopping",
         "Stopping the verified Claude process (SIGTERM, never a forced kill).",
     )?;
-    stop_process(r, home).await?;
+    stop_process(r.process, home, &r.conversation_ids, r.pane.as_ref()).await?;
     // B3 (review 2): from here on every failure resumes the session.
     r.stopped_by_worker = r.process.is_some();
     phase(paths, r, "stopped", "The Claude process has exited.")
 }
-/// pidfd-bound SIGTERM of the recorded process; never a forced kill.
-async fn stop_process(r: &SessionRec, home: &Path) -> Result<()> {
-    if let Some((pid, start)) = r.process {
-        let live = claude::live_sessions(home)?;
-        match live
-            .iter()
-            .find(|l| r.conversation_ids.contains(&l.session_id))
-        {
-            None => ensure!(
-                crate::proc::identity::gone(pid, start),
-                "SESSION_STATE_UNVERIFIED: the process is no longer registered but still runs; nothing was signalled"
-            ),
-            Some(l) if l.pid == pid && l.process_start == start => {
-                if let Some(pane) = &r.pane {
-                    crate::terminal::retain(pane, true)?;
-                }
-                crate::proc::identity::terminate(pid, start)?;
-                let deadline = Instant::now() + Duration::from_secs(30);
-                while !crate::proc::identity::gone(pid, start) {
-                    ensure!(
-                        Instant::now() < deadline,
-                        "STOP_TIMEOUT: Claude process {pid} did not exit within 30s of SIGTERM; it was not killed"
-                    );
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
+/// pidfd-bound SIGTERM of the registered holder of `ids`, its pane kept; never a forced kill.
+pub(crate) async fn stop_process(
+    process: Option<(u32, u64)>,
+    home: &Path,
+    ids: &[String],
+    pane: Option<&String>,
+) -> Result<()> {
+    let Some((pid, start)) = process else {
+        return Ok(());
+    };
+    match claude::live_sessions(home)?
+        .iter()
+        .find(|l| ids.contains(&l.session_id))
+    {
+        None => ensure!(
+            crate::proc::identity::gone(pid, start),
+            "SESSION_STATE_UNVERIFIED: the process is no longer registered but still runs; nothing was signalled"
+        ),
+        Some(l) if l.pid == pid && l.process_start == start => {
+            if let Some(pane) = pane {
+                crate::terminal::retain(pane, true)?;
             }
-            Some(_) => bail!(
-                "SESSION_CHANGED: a different process now holds the conversation; nothing was signalled"
-            ),
+            crate::proc::identity::terminate(pid, start)?;
+            let wait = Duration::from_secs(30);
+            let timeout = format!(
+                "STOP_TIMEOUT: Claude process {pid} did not exit within 30s of SIGTERM; it was not killed"
+            );
+            let exit = move || crate::external::wait_exit((pid, start), wait, timeout);
+            tokio::task::spawn_blocking(exit).await??;
         }
+        Some(_) => bail!(
+            "SESSION_CHANGED: a different process now holds the conversation; nothing was signalled"
+        ),
     }
     Ok(())
 }
@@ -1028,17 +1031,11 @@ async fn resume(paths: &Paths, r: &mut SessionRec, cwd: &str) -> Result<()> {
     )?;
     let pane = r.pane.clone().context("SESSION_PANE_UNKNOWN")?;
     let socket = crate::external::hosting::socket_for(paths, &pane)?;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if crate::terminal::state_at(&pane, socket.as_deref()).is_ok_and(|(idle, _)| idle) {
-            break;
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "PANE_NOT_AVAILABLE: the pane did not return to an idle shell; the resume was not dispatched"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let shell = Duration::from_secs(20);
+    ensure!(
+        crate::terminal::idle_shell(&pane, socket.as_deref(), shell).await,
+        "PANE_NOT_AVAILABLE: the pane did not return to an idle shell; the resume was not dispatched"
+    );
     let mut current = catalog::find(paths, &r.session_id)?;
     // The supervisor clears the attachment of a process that ended; do it first
     // (the stopped process is gone), so the generation typed below stays current.
@@ -1265,14 +1262,15 @@ async fn revert(paths: &Paths, r: &mut SessionRec, home: &Path, why: &str) -> Re
         && claude::live_sessions(home).is_ok_and(|l| l.iter().any(|l| l.pid == a.pid))
     {
         crate::proc::identity::terminate(a.pid, a.process_start)?;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !crate::proc::identity::gone(a.pid, a.process_start) {
-            ensure!(
-                Instant::now() < deadline,
-                "STOP_TIMEOUT: the new process did not exit"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let (id, wait) = ((a.pid, a.process_start), Duration::from_secs(30));
+        tokio::task::spawn_blocking(move || {
+            crate::external::wait_exit(
+                id,
+                wait,
+                "STOP_TIMEOUT: the new process did not exit".into(),
+            )
+        })
+        .await??;
     }
     // A fresh-conversation file the failed resume created stays (reported, never deleted).
     keys::move_back(&r.moved)?;
@@ -1615,7 +1613,7 @@ async fn drive_rollback(paths: &Paths, r: &mut SessionRec) -> Result<()> {
             "rollback_stopping",
             "Stopping the verified Claude process.",
         )?;
-        stop_process(r, &home).await?;
+        stop_process(r.process, &home, &r.conversation_ids, r.pane.as_ref()).await?;
         phase(
             paths,
             r,

@@ -79,12 +79,11 @@ pub fn unsupported(provider: &str) -> Option<&'static str> {
 /// `supported:false` and `reason` (contract 1.63.0).
 #[derive(Debug)]
 pub struct Unsupported(pub &'static str);
-impl std::fmt::Display for Unsupported {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "UNSUPPORTED_PROVIDER_OPERATION: {}", self.0)
-    }
-}
-impl std::error::Error for Unsupported {}
+crate::error_type!(Unsupported, |s, f| write!(
+    f,
+    "UNSUPPORTED_PROVIDER_OPERATION: {}",
+    s.0
+));
 
 #[cfg(test)]
 mod tests;

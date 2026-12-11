@@ -110,71 +110,60 @@ fn options_from(values: Option<&Vec<Value>>) -> Vec<QuestionOption> {
         .collect()
 }
 
-/// Codex `request_user_input` arguments: `{questions:[{id,header,question,options:[{label,description}]}]}`.
-pub fn codex_blocking_questions(arguments: &Value) -> Vec<Question> {
-    arguments["questions"]
+/// The first `MAX_QUESTIONS` entries of `v["questions"]` as read by `read` (index, entry); one
+/// shape every provider's question list shares. Unreadable entries are dropped.
+fn questions_of(v: &Value, read: impl Fn(usize, &Value) -> Option<Question>) -> Vec<Question> {
+    let all = v["questions"]
         .as_array()
         .into_iter()
         .flatten()
-        .take(MAX_QUESTIONS)
-        .enumerate()
-        .filter_map(|(i, q)| {
-            Some(Question {
-                id: q["id"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("q{}", i + 1)),
-                text: clip(q["question"].as_str()?),
-                header: q["header"].as_str().map(clip),
-                options: options_from(q["options"].as_array()),
-                multi: false,
-                // The app-server always adds a free-form "Other" (`isOther`).
-                allow_free_text: q["isOther"].as_bool().unwrap_or(true),
-            })
+        .take(MAX_QUESTIONS);
+    all.enumerate().filter_map(|(i, q)| read(i, q)).collect()
+}
+/// Codex `request_user_input` arguments: `{questions:[{id,header,question,options:[{label,description}]}]}`.
+pub fn codex_blocking_questions(arguments: &Value) -> Vec<Question> {
+    questions_of(arguments, |i, q| {
+        Some(Question {
+            id: q["id"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("q{}", i + 1)),
+            text: clip(q["question"].as_str()?),
+            header: q["header"].as_str().map(clip),
+            options: options_from(q["options"].as_array()),
+            multi: false,
+            // The app-server always adds a free-form "Other" (`isOther`).
+            allow_free_text: q["isOther"].as_bool().unwrap_or(true),
         })
-        .collect()
+    })
 }
 
 /// Codex `request_user_input_async` arguments: `{questions:[{title,options:[string]}]}`.
 pub fn codex_async_questions(arguments: &Value) -> Vec<Question> {
-    arguments["questions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(MAX_QUESTIONS)
-        .enumerate()
-        .filter_map(|(i, q)| {
-            Some(Question {
-                id: format!("q{}", i + 1),
-                text: clip(q["title"].as_str()?),
-                header: None,
-                options: options_from(q["options"].as_array()),
-                multi: false,
-                allow_free_text: true,
-            })
+    questions_of(arguments, |i, q| {
+        Some(Question {
+            id: format!("q{}", i + 1),
+            text: clip(q["title"].as_str()?),
+            header: None,
+            options: options_from(q["options"].as_array()),
+            multi: false,
+            allow_free_text: true,
         })
-        .collect()
+    })
 }
 
 /// Claude `AskUserQuestion` input: `{questions:[{question,header,options:[{label,description}],multiSelect}]}`.
 pub fn claude_questions(input: &Value) -> Vec<Question> {
-    input["questions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(MAX_QUESTIONS)
-        .enumerate()
-        .filter_map(|(i, q)| {
-            Some(Question {
-                id: format!("q{}", i + 1),
-                text: clip(q["question"].as_str()?),
-                header: q["header"].as_str().map(clip),
-                options: options_from(q["options"].as_array()),
-                multi: q["multiSelect"].as_bool().unwrap_or(false),
-                allow_free_text: true,
-            })
+    questions_of(input, |i, q| {
+        Some(Question {
+            id: format!("q{}", i + 1),
+            text: clip(q["question"].as_str()?),
+            header: q["header"].as_str().map(clip),
+            options: options_from(q["options"].as_array()),
+            multi: q["multiSelect"].as_bool().unwrap_or(false),
+            allow_free_text: true,
         })
-        .collect()
+    })
 }
 
 // ------------------------------------------------------------------ scanning

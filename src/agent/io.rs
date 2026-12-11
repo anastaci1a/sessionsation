@@ -152,9 +152,11 @@ pub(crate) fn call(
         ensure!(
             status.success(),
             "{}",
+            // A failed sandbox start shows its first `SANDBOX_FAILED` line, others their last.
             error
                 .lines()
-                .last()
+                .find(|l| l.starts_with("SANDBOX_FAILED"))
+                .or_else(|| error.lines().last())
                 .unwrap_or("AGENT_IO_FAILED: agent child failed")
         );
         Ok(bytes)
@@ -254,13 +256,19 @@ pub fn child(op: &str, path: &Path, cap: u64) -> Result<()> {
         }
         Op::Find => {
             std::io::stdin().take(256).read_to_string(&mut input)?;
+            // A leading `?`: the caller opted in to a missing top-level directory being no match.
+            let opted = input.strip_prefix('?');
+            if opted.is_some() && !path.exists() {
+                return Ok(());
+            }
+            let suffix = opted.unwrap_or(&input);
             let mut stack = vec![(path.to_path_buf(), 0)];
             while let Some((dir, depth)) = stack.pop() {
                 for entry in std::fs::read_dir(&dir)?.flatten() {
                     let (p, t) = (entry.path(), entry.file_type()?);
                     if t.is_dir() && depth < 4 {
                         stack.push((p, depth + 1));
-                    } else if t.is_file() && entry.file_name().to_string_lossy().ends_with(&input) {
+                    } else if t.is_file() && entry.file_name().to_string_lossy().ends_with(suffix) {
                         // raw-path: `p` was built by joining entries onto `path` (one spelling)
                         out.write_all(p.strip_prefix(path)?.as_os_str().as_encoded_bytes())?;
                         out.write_all(b"\0")?;

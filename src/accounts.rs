@@ -57,14 +57,18 @@ pub fn ensure_available(paths: &Paths, provider: ProviderId, name: &str) -> Resu
     );
     Ok(())
 }
-pub fn operation_lock(paths: &Paths, provider: ProviderId, name: &str) -> Result<fs::File> {
+/// The account's lock file `<catalog>/locks/<provider>-<name>.lock` (opened, not locked).
+fn lock_of(paths: &Paths, provider: ProviderId, name: &str) -> Result<fs::File> {
     validate_name(name)?;
     let dir = paths
         .root
         .join(crate::layout::ACCOUNT_CATALOG)
         .join("locks");
     private_dir(&dir)?;
-    let lock = lock_file(&dir.join(format!("{provider}-{name}.lock")))?;
+    lock_file(&dir.join(format!("{provider}-{name}.lock")))
+}
+pub fn operation_lock(paths: &Paths, provider: ProviderId, name: &str) -> Result<fs::File> {
+    let lock = lock_of(paths, provider, name)?;
     crate::paths::try_lock_brief(&lock).context("ACCOUNT_BUSY")?;
     Ok(lock)
 }
@@ -135,13 +139,7 @@ async fn lock_within(
     exclusive: bool,
     on_wait: impl FnOnce(),
 ) -> Result<fs::File> {
-    validate_name(name)?;
-    let dir = paths
-        .root
-        .join(crate::layout::ACCOUNT_CATALOG)
-        .join("locks");
-    private_dir(&dir)?;
-    let lock = lock_file(&dir.join(format!("{provider}-{name}.lock")))?;
+    let lock = lock_of(paths, provider, name)?;
     let started = std::time::Instant::now();
     let mut delay = LAUNCH_LOCK_FIRST_RETRY;
     let mut on_wait = Some(on_wait);

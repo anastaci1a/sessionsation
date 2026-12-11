@@ -1253,16 +1253,15 @@ pub fn reconcile(
             }
             _ => s.attachment.as_ref(),
         };
-        let o = observe_in(&a.home, &s.conversation_id, recorded, live);
+        let mut o = observe_in(&a.home, &s.conversation_id, recorded, live);
+        crate::agent::confine(paths, s, &mut o);
         if o.availability != "unknown" {
             let next = if o.availability == "running" {
                 o.attachment.clone()
             } else if o.attachment_switched {
                 None
             } else {
-                s.attachment.clone().filter(|r| {
-                    !crate::external::attachment_definitely_gone(r.pid, r.process_start)
-                })
+                s.attachment.clone().filter(|r| !r.ended())
             };
             attachments.push((s.clone(), next, o.directory.clone()));
         }

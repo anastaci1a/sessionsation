@@ -187,7 +187,7 @@ pub fn reconcile(paths: &Paths) {
     let fresh = crate::timing::now() - 120;
     let live: Vec<String> = super::attested(paths)
         .into_iter()
-        .filter(|a| a.kind == "sandbox")
+        .filter(|a| matches!(a.kind.as_str(), super::SESSION_KIND | "sandbox"))
         .filter_map(|a| a.session.map(|s| session_name(&s)))
         .collect();
     let allocated = crate::record::load::<BTreeMap<String, (u16, i64)>>(&allocations(paths))

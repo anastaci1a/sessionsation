@@ -20,21 +20,18 @@ pub struct InsufficientSpace {
     pub free_bytes: u64,
     pub needed_bytes: u64,
 }
-impl std::fmt::Display for InsufficientSpace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "INSUFFICIENT_DISK_SPACE: {} needs at least {} MB free on the filesystem holding {} but only {} MB is free ({} of {} bytes); free space or lower config min_free_disk_mb. Nothing was changed.",
-            self.operation,
-            self.needed_bytes / MB,
-            self.path,
-            self.free_bytes / MB,
-            self.free_bytes,
-            self.needed_bytes
-        )
-    }
-}
-impl std::error::Error for InsufficientSpace {}
+crate::error_type!(InsufficientSpace, |s, f| {
+    write!(
+        f,
+        "INSUFFICIENT_DISK_SPACE: {} needs at least {} MB free on the filesystem holding {} but only {} MB is free ({} of {} bytes); free space or lower config min_free_disk_mb. Nothing was changed.",
+        s.operation,
+        s.needed_bytes / MB,
+        s.path,
+        s.free_bytes / MB,
+        s.free_bytes,
+        s.needed_bytes
+    )
+});
 const MB: u64 = 1024 * 1024;
 
 /// Bytes available to an unprivileged writer on the filesystem holding `path`.

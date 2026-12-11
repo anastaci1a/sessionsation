@@ -6,7 +6,7 @@ use crate::{
     catalog,
     config::{Config, LaunchPermissions},
     paths::Paths,
-    provider::{ProviderId, gemini},
+    provider::{ProviderId, gemini, native},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{os::unix::process::CommandExt, path::Path};
@@ -39,10 +39,7 @@ pub fn ensure_resumable(session: &catalog::Session, observation: &Observation) -
         _ => bail!("SESSION_STATE_UNVERIFIED: the Gemini session state could not be observed"),
     }
     ensure!(
-        session
-            .attachment
-            .as_ref()
-            .is_none_or(|a| crate::external::attachment_definitely_gone(a.pid, a.process_start)),
+        session.attachment.as_ref().is_none_or(|a| a.ended()),
         "SESSION_ALREADY_RUNNING: already running; focus it"
     );
     Ok(())
@@ -121,20 +118,9 @@ pub async fn exec_new(
 
 /// Resume a stopped Gemini session in its recorded directory, in this terminal.
 pub async fn exec_resume(paths: &Paths, id: &str, generation: &str) -> Result<()> {
-    let session = catalog::resolve(paths, id, generation)?;
-    ensure!(
-        session.provider == ProviderId::Gemini.as_str(),
-        "UNSUPPORTED_PROVIDER_OPERATION"
-    );
+    let session = native::resumed(paths, ProviderId::Gemini, id, generation)?;
     let (account, config) = context(paths, &session.account)?;
-    crate::lifecycle::ensure_available(paths, &session.conversation_id, None)?;
-    let _lock = crate::external::conversation_lock(paths, &session.conversation_id)?;
-    crate::messaging::headless::ensure_idle(paths, &session.conversation_id)?;
-    let observation = gemini::observe(
-        &account.home,
-        &session.conversation_id,
-        session.attachment.as_ref(),
-    );
+    let (_lock, observation) = native::admitted(paths, &session, &account.home)?;
     ensure_resumable(&session, &observation)?;
     let directory = resume_directory(&session, &observation)?;
     gemini::prelaunch_gate(&account.home)?;

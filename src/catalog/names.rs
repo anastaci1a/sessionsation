@@ -17,10 +17,7 @@ fn lock(paths: &Paths) -> Result<fs::File> {
 fn host(paths: &Paths, s: &Session) -> Result<Host> {
     let a = s.attachment.as_ref().context("NO_LIVE_ATTACHMENT")?;
     ensure!(a.host == "herdr", "SESSION_NOT_IN_HERDR");
-    ensure!(
-        !external::attachment_definitely_gone(a.pid, a.process_start),
-        "STALE_TARGET"
-    );
+    ensure!(!a.ended(), "STALE_TARGET");
     let (server, _) = crate::terminal::target(&a.target)?;
     Ok(Host {
         session: server.into(),

@@ -6,7 +6,7 @@ use crate::{
     catalog,
     config::{Config, LaunchPermissions},
     paths::Paths,
-    provider::{ProviderId, claude},
+    provider::{ProviderId, claude, native},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{os::unix::process::CommandExt, path::Path};
@@ -42,10 +42,7 @@ pub fn ensure_resumable(session: &catalog::Session, observation: &Observation) -
     // hold this conversation: gone (killed, PID reused) or verifiably switched to
     // another conversation in the same terminal no longer does.
     ensure!(
-        observation.attachment_switched
-            || session.attachment.as_ref().is_none_or(|a| {
-                crate::external::attachment_definitely_gone(a.pid, a.process_start)
-            }),
+        observation.attachment_switched || session.attachment.as_ref().is_none_or(|a| a.ended()),
         "SESSION_ALREADY_RUNNING: already running; focus it"
     );
     Ok(())
@@ -62,9 +59,7 @@ pub fn ensure_fresh_start(session: &catalog::Session, observation: &Observation)
         "SESSION_STATE_UNVERIFIED: the Claude session has history or a process; it is resumed, not started again"
     );
     ensure!(
-        session.attachment.as_ref().is_none_or(|a| {
-            crate::external::attachment_definitely_gone(a.pid, a.process_start)
-        }),
+        session.attachment.as_ref().is_none_or(|a| a.ended()),
         "SESSION_ALREADY_RUNNING: already running; focus it"
     );
     Ok(())
@@ -172,27 +167,10 @@ pub async fn exec_new(
 
 /// Resume a stopped Claude session in its recorded directory, in this terminal.
 pub async fn exec_resume(paths: &Paths, id: &str, generation: &str) -> Result<()> {
-    let session = catalog::resolve(paths, id, generation)?;
-    ensure!(
-        session.provider == ProviderId::Claude.as_str(),
-        "UNSUPPORTED_PROVIDER_OPERATION"
-    );
+    let session = native::resumed(paths, ProviderId::Claude, id, generation)?;
     let (account, config) = context(paths, &session.account)?;
-    crate::lifecycle::ensure_available(paths, &session.conversation_id, None)?;
-    let _lock = crate::external::conversation_lock(paths, &session.conversation_id)?;
-    crate::messaging::headless::ensure_idle(paths, &session.conversation_id)?;
+    let (_lock, observation) = native::admitted(paths, &session, &account.home)?;
     let sandboxed = crate::agent::sandboxed(paths, &session);
-    let mut observation = claude::observe(
-        &account.home,
-        &session.conversation_id,
-        session.attachment.as_ref(),
-    );
-    if sandboxed {
-        // The transcript of a sandboxed session is looked up as the agent, in its own home.
-        let found = crate::agent::session_transcript(paths, &session)?.and_then(|(_, t)| t);
-        observation.availability = if found.is_some() { "stopped" } else { "stale" };
-        observation.transcript = found.map(Into::into);
-    }
     // Contract 1.66.2: only the `api resume-launch` that typed this command, and that
     // admitted the session as having no history, starts it again under the same id.
     let fresh = crate::inline::fresh_start_owned(paths, &session.id);

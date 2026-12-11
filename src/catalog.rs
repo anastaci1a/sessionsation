@@ -20,6 +20,12 @@ pub struct Attachment {
     pub pid: u32,
     pub process_start: u64,
 }
+impl Attachment {
+    /// The recorded process is definitely gone.
+    pub fn ended(&self) -> bool {
+        crate::external::attachment_definitely_gone(self.pid, self.process_start)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Session {
@@ -523,7 +529,7 @@ pub fn observe_provider_sessions(
                 && (held
                     .iter()
                     .any(|h| (h.pid, h.process_start) == (a.pid, a.process_start))
-                    || crate::external::attachment_definitely_gone(a.pid, a.process_start))
+                    || a.ended())
             {
                 detach(&mut c.detached, current);
                 continue;
@@ -743,11 +749,7 @@ pub fn reconcile(paths: &Paths, instances: &[crate::external::Instance]) -> Resu
             if let Some(s) = c.sessions.get_mut(&id) {
                 // An unreadable host is an incomplete observation, not a stopped
                 // agent. Saved copies cannot replace a still-live attachment.
-                if i.inactive
-                    && s.attachment.as_ref().is_some_and(|a| {
-                        !crate::external::attachment_definitely_gone(a.pid, a.process_start)
-                    })
-                {
+                if i.inactive && s.attachment.as_ref().is_some_and(|a| !a.ended()) {
                     continue;
                 }
                 if s.account == i.account && s.attachment.is_some() && attachment.is_none() {
@@ -815,9 +817,7 @@ pub fn reconcile(paths: &Paths, instances: &[crate::external::Instance]) -> Resu
                 continue;
             }
             if s.attachment.is_some()
-                && s.attachment.as_ref().is_some_and(|a| {
-                    crate::external::attachment_definitely_gone(a.pid, a.process_start)
-                })
+                && s.attachment.as_ref().is_some_and(|a| a.ended())
                 && !instances
                     .iter()
                     .any(|i| !i.inactive && i.thread_id == s.conversation_id)

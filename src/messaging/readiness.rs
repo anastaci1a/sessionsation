@@ -129,10 +129,7 @@ pub(super) fn recorded(
             "STALE_TARGET"
         );
     } else if let Some(a) = &session.attachment {
-        anyhow::ensure!(
-            external::attachment_definitely_gone(a.pid, a.process_start),
-            "ATTACHMENT_UNOBSERVED"
-        );
+        anyhow::ensure!(a.ended(), "ATTACHMENT_UNOBSERVED");
     }
     Ok(a)
 }
@@ -153,10 +150,7 @@ pub async fn observe_command(
     // A sandboxed session is read as the agent, from its own home only.
     if let Some((home, transcript)) = crate::agent::session_transcript(paths, &session)? {
         let provider = ProviderId::parse(&session.provider)?;
-        let running = session
-            .attachment
-            .as_ref()
-            .is_some_and(|a| !crate::external::attachment_definitely_gone(a.pid, a.process_start));
+        let running = crate::agent::sandbox_of(paths, &session.id)?.is_some();
         let now = crate::daemon::now();
         let mut value = project(
             &session,

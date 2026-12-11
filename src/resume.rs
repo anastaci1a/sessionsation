@@ -805,10 +805,7 @@ pub async fn abandon(paths: &Paths, id: &str, confirm: &str) -> Result<Value> {
         .find(|s| s.id == r.request.session_id && s.conversation_id == r.conversation_id);
     if let Some(s) = session {
         if let Some(a) = &s.attachment {
-            ensure!(
-                external::attachment_definitely_gone(a.pid, a.process_start),
-                "SESSION_PROCESS_LIVE"
-            );
+            ensure!(a.ended(), "SESSION_PROCESS_LIVE");
         }
         let live = external::live_sessions(paths)
             .await

@@ -5,6 +5,19 @@
         reason = "tests are exempt from owned roles"
     )
 )]
+/// `Display` (`$f` writes `$s`) and `Error` for an error type: the one shape of every error type.
+macro_rules! error_type {
+    ($t:ty, |$s:pat, $f:ident| $body:expr) => {
+        impl std::fmt::Display for $t {
+            fn fmt(&self, $f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let $s = self;
+                $body
+            }
+        }
+        impl std::error::Error for $t {}
+    };
+}
+pub(crate) use error_type;
 pub mod accounts;
 pub mod agent;
 pub mod api;

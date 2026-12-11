@@ -317,6 +317,27 @@ fn save(paths: &Paths, r: &mut Record) -> Result<()> {
         &serde_json::to_vec(r)?,
     )
 }
+/// A delivery worker's start: its admitted record (`mine`) under its held worker lock; None when
+/// another worker runs it or there is nothing to deliver (an expired one is closed first).
+pub(crate) fn claimed(
+    paths: &Paths,
+    id: &str,
+    mine: impl Fn(&Record) -> bool,
+) -> Result<Option<(fs::File, Record)>> {
+    let lock = lock_file(&worker_lock(paths, id)?)?;
+    let r = match lock.try_lock_exclusive() {
+        Ok(()) => read(paths, id)?,
+        Err(_) => return Ok(None),
+    };
+    if r.phase != "admitted" || !mine(&r) {
+        return Ok(None);
+    }
+    if r.request.expires_at <= crate::daemon::now() {
+        close(paths, id, "expired", Some("EXPIRED_BEFORE_DELIVERY"))?;
+        return Ok(None);
+    }
+    Ok(Some((lock, r)))
+}
 fn records_lock(paths: &Paths) -> Result<fs::File> {
     private_dir(&dir(paths))?;
     let f = lock_file(&dir(paths).join("records.lock"))?;
@@ -1174,17 +1195,9 @@ pub fn hosted_exited(paths: &Paths, c: &str, epoch: u64, reason: &str) -> Result
 /// frame once and records the session's status/idle frames.
 pub async fn peer_worker(paths: &Paths, id: &str) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let lock = lock_file(&worker_lock(paths, id)?)?;
-    if lock.try_lock_exclusive().is_err() {
+    let Some((lock, r)) = claimed(paths, id, |r| r.kind == "peer")? else {
         return Ok(());
-    }
-    let r = read(paths, id)?;
-    if r.phase != "admitted" || r.kind != "peer" {
-        return Ok(());
-    }
-    if r.request.expires_at <= crate::daemon::now() {
-        return close(paths, id, "expired", Some("EXPIRED_BEFORE_DELIVERY"));
-    }
+    };
     let checked = peer_recheck(paths, &r);
     let peer = match checked {
         Ok(p) => p,

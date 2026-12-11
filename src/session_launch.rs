@@ -692,6 +692,18 @@ fn claude_home(paths: &Paths, r: &Record) -> Option<PathBuf> {
         .ok()
         .map(|a| a.home)
 }
+/// 1.80.3: a sandboxed session's file below its own home read as the agent (None: its transcript,
+/// to the transcript cap). None: not sandboxed; `Some(None)`: unreadable or an unknown state.
+fn sandboxed_file(paths: &Paths, r: &Record, file: Option<&Path>) -> Option<Option<Vec<u8>>> {
+    let s = crate::catalog::find(paths, r.session_id.as_deref()?).ok()?;
+    let (home, found) = match crate::agent::session_transcript(paths, &s) {
+        Ok(None) => return None,
+        Ok(Some(found)) => found,
+        Err(_) => return Some(None),
+    };
+    let rel = file.map(|f| f.display().to_string()).or(found);
+    Some(rel.and_then(|rel| home.tail(&rel, crate::agent::io::TRANSCRIPT_CAP).ok()))
+}
 
 async fn verify(paths: &Paths, r: &Record) {
     let Some(conversation) = r.conversation_id.clone() else {
@@ -700,10 +712,15 @@ async fn verify(paths: &Paths, r: &Record) {
     let observed = if ops::holds(&r.provider, |f| f.statusline_record) {
         // The first status-line record of the brand-new conversation proves the TUI mounted
         // (folder trust accepted) and carries the resolved model and effort.
-        claude_home(paths, r)
-            .and_then(|h| session_model::hook_record(&h, &conversation))
-            .as_ref()
-            .and_then(Observed::from_hook)
+        let hook = session_model::hook_file(Path::new(""), &conversation);
+        match hook.and_then(|h| sandboxed_file(paths, r, Some(&h))) {
+            Some(b) => b.and_then(|b| serde_json::from_slice::<session_model::HookRecord>(&b).ok()),
+            None => {
+                claude_home(paths, r).and_then(|h| session_model::hook_record(&h, &conversation))
+            }
+        }
+        .as_ref()
+        .and_then(Observed::from_hook)
     } else {
         crate::messaging::model_change::codex_settings(paths, &conversation)
             .await
@@ -755,13 +772,20 @@ async fn deliver(paths: &Paths, r: &Record) {
         return;
     };
     if r.brief.delivery == "initial_prompt" {
-        let found = claude_home(paths, r)
-            .and_then(|h| crate::provider::claude::find_transcript(&h, &conversation))
-            .zip(fs::read_to_string(brief_file(paths, &r.id).unwrap_or_default()).ok())
-            .and_then(|(t, text)| {
-                crate::messaging::claude_steer::terminal::find(&t, 0, text.trim(), 0).ok()
-            })
-            .is_some_and(|f| f.uuid.is_some());
+        let brief = fs::read_to_string(brief_file(paths, &r.id).unwrap_or_default()).ok();
+        let found = match sandboxed_file(paths, r, None) {
+            Some(t) => t.zip(brief).and_then(|(t, text)| {
+                let lines = std::io::BufRead::split(std::io::Cursor::new(t), b'\n');
+                crate::messaging::claude_steer::terminal::find_in(lines, text.trim(), 0).ok()
+            }),
+            None => claude_home(paths, r)
+                .and_then(|h| crate::provider::claude::find_transcript(&h, &conversation))
+                .zip(brief)
+                .and_then(|(t, text)| {
+                    crate::messaging::claude_steer::terminal::find(&t, 0, text.trim(), 0).ok()
+                }),
+        }
+        .is_some_and(|f| f.uuid.is_some());
         if found {
             let _ = update(paths, &r.id, |x| {
                 x.brief.state = "delivered".into();

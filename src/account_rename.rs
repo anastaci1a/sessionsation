@@ -234,7 +234,7 @@ pub async fn ensure_idle(paths: &Paths, plan: &Plan) -> Result<()> {
         if s.provider == plan.provider.as_str()
             && s.account == plan.old_name
             && let Some(a) = &s.attachment
-            && !crate::external::attachment_definitely_gone(a.pid, a.process_start)
+            && !a.ended()
         {
             return Err(busy(format!("session {} may still be running", s.id)));
         }

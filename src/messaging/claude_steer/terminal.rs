@@ -949,8 +949,16 @@ pub(crate) struct Found {
 /// after `since_ms` and after `offset`; then collect assistant text until the
 /// next real input. Only that record anchors a reply.
 pub(crate) fn find(path: &Path, offset: u64, text: &str, since_ms: i64) -> Result<Found> {
+    find_in(super::transcript_lines(path, offset)?, text, since_ms)
+}
+/// [`find`] over lines already read.
+pub(crate) fn find_in(
+    lines: impl Iterator<Item = std::io::Result<Vec<u8>>>,
+    text: &str,
+    since_ms: i64,
+) -> Result<Found> {
     let mut out = Found::default();
-    for line in super::transcript_lines(path, offset)? {
+    for line in lines {
         let Ok(v) = serde_json::from_slice::<Value>(&line?) else {
             continue;
         };

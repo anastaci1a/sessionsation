@@ -27,23 +27,19 @@ pub const INTERACTIVE_ELSEWHERE: &str = "INTERACTIVE_ELSEWHERE: an interactive C
 pub const ATTACHED_ELSEWHERE: &str = "ATTACHED_ELSEWHERE: a verified terminal is already attached to this background session; close it first";
 pub const CODEX_NOT_MOVABLE: &str = "CODEX_TERMINAL_NOT_MOVABLE: a Codex terminal outside HERDR (tmux or another terminal) owns its process and cannot be moved; a conversation held only by its app-server opens with Start Session, which reattaches it";
 
-fn live(a: &catalog::Attachment) -> bool {
-    !crate::external::attachment_definitely_gone(a.pid, a.process_start)
-}
-
 /// Per-session `add_to_herdr` capability and reason for a Claude session.
 pub fn capability(s: &catalog::Session, o: &Observation) -> (bool, Option<&'static str>) {
     if o.availability != "running" {
         return (false, Some(NOT_RUNNING));
     }
     match &s.attachment {
-        Some(a) if a.host == "herdr" && live(a) => return (false, Some(ALREADY_IN_HERDR)),
+        Some(a) if a.host == "herdr" && !a.ended() => return (false, Some(ALREADY_IN_HERDR)),
         _ => {}
     }
     if o.native_kind.as_deref() != Some("bg") || o.job_id.is_none() {
         return (false, Some(INTERACTIVE_ELSEWHERE));
     }
-    if s.attachment.as_ref().is_some_and(live) {
+    if s.attachment.as_ref().is_some_and(|a| !a.ended()) {
         return (false, Some(ATTACHED_ELSEWHERE));
     }
     (true, None)
@@ -249,14 +245,7 @@ pub async fn add_to_herdr(paths: &Paths, r: Request<'_>) -> Result<Value> {
         );
     }
     let key = crate::terminal::herdr_target(r.herdr_session, &pane)?;
-    let mut ready = false;
-    for _ in 0..50 {
-        if crate::terminal::state_at(&key, r.herdr_socket).is_ok_and(|(idle, _)| idle) {
-            ready = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let ready = crate::terminal::idle_shell(&key, r.herdr_socket, Duration::from_secs(5)).await;
     ensure!(
         ready,
         "HERDR_SHELL_UNAVAILABLE: {key} (space {space_id}); the session was not attached"
@@ -317,7 +306,7 @@ pub async fn add_to_herdr(paths: &Paths, r: Request<'_>) -> Result<Value> {
 
 /// The exact process is (now) `claude attach <job>`.
 fn attach_client(a: &catalog::Attachment, job: &str) -> bool {
-    live(a)
+    !a.ended()
         && std::fs::read(format!("/proc/{}/cmdline", a.pid)).is_ok_and(|c| {
             let args: Vec<_> = c.split(|b| *b == 0).collect();
             args.windows(2)

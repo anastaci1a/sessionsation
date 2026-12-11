@@ -31,7 +31,6 @@ use crate::{
     daemon,
     external::archiving::native as files,
     paths::{Paths, lock_file},
-    proc::identity::gone,
     provider::{AccountRef, ProviderId, claude, native},
     record::Journal,
 };
@@ -59,7 +58,6 @@ const ORDER: &[&str] = &[
     "complete",
 ];
 pub const PHASES_TERMINAL: &[&str] = &["complete", "failed", "abandoned"];
-const STOP_SECONDS: u64 = 30;
 const SHELL_SECONDS: u64 = 20;
 const CONFIRM_SECONDS: u64 = 30;
 const STAGING: &str = ".sessionsation-switch";
@@ -477,37 +475,9 @@ async fn stop(paths: &Paths, r: &mut Record) -> Result<()> {
         "stopping",
         "Stopping the verified Claude process (SIGTERM, never a forced kill).",
     )?;
-    if let Some(p) = r.process.clone() {
-        let live = claude::live_sessions(&r.source_home)?;
-        match live
-            .iter()
-            .find(|l| r.conversation_ids.contains(&l.session_id))
-        {
-            None => ensure!(
-                gone(p.pid, p.process_start),
-                "SESSION_STATE_UNVERIFIED: the process is no longer registered but still runs; nothing was signalled"
-            ),
-            Some(l) if l.pid == p.pid && l.process_start == p.process_start => {
-                if let Some(pane) = &r.pane {
-                    // tmux would close the pane with its process; HERDR keeps its shell.
-                    crate::terminal::retain(pane, true)?;
-                }
-                crate::proc::identity::terminate(p.pid, p.process_start)?;
-                let deadline = std::time::Instant::now() + Duration::from_secs(STOP_SECONDS);
-                while !gone(p.pid, p.process_start) {
-                    ensure!(
-                        std::time::Instant::now() < deadline,
-                        "STOP_TIMEOUT: Claude process {} did not exit within {STOP_SECONDS}s of SIGTERM; it was not killed",
-                        p.pid
-                    );
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }
-            Some(_) => bail!(
-                "SESSION_CHANGED: a different process now holds the conversation; nothing was signalled"
-            ),
-        }
-    }
+    let process = r.process.as_ref().map(|p| (p.pid, p.process_start));
+    let (home, ids) = (&r.source_home, &r.conversation_ids);
+    crate::root_migrate::session::stop_process(process, home, ids, r.pane.as_ref()).await?;
     phase(paths, r, "stopped", "The Claude process has exited.")
 }
 
@@ -814,17 +784,11 @@ async fn resume(paths: &Paths, r: &mut Record) -> Result<()> {
         "Waiting for the pane's shell before resuming on the target account.",
     )?;
     let socket = crate::external::hosting::socket_for(paths, &pane)?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(SHELL_SECONDS);
-    loop {
-        if crate::terminal::state_at(&pane, socket.as_deref()).is_ok_and(|(idle, _)| idle) {
-            break;
-        }
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "PANE_NOT_AVAILABLE: the pane did not return to an idle shell; the resume was not dispatched"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let shell = Duration::from_secs(SHELL_SECONDS);
+    ensure!(
+        crate::terminal::idle_shell(&pane, socket.as_deref(), shell).await,
+        "PANE_NOT_AVAILABLE: the pane did not return to an idle shell; the resume was not dispatched"
+    );
     let current = catalog::find(paths, &r.session_id)?;
     let command = pane_command(paths, r, &current.generation())?;
     let cwd = r.directory.clone().context("SAVED_DIRECTORY_UNAVAILABLE")?;

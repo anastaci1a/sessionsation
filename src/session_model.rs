@@ -376,12 +376,7 @@ pub struct NotConfirmed {
     pub message: String,
     pub operation: Value,
 }
-impl std::fmt::Display for NotConfirmed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.code, self.message)
-    }
-}
-impl std::error::Error for NotConfirmed {}
+crate::error_type!(NotConfirmed, |s, f| write!(f, "{}: {}", s.code, s.message));
 
 #[cfg(test)]
 mod tests;

@@ -17,7 +17,7 @@
 //! in `<home>/.gemini/settings.json` (atomic replace, file mode kept, symlinks
 //! refused, other keys preserved).
 use super::super::claude::peer;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use serde_json::{Map, Value};
 use std::{
     fs,
@@ -37,21 +37,7 @@ pub fn settings_file(home: &Path) -> PathBuf {
 /// Strict JSON object, or None when the file does not exist. Gemini also
 /// accepts comments; such a file is reported unreadable and never rewritten.
 fn read(path: &Path) -> Result<Option<Map<String, Value>>> {
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).context("SETTINGS_UNREADABLE"),
-    };
-    ensure!(bytes.len() <= 1024 * 1024, "SETTINGS_TOO_LARGE");
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Some(Map::new()));
-    }
-    match serde_json::from_slice::<Value>(&bytes)
-        .context("SETTINGS_INVALID: settings.json is not plain JSON (comments are not edited)")?
-    {
-        Value::Object(map) => Ok(Some(map)),
-        _ => bail!("SETTINGS_INVALID: settings.json is not a JSON object"),
-    }
+    crate::provider::claude::peer::read_object(path, "plain JSON (comments are not edited)")
 }
 fn value_in(map: &Map<String, Value>) -> Option<&Value> {
     map.get("experimental")?.get("modelSteering")

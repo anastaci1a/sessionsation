@@ -163,6 +163,17 @@ fn activity(
             }
         }
     }
+    // 1.80.3: a session sandbox runs it (an unreadable `attest.json` is SESSION_STATE_UNKNOWN).
+    for a in crate::agent::attested_all(paths)? {
+        let s = a.session.filter(|_| a.kind == crate::agent::SESSION_KIND);
+        let s = s.and_then(|id| crate::catalog::find(paths, &id).ok());
+        if s.is_some_and(|s| ids.contains(&s.conversation_id)) {
+            return Ok(Some(format!(
+                "SESSION_RUNNING: sandbox {} runs it; end it first",
+                a.pid
+            )));
+        }
+    }
     if let Some(home) = home {
         let live = native::live_sessions(provider, home).map_err(|e| {
             anyhow::anyhow!("SESSION_STATE_UNKNOWN: live process probe failed: {e}")

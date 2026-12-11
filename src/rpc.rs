@@ -52,12 +52,7 @@ impl Rejected {
         }
     }
 }
-impl std::fmt::Display for Rejected {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
-    }
-}
-impl std::error::Error for Rejected {}
+crate::error_type!(Rejected, |s, f| f.write_str(&s.text));
 /// True when `error` is an app-server reply saying it does not know the method.
 pub fn unknown_method(error: &anyhow::Error) -> bool {
     error

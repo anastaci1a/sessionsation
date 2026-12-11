@@ -2,8 +2,8 @@
 use crate::paths::validate_name;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::path::Path;
 use std::process::Command;
+use std::{path::Path, time::Duration};
 
 /// The HERDR session a pane belongs to: the explicit SESSIONSATION_HERDR_SESSION /
 /// HERDR_SESSION when set, otherwise derived from the HERDR_SOCKET_PATH that HERDR
@@ -101,15 +101,23 @@ fn decode_reply(args: &[&str], stdout: &[u8]) -> Result<Value> {
     Ok(value["result"].clone())
 }
 
-pub(crate) fn state(key: &str) -> Result<(bool, u32)> {
-    state_at(key, None)
-}
 pub(crate) fn state_at(key: &str, socket: Option<&Path>) -> Result<(bool, u32)> {
     let (session, pane) = target(key)?;
     let result = call_at(session, &["pane", "process-info", "--pane", pane], socket)?;
     process_state(&result["process_info"])
 }
 
+/// Whether the pane shows an idle shell within `budget`.
+pub(crate) async fn idle_shell(key: &str, socket: Option<&Path>, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    while !state_at(key, socket).is_ok_and(|(idle, _)| idle) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    true
+}
 /// Close exactly one recorded HERDR pane, only while an idle shell is all that
 /// runs in it (same test as auto-recover's reusable pane: foreground group is
 /// the shell, one shell process). Returns `(closed, reason)`; every refusal is
@@ -255,12 +263,11 @@ pub(crate) fn pane_missing(e: &anyhow::Error) -> bool {
 }
 #[derive(Debug)]
 pub(crate) struct HostRejection(pub(crate) String);
-impl std::fmt::Display for HostRejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "HERDR rejected request: {}", self.0)
-    }
-}
-impl std::error::Error for HostRejection {}
+crate::error_type!(HostRejection, |s, f| write!(
+    f,
+    "HERDR rejected request: {}",
+    s.0
+));
 pub(crate) fn move_rejected_before_effect(error: &anyhow::Error) -> bool {
     // Verified before take_pane_for_move in HERDR v0.9.5's handle_pane_move.
     // pane_layout_unavailable/pane_move_failed can occur AFTER an effect.

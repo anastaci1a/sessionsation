@@ -20,37 +20,30 @@ use crate::messaging::model_change::claude::{
     DELIVERY_QUIET_SECONDS, Herdr, IDLE_GAP, Pane, SETTLE, TYPED_WAIT, command_view, gates,
     runtime_key,
 };
+use crate::provider::{ProviderId, claude, native};
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// A session's observation for terminal input (set-model, compaction): a sandboxed session's pane
+/// runs its launcher (the attachment), not the attested sandbox child, so the pid is the pane's.
+pub(crate) fn observed(
+    paths: &Paths,
+    s: &crate::catalog::Session,
+    home: &Path,
+) -> claude::Observation {
+    let mut o = native::observed(paths, ProviderId::Claude, home, s);
+    let sandboxed = crate::agent::sandbox_of(paths, &s.id).is_ok_and(|l| l.is_some());
+    if let Some(a) = o.attachment.clone().filter(|_| sandboxed) {
+        (o.pid, o.process_start) = (Some(a.pid), Some(a.process_start));
+    }
+    o
+}
 pub const COMMAND: &str = "/compact";
 /// A submitted compaction whose pane is idle again with no compaction reported after this long.
 const IDLE_UNOBSERVED_SECONDS: i64 = 120;
 /// Waiting attempts a typing mismatch may use before the operation fails.
 const MAX_TYPING_ATTEMPTS: u32 = 3;
-
-/// The account home's observation; a sandboxed session's live process is its recorded attachment.
-fn observed(
-    paths: &Paths,
-    session: &crate::catalog::Session,
-    home: &std::path::Path,
-) -> crate::provider::claude::Observation {
-    let mut o = crate::provider::claude::observe(
-        home,
-        &session.conversation_id,
-        session.attachment.as_ref(),
-    );
-    if let Some(a) = session.attachment.as_ref().filter(|a| {
-        o.availability != "running"
-            && crate::agent::sandboxed(paths, session)
-            && !crate::external::attachment_definitely_gone(a.pid, a.process_start)
-    }) {
-        o.availability = "running";
-        (o.pid, o.process_start, o.attachment) =
-            (Some(a.pid), Some(a.process_start), Some(a.clone()));
-    }
-    o
-}
 
 /// Admission for a Claude session: terminal input on, the exact process running in a verified
 /// HERDR pane. Returns the runtime key and the account home.

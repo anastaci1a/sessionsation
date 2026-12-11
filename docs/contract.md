@@ -2927,7 +2927,7 @@ and `writable` (`--run-as`, `--writable`); Claude terminal sessions only, else
 with the account allowlist read-only inside it, the validated writable
 set (`WRITABLE_REFUSED`).
 
-An unusable `agent.json` is `SANDBOX_UNPREPARED`. Its `.credentials.json` links into a read-only mirror of the account
+An unusable `agent.json` or a missing input is `SANDBOX_UNPREPARED`. Its `.credentials.json` links into a read-only mirror of the account
 login without refresh token, which the supervisor keeps current.
 
 The sandbox joins the session's own network namespace, refused unless the host's raw
@@ -2943,6 +2943,8 @@ Root never opens a path below a session home: reads (observe, resume lookup) run
 inside the session's sandbox view without network (`AGENT_IO_TIMEOUT` after 5 s,
 `AGENT_IO_CAP` past 1 MiB, 16 MiB for transcripts). Every agent process is recorded in
 `attest.json` before it runs; the sandbox launcher is the only path to the agent uid.
+
+A sandboxed session runs while its attested launch sandbox lives; `stop` SIGKILLs it, `archive` refuses.
 
 The agent CLI (`SESSIONSATION_AGENT_SOCKET`) forwards argv and stdio to the supervisor,
 which attributes it from the kernel peer. It runs only `capabilities`, `version`, `state

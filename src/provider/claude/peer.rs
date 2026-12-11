@@ -28,8 +28,12 @@ pub fn settings_file(home: &Path) -> PathBuf {
 }
 
 pub(crate) fn read_settings(home: &Path) -> Result<Option<Map<String, Value>>> {
-    let path = settings_file(home);
-    let bytes = match fs::read(&path) {
+    read_object(&settings_file(home), "valid JSON")
+}
+/// A settings file's JSON object (None: no file; blank: empty); `SETTINGS_INVALID` names what
+/// it is not (`expected`). Every provider's settings are read this way.
+pub(crate) fn read_object(path: &Path, expected: &str) -> Result<Option<Map<String, Value>>> {
+    let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).context("SETTINGS_UNREADABLE"),
@@ -38,9 +42,8 @@ pub(crate) fn read_settings(home: &Path) -> Result<Option<Map<String, Value>>> {
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(Some(Map::new()));
     }
-    match serde_json::from_slice::<Value>(&bytes)
-        .context("SETTINGS_INVALID: settings.json is not valid JSON")?
-    {
+    let invalid = || format!("SETTINGS_INVALID: settings.json is not {expected}");
+    match serde_json::from_slice::<Value>(&bytes).with_context(invalid)? {
         Value::Object(map) => Ok(Some(map)),
         _ => bail!("SETTINGS_INVALID: settings.json is not a JSON object"),
     }
