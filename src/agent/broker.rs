@@ -38,7 +38,8 @@ enum Api {
         command: C,
     },
 }
-/// The closed allowlist: reads of the caller's own session, sends, caller, exec and append.
+/// The closed allowlist: reads of the caller's own session, sends (to itself or its Space's lead,
+/// checked at the send), its own `compact --when-idle`, caller and exec.
 /// Everything else (launch, accounts, global flags, other sessions) is `FORBIDDEN_FOR_ROLE`.
 pub fn admit(argv: &[String], session: &str) -> Result<()> {
     let Ok(Forwarded {
@@ -50,7 +51,7 @@ pub fn admit(argv: &[String], session: &str) -> Result<()> {
     let own = |s: &str| s == session;
     let ok = match &command {
         C::Capabilities | C::Version | C::Send | C::Caller { .. } => true,
-        C::Exec { .. } | C::Append { .. } => true,
+        C::Exec { .. } => true,
         C::State { watch, cached, .. } => !watch && *cached,
         C::Observe { session, .. } | C::Answer { session, .. } => own(session),
         C::Session {
@@ -58,6 +59,15 @@ pub fn admit(argv: &[String], session: &str) -> Result<()> {
             action: None,
             ..
         } => own(s),
+        C::Session {
+            action:
+                Some(crate::api::SessionAction::Compact {
+                    session,
+                    when_idle: true,
+                    ..
+                }),
+            ..
+        } => own(session),
         C::Events {
             session: Some(s),
             wait,

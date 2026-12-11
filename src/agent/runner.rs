@@ -1,39 +1,36 @@
-//! Root runner and writer (contract 1.77.0). `api exec --target KEY -- ARGS` runs a script from
-//! a manifest-pinned tree as root for the attested caller (`GATED_RUN_OWNER_SESSION`), with the
-//! caller's descriptors; `api append --target KEY` appends one checked, stamped row to a root
-//! table. Both tables are root's (`<root>/runner/{targets,append}.json`); absent ⇒
-//! `RUNNER_UNPREPARED`. Arguments are tokens, never paths: no `/` is accepted.
+//! Root runner (contract 1.77.0, reworked in 2.0.0). `api exec --target KEY -- ARGS`
+//! runs a root-owned program for the attested caller: one regex per argument (whole-argument
+//! match), cleared environment, own process group with a timeout, a rate limit per calling
+//! session and target. The table is root's (`<root>/runner/targets.json`); absent ⇒
+//! `RUNNER_UNPREPARED`.
 use crate::paths::Paths;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    os::{fd::AsRawFd as _, unix::fs::MetadataExt},
+    path::PathBuf,
+};
 
 #[derive(Deserialize)]
 struct Target {
     path: PathBuf,
-    /// `<sha256>  <relative path>` lines; the tree is `tree-<sha256 of this file>`.
-    manifest: PathBuf,
+    /// One regex per positional argument (the count must match); `ci` takes its own tokens.
     #[serde(default)]
-    lead_only: bool,
-    /// Each argument equals one entry, or starts with one ending in `*`.
-    #[serde(default)]
-    allow: Vec<String>,
+    args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// `<sha256>  <relative path>` lines; the tree is `tree-<sha256 of this file>`. Optional
+    /// only when `path` and every ancestor are root-owned and not group/other-writable.
+    #[serde(default)]
+    manifest: Option<PathBuf>,
+    #[serde(default)]
+    timeout_s: Option<u64>,
+    #[serde(default)]
+    per_hour: Option<u32>,
     #[serde(flatten)]
     ci: Ci,
-}
-#[derive(Deserialize)]
-struct Table {
-    file: PathBuf,
-    #[serde(default)]
-    jsonl: bool,
-    max_bytes: usize,
-    columns: usize,
-    /// Allowed first-column values (kinds) and the column that must be the caller's name.
-    kinds: Vec<String>,
-    own_name: usize,
 }
 fn load<T: serde::de::DeserializeOwned>(paths: &Paths, name: &str, key: &str) -> Result<T> {
     let all: BTreeMap<String, Value> = super::read_root_json(&paths.root.join("runner").join(name))
@@ -43,18 +40,49 @@ fn load<T: serde::de::DeserializeOwned>(paths: &Paths, name: &str, key: &str) ->
         .with_context(|| format!("RUNNER_REFUSED: unknown target {key}"))?;
     serde_json::from_value(v.clone()).context("RUNNER_UNPREPARED: bad table entry")
 }
-/// A forwarded token: `[A-Za-z0-9_.:@=,+-]`, 1-128 characters, never a path.
-pub fn token_ok(t: &str) -> bool {
-    (1..=128).contains(&t.len())
-        && t.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.:@=,+-".contains(&b))
+/// Each argument matches its pattern as a whole (`^(?:re)$`, whatever anchors it has); `ci`
+/// takes `<sha>` or `receipt <run> <sha>`, tokens of `[A-Za-z0-9_.:@=,+-]`.
+fn check_args(t: &Target, key: &str, args: &[String]) -> Result<()> {
+    let patterns: Vec<&str> = match key {
+        "ci" => vec![r"[A-Za-z0-9_.:@=,+-]{1,128}"; args.len()],
+        _ => t.args.iter().map(String::as_str).collect(),
+    };
+    ensure!(
+        patterns.len() == args.len(),
+        "RUNNER_REFUSED: {key} takes {} arguments",
+        patterns.len()
+    );
+    for (a, re) in args.iter().zip(patterns) {
+        let re = regex::Regex::new(&format!("^(?:{re})$"))
+            .map_err(|_| anyhow::anyhow!("RUNNER_UNPREPARED: bad argument pattern"))?;
+        ensure!(re.is_match(a), "RUNNER_REFUSED: argument {a:?}");
+    }
+    Ok(())
 }
-fn allowed(allow: &[String], arg: &str) -> bool {
-    token_ok(arg)
-        && allow.iter().any(|a| match a.strip_suffix('*') {
-            Some(prefix) => arg.starts_with(prefix),
-            None => a == arg,
-        })
+/// `path` is a regular file, and it and every ancestor directory are root-owned and not
+/// group/other-writable, with no symlink anywhere (the stand-in for a pinned manifest).
+fn root_owned_chain(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let bad = || {
+        anyhow::anyhow!(
+            "RUNNER_UNPREPARED: {} is not a root-owned path",
+            path.display()
+        )
+    };
+    ensure!(path.is_absolute(), "RUNNER_UNPREPARED: relative program");
+    let mut at = PathBuf::new();
+    let total = path.components().count();
+    for (i, part) in path.components().enumerate() {
+        at.push(part);
+        let m = std::fs::symlink_metadata(&at).map_err(|_| bad())?;
+        let typed = if i + 1 == total {
+            m.is_file()
+        } else {
+            m.is_dir()
+        };
+        ensure!(typed && m.uid() == 0 && m.mode() & 0o022 == 0, bad());
+    }
+    Ok(())
 }
 /// Every file of the pinned tree still hashes as its manifest says, and `program` is one of
 /// them (the file executed is a pinned one).
@@ -95,92 +123,69 @@ fn verify_tree(manifest: &std::path::Path, program: &std::path::Path) -> Result<
 pub fn exec(paths: &Paths, key: &str, args: &[String]) -> Result<Value> {
     let t: Target = load(paths, "targets.json", key)?;
     let caller = super::caller(paths, None, None)?;
-    ensure!(
-        !t.lead_only || caller["lead"] == true,
-        "FORBIDDEN_FOR_ROLE: {key} is LEAD's"
-    );
-    ensure!(
-        caller["role"] != "unknown",
-        "FORBIDDEN_FOR_ROLE: unknown caller"
-    );
-    for a in args {
-        ensure!(allowed(&t.allow, a), "RUNNER_REFUSED: argument {a:?}");
+    let session = caller["session"]
+        .as_str()
+        .context("FORBIDDEN_FOR_ROLE: unknown caller")?;
+    check_args(&t, key, args)?;
+    match &t.manifest {
+        Some(m) => verify_tree(m, &t.path)?,
+        None => root_owned_chain(&t.path)?,
     }
-    verify_tree(&t.manifest, &t.path)?;
+    rate_limit(paths, session, key, t.per_hour.unwrap_or(30))?;
     if key == "ci" {
         return ci(paths, &t, args);
     }
-    let status = std::process::Command::new(&t.path)
+    let name = crate::catalog::find(paths, session)?.name;
+    use std::os::unix::process::CommandExt as _;
+    let mut command = std::process::Command::new(&t.path);
+    command
         .args(args)
         .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .envs(&t.env)
-        .env(
-            "GATED_RUN_OWNER_SESSION",
-            caller["session"].as_str().unwrap_or(""),
-        )
+        .env("GATED_RUN_OWNER_SESSION", session)
+        .env("GATED_RUN_OWNER_NAME", name)
         .env(
             "GATED_RUN_STATE_DIR",
             paths.root.join("runner").join("state"),
         )
-        .status()
-        .context("RUNNER_UNPREPARED: target")?;
-    Ok(json!({"target":key,"status":status.code()}))
+        .current_dir("/")
+        .stdin(std::process::Stdio::null())
+        .process_group(0);
+    crate::background::no_inherited_fds(&mut command);
+    let mut child = command.spawn().context("RUNNER_UNPREPARED: target")?;
+    let pidfd = crate::proc::identity::Pidfd::open(child.id());
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(t.timeout_s.unwrap_or(60).clamp(1, 600));
+    let done = pidfd
+        .map_err(Into::into)
+        .and_then(|fd| super::io::wait_ready(fd.as_raw_fd(), libc::POLLIN, deadline));
+    if done.is_err() {
+        // SAFETY: kill of the child's own process group (it leads it).
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        let _ = child.wait();
+        bail!("RUNNER_TIMEOUT: {key} ran past its timeout");
+    }
+    Ok(json!({"target":key,"status":child.wait()?.code()}))
 }
-
-pub fn append(paths: &Paths, key: &str) -> Result<Value> {
-    use std::io::{Read as _, Write as _};
-    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-    let t: Table = load(paths, "append.json", key)
-        .map_err(|e| anyhow::anyhow!("APPEND_UNKNOWN_TARGET: {e:#}"))?;
-    let caller = super::caller(paths, None, None)?;
-    let session = caller["session"]
-        .as_str()
-        .context("APPEND_REFUSED: no session")?;
-    let name = crate::catalog::find(paths, session)?.name;
-    let mut row = String::new();
-    std::io::stdin()
-        .take(t.max_bytes as u64 + 2)
-        .read_to_string(&mut row)?;
-    let row = row.strip_suffix('\n').unwrap_or(&row);
-    ensure!(row.len() <= t.max_bytes, "APPEND_REFUSED: row too long");
-    let bad = |c: char| (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}');
-    ensure!(!row.chars().any(bad), "APPEND_REFUSED: control characters");
-    let cols: Vec<String> = match t.jsonl {
-        true => serde_json::from_str(row).context("APPEND_REFUSED: not a JSON array")?,
-        false => row.split('\t').map(str::to_owned).collect(),
-    };
-    ensure!(
-        cols.len() == t.columns,
-        "APPEND_REFUSED: {} columns",
-        t.columns
-    );
-    ensure!(t.kinds.contains(&cols[0]), "APPEND_REFUSED: kind");
-    ensure!(
-        cols.get(t.own_name) == Some(&name),
-        "APPEND_REFUSED: own_name"
-    );
-    let mut all = cols;
-    all.extend([
-        session.to_owned(),
-        caller["uid"].to_string(),
-        crate::timing::now().to_string(),
-    ]);
-    let line = match t.jsonl {
-        true => serde_json::to_string(&all)?,
-        false => all.join("\t"),
-    };
-    let m = std::fs::symlink_metadata(&t.file).context("APPEND_REFUSED: table file")?;
-    ensure!(
-        m.is_file() && m.uid() == 0,
-        "APPEND_REFUSED: not a root file"
-    );
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&t.file)?;
-    fs2::FileExt::lock_exclusive(&f)?;
-    f.write_all(format!("{line}\n").as_bytes())?;
-    Ok(json!({"appended":true,"target":key}))
+/// At most `per_hour` runs of `key` per calling session in any hour (`runner/state`).
+fn rate_limit(paths: &Paths, session: &str, key: &str, per_hour: u32) -> Result<()> {
+    let dir = paths.root.join("runner").join("state");
+    crate::paths::private_dir(&dir)?;
+    let file = dir.join(format!(
+        "rate-{}.json",
+        &crate::generation::hex(format!("{session}\0{key}"))[..24]
+    ));
+    crate::record::edit(&file, |runs: &mut Vec<i64>| {
+        let now = crate::timing::now();
+        runs.retain(|at| now - at < 3600);
+        ensure!(
+            runs.len() < per_hour as usize,
+            "RUNNER_RATE_LIMITED: {key} ran {per_hour} times in the last hour for this session (retry later)"
+        );
+        runs.push(now);
+        Ok(())
+    })
 }
 
 // --------------------------------------------------------------------------- CI gate

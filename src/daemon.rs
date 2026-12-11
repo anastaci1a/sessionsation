@@ -290,19 +290,7 @@ pub(crate) fn account_usage(
 
 pub fn status(paths: &Paths, state: &State, config: &Config, version: &str) -> Value {
     let at = now();
-    let (tagged, untagged): (Vec<_>, Vec<_>) = state
-        .ordered()
-        .into_iter()
-        .partition(|a| a.run_as.is_some());
-    // Contract 1.77.0: an agent account is never read by root; it gets only its registry facts.
-    let confined: Vec<_> = tagged
-        .into_iter()
-        .map(|a| {
-            json!({"name":a.name,"id":a.key(),"provider":a.provider,"display_name":a.display_name,
-        "order":a.order,"enabled":a.enabled,"run_as":a.run_as,"confined":true})
-        })
-        .collect();
-    let accounts: Vec<_> = untagged.into_iter().map(|a| {
+    let accounts: Vec<_> = state.ordered().into_iter().map(|a| {
         let (mut usage, fresh, usage_state) = account_usage(paths, a, config, at);
         // Contract 1.62.0 (SM8): one meter shape for every provider.
         usage["meter"] = crate::provider::usage_meter::of(a.provider, &usage, at, config.stale_seconds);
@@ -331,7 +319,7 @@ pub fn status(paths: &Paths, state: &State, config: &Config, version: &str) -> V
         "readiness":{"ready":false,"code":"NATIVE_HANDOFF_UNVERIFIED","detail":"Native handoff compatibility gates have not passed. See docs/COMPATIBILITY.md."},
         "automatic_switch_preferences":state.automatic_switching,
         "automatic_start_preferences":state.automatic_start,
-        "accounts":accounts,"confined_accounts":confined,"sessions":sessions,"settings":config,"observed_at":at})
+        "accounts":accounts,"sessions":sessions,"settings":config,"observed_at":at})
 }
 
 async fn poll(name: String, rpc: Rpc, home: std::path::PathBuf) -> Poll {
@@ -464,10 +452,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
     // Keep every enrolled Codex account's app-server on a deliberately selected
     // release; a running updater exits at its next check (no restart needed).
     for (name, account) in &state.accounts {
-        if !ops::facts(account.provider).supervised
-            || account.deletion_id.is_some()
-            || account.run_as.is_some()
-        {
+        if !ops::facts(account.provider).supervised || account.deletion_id.is_some() {
             continue;
         }
         let pinned = paths.account(name).and_then(|home| {
@@ -580,6 +565,8 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let mut pending = BTreeSet::new();
     let mut last_poll = BTreeMap::<String, i64>::new();
     let mut last_sender_sweep = 0i64;
+    let mut last_mirror_sync = 0i64;
+    let mirror_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (poll_tx, mut polls) = mpsc::channel::<Poll>(64);
     let (claude_tx, mut claude_polls) = mpsc::channel::<ClaudePoll>(64);
     let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -776,13 +763,6 @@ pub async fn serve(paths: Paths) -> Result<()> {
                             if let Some(owner) = state.accounts.values().find(|a| a.provider == provider && a.display_name.as_deref() == Some(name)) { bail!("ACCOUNT_NAME_EXISTS: '{name}' is the display name of {}:{}; names and display names are unique per provider", owner.provider, owner.name); }
                             let key = crate::model::account_key(provider,name);
                             let config_dir = params["config_dir"].as_str().map(std::path::PathBuf::from);
-                            // Contract 1.77.0: a dedicated agent account, its home made by the agent.
-                            if let Some(user) = params["run_as"].as_str() {
-                                let account = crate::agent::enroll(&paths, provider, name, config_dir.as_deref(), user)?;
-                                state.insert_account(account); store.save(&state,now(),"account_added",name)?;
-                                return Ok(json!({"name":name,"provider":provider,"account_id":format!("{provider}:{name}"),"run_as":user,"confined":true,
-                                    "login":{"action":"exec","interactive":true,"command":["sessionsation","account","login",format!("{provider}:{name}")]}}));
-                            }
                             let enrollment = ops::facts(provider).enrollment;
                             if let Enrollment::ManagedHome { create_home, auth_report } = enrollment {
                                 ensure!(config_dir.is_none(), "INVALID_ARGUMENT: --config-dir is only supported for claude accounts");
@@ -1075,7 +1055,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                             let account = named(&state,params)?;
                             ops::require(ops::facts(account.provider).adopts_config_dir, format_args!("{} accounts do not support managed-home", account.provider))?;
                             ensure!(account.deletion_id.is_none(),"ACCOUNT_DELETION_IN_PROGRESS");
-                            let adopted = crate::provider::resolve::adopted(account)?.map(std::path::Path::to_path_buf);
+                            let adopted = crate::provider::resolve::adopted(account).map(std::path::Path::to_path_buf);
                             let previous = crate::provider::claude::check_managed_home(&paths,&config,name,adopted.as_deref()).await?;
                             let home = crate::provider::claude::default_home(&paths,name)?;
                             let Some(previous) = previous else {
@@ -1180,6 +1160,17 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 }
             }
             _ = interval.tick() => {
+                // Contract 2.0.0: sandboxed sessions' credentials mirrors follow their account (at most every 30 s).
+                if now() - last_mirror_sync >= 15 && !mirror_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    last_mirror_sync = now();
+                    let (owned, busy, curl) = (paths.clone(), mirror_busy.clone(), config.curl_binary.clone());
+                    tokio::spawn(async move {
+                        if let Ok(Some(user)) = crate::agent::table(&owned).map(|t| t.and_then(|t| t.user().ok())) {
+                            crate::agent::mirror::tick(&owned, &crate::provider::claude::oauth::Client::new(curl), user.gid).await;
+                        }
+                        busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
                 if now() - last_sender_sweep >= 60 {
                     last_sender_sweep = now();
                     // Contract 1.77.0: namespaces of ended agent sessions go away.
@@ -1192,7 +1183,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 }
                 for a in state.accounts.values() {
                     let akey = a.key();
-                    if !a.enabled || a.run_as.is_some() || pending.contains(&akey) { continue; }
+                    if !a.enabled || pending.contains(&akey) { continue; }
                     if crate::provider::native::is_native(a.provider) {
                         // Auth status only: Claude usage comes from its statusline and
                         // Gemini has none; never a model request or a Codex worker.

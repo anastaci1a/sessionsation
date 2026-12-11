@@ -1,4 +1,4 @@
-//! Network namespaces for tagged sessions and account logins (host step H9). Each gets a veth
+//! Network namespaces for sandboxed sessions (host step H9). Each gets a veth
 //! pair `sxa<8 hex>` (host) / `sxb<8 hex>` (inside) on a /30 of 10.200.0.0/16, created down,
 //! IPv6 disabled on both ends, then up; its own loopback; NAT out by the host rules (H8).
 //! Filtering is the host's `raw` chain `AGENT-NET` (both families), checked here against the
@@ -15,9 +15,6 @@ pub struct Config {}
 
 pub fn session_name(id: &str) -> String {
     format!("ssn-{}", &crate::generation::hex(id)[..8])
-}
-pub fn account_name(key: &str) -> String {
-    format!("ssn-acct-{}", &crate::generation::hex(key)[..8])
 }
 fn run(tool_name: &str, args: &[&str]) -> Result<String> {
     let out = std::process::Command::new(tool(tool_name))
@@ -65,7 +62,7 @@ pub fn rules_ok() -> Result<()> {
         let found: Vec<String> = rules.lines().map(words).filter(|l| !l.is_empty()).collect();
         ensure!(
             found == chain.iter().map(|l| words(l)).collect::<Vec<_>>(),
-            "RUN_AS_UNPREPARED: {family} raw AGENT-NET is not the expected chain (H8)"
+            "SANDBOX_UNPREPARED: {family} raw AGENT-NET is not the expected chain (H8)"
         );
         // Before both exact ingress jumps, PREROUTING may only hold the unconditional
         // `-A PREROUTING -j DROP`: any other rule (a match, a verdict, a jump or a goto) is an
@@ -86,13 +83,13 @@ pub fn rules_ok() -> Result<()> {
                 Some(i) => drop(want.remove(i)),
                 None => ensure!(
                     r == "-A PREROUTING -j DROP",
-                    "RUN_AS_UNPREPARED: {family} raw PREROUTING transfers control before AGENT-NET: {r}"
+                    "SANDBOX_UNPREPARED: {family} raw PREROUTING transfers control before AGENT-NET: {r}"
                 ),
             }
         }
         ensure!(
             want.is_empty(),
-            "RUN_AS_UNPREPARED: no {family} raw PREROUTING AGENT-NET jump (H8)"
+            "SANDBOX_UNPREPARED: no {family} raw PREROUTING AGENT-NET jump (H8)"
         );
     }
     Ok(())
@@ -108,7 +105,7 @@ fn allocations(paths: &Paths) -> std::path::PathBuf {
 pub fn up(paths: &Paths, table: &Table, name: &str) -> Result<String> {
     ensure!(
         table.netns.is_some(),
-        "RUN_AS_UNPREPARED: no per-session network (H9)"
+        "SANDBOX_UNPREPARED: no per-session network (H9)"
     );
     rules_ok()?;
     let k = crate::record::edit(
@@ -205,11 +202,7 @@ pub fn reconcile(paths: &Paths) {
         );
     }
     for name in names {
-        if name.starts_with("ssn-")
-            && !name.starts_with("ssn-acct-")
-            && !live.contains(&name)
-            && !young(&name)
-        {
+        if name.starts_with("ssn-") && !live.contains(&name) && !young(&name) {
             down(paths, &name);
         }
     }

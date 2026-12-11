@@ -187,7 +187,6 @@
     "version": 1
   },
   "agent_custody": {
-    "account_field": "run_as",
     "agent_io": {
       "caps": {
         "default": 1048576,
@@ -197,6 +196,7 @@
       "network": false,
       "timeout_s": 5
     },
+    "allowlist_access": "read_only",
     "broker": {
       "allowed": [
         "capabilities",
@@ -205,7 +205,6 @@
         "caller",
         "send",
         "exec",
-        "append",
         "observe (own)",
         "session (own)",
         "events (own, no wait)",
@@ -215,6 +214,15 @@
       "fd_passing": true,
       "socket": "<runtime>/agent/socket/control.sock"
     },
+    "caller_fields": [
+      "uid",
+      "pid",
+      "process_start",
+      "session",
+      "via",
+      "sandboxed",
+      "lead"
+    ],
     "ci_gate": [
       "isolated_repo",
       "composed_tree",
@@ -229,20 +237,20 @@
     "commands": [
       "caller",
       "exec",
-      "append",
       "lead-rebind",
-      "sandbox-exec",
-      "account add --run-as",
-      "account login"
+      "sandbox-exec"
     ],
+    "credentials_mirror": {
+      "refresh_token": false,
+      "renew_ahead_s": 600,
+      "sync_interval_s": 15,
+      "transport": "read_only_directory_bind"
+    },
     "errors": [
-      "RUN_AS_UNPREPARED",
-      "RUN_AS_MISMATCH",
-      "RUN_AS_REQUIRED",
+      "SANDBOX_UNPREPARED",
       "RUN_AS_UNSUPPORTED",
       "WRITABLE_REFUSED",
       "SANDBOX_FAILED",
-      "TAGGED_HOME_CONFINED",
       "AGENT_IO_TIMEOUT",
       "AGENT_IO_CAP",
       "FORBIDDEN_FOR_ROLE",
@@ -250,13 +258,26 @@
       "PID_MISMATCH",
       "RUNNER_UNPREPARED",
       "RUNNER_REFUSED",
-      "APPEND_UNKNOWN_TARGET",
-      "APPEND_REFUSED",
+      "RUNNER_TIMEOUT",
+      "RUNNER_RATE_LIMITED",
       "CI_RECEIPT_REFUSED",
       "PROVIDER_INSTALL_UNLISTED",
-      "ACCOUNT_NAME_COLLISION",
       "LEAD_REBIND_REFUSED"
     ],
+    "exec": {
+      "args": "regex_per_argument",
+      "env": [
+        "PATH",
+        "GATED_RUN_OWNER_SESSION",
+        "GATED_RUN_OWNER_NAME",
+        "GATED_RUN_STATE_DIR"
+      ],
+      "per_hour_default": 30,
+      "timeout_s": {
+        "default": 60,
+        "max": 600
+      }
+    },
     "hook_ingest": {
       "line_max": 4096,
       "pending_max": 1048576,
@@ -270,14 +291,11 @@
       "claude"
     ],
     "lead_rebind": [
-      "session",
-      "reserve"
+      "session"
     ],
-    "login_network": "account_netns",
     "network": "per_session_netns+raw_prerouting",
     "per_account_allowlist": {
       "claude": [
-        ".credentials.json",
         "settings.json",
         "statsig/",
         "commands/",
@@ -291,15 +309,13 @@
       ]
     },
     "read_model": "read_as_agent",
-    "registry": "registry/agent-accounts.json",
     "seccomp": {
       "clone3": "ENOSYS",
       "mount_family": "EPERM",
       "namespaces": "EPERM"
     },
     "session_home": "inverted",
-    "table": "agent.json",
-    "tagged_state_fields": "confined_only"
+    "table": "agent.json"
   },
   "auto_recover": {
     "abandon": "abandon-operation",

@@ -499,7 +499,7 @@ fn ingest_file(
 fn claude_homes(paths: &Paths) -> Vec<PathBuf> {
     let enrolled = super::claude::enrolled(paths).unwrap_or_default();
     let mut homes: Vec<PathBuf> = enrolled.into_iter().map(|a| a.home).collect();
-    // Contract 1.77.0: tagged sessions' hook lines arrive through their pipes.
+    // Contract 1.77.0: sandboxed sessions' hook lines arrive through their pipes.
     homes.extend(crate::agent::drain_hooks(paths));
     homes
 }

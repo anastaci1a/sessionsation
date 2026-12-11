@@ -1,15 +1,17 @@
-//! Agent custody (contract 1.77.0). A tagged account (`run_as`) runs as the agent uid inside
-//! a sandbox; root reaches its home only through [`io`] (READ-AS-AGENT), and every agent
-//! process is recorded in `attest.json` before it runs. Inert while `<root>/agent.json` is
-//! absent: no socket, no sandbox, untagged accounts unchanged.
+//! Agent custody (contract 1.77.0; generic since 2.0.0). A launch with `run_as` runs the
+//! session as the agent uid inside a sandbox, on any account; root reaches the session's
+//! home only through [`io`] (READ-AS-AGENT), and every agent process is recorded in
+//! `attest.json` before it runs. Inert while `<root>/agent.json` is absent: no socket, no
+//! sandbox.
 pub mod broker;
 pub mod io;
+pub mod mirror;
 pub mod netns;
 pub mod runner;
 pub mod sandbox;
 pub mod workflow;
 
-use crate::paths::Paths;
+use crate::{paths::Paths, provider::claude::oauth};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,9 +24,6 @@ use std::{
 };
 
 pub const TABLE: &str = "agent.json";
-/// Tagged accounts live only here (root 600); `registry.db` never holds them, so a release
-/// before 1.77 does not know they exist.
-pub const AGENT_ACCOUNTS: &str = "registry/agent-accounts.json";
 /// Root-owned `.claude.json` seed, bound read-only into each sandbox and copied by `launch-prep`.
 pub const TEMPLATE: &str = "templates/claude-config.json";
 const DEFAULT_HOME: &str = "/mnt/disk1/appdata/agent-home";
@@ -52,7 +51,7 @@ pub struct Table {
     pub space_policy: BTreeMap<String, SpacePolicy>,
     #[serde(default)]
     pub provider_installs: Vec<Install>,
-    /// Per-session network namespaces (host step H9); absent ⇒ tagged sessions refuse to start.
+    /// Per-session network namespaces (host step H9); absent ⇒ sandboxed sessions refuse to start.
     #[serde(default)]
     pub netns: Option<netns::Config>,
 }
@@ -70,15 +69,9 @@ fn one() -> usize {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpacePolicy {
     pub space_id: String,
-    pub lead_account: String,
+    /// The Space's lead session: a routing target for sandboxed callers (`api caller` `lead`).
     #[serde(default)]
     pub lead_session: Option<String>,
-    /// `lead-rebind --reserve`: the next root launch on `lead_account` here becomes LEAD
-    /// (`reserved_by` names that launch's request until its session exists).
-    #[serde(default)]
-    pub reserved: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reserved_by: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Install {
@@ -92,7 +85,7 @@ pub fn table(paths: &Paths) -> Result<Option<Table>> {
     if std::fs::symlink_metadata(&path).is_err() {
         return Ok(None);
     }
-    Ok(Some(read_root_json(&path).context("RUN_AS_UNPREPARED")?))
+    Ok(Some(read_root_json(&path).context("SANDBOX_UNPREPARED")?))
 }
 /// A root-owned 0600 JSON table (agent.json, runner tables), at most 1 MiB.
 pub(crate) fn read_root_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -106,7 +99,7 @@ pub(crate) fn read_root_json<T: serde::de::DeserializeOwned>(path: &Path) -> Res
     Ok(serde_json::from_reader(f.take(1 << 20))?)
 }
 pub fn required(paths: &Paths) -> Result<Table> {
-    table(paths)?.context("RUN_AS_UNPREPARED: no agent.json")
+    table(paths)?.context("SANDBOX_UNPREPARED: no agent.json")
 }
 /// The table and its checked agent principal.
 pub fn principal(paths: &Paths) -> Result<(Table, User)> {
@@ -141,27 +134,30 @@ impl Table {
         let (uid, gid) = match (self.uid, self.gid, pw) {
             (Some(u), Some(g), _) => (u, g),
             (_, _, Some(ids)) => ids,
-            _ => bail!("RUN_AS_UNPREPARED: unknown agent user {}", self.agent_user),
+            _ => bail!("SANDBOX_UNPREPARED: unknown agent user {}", self.agent_user),
         };
-        ensure!(uid >= 1000, "RUN_AS_UNPREPARED: agent uid below 1000");
+        ensure!(uid >= 1000, "SANDBOX_UNPREPARED: agent uid below 1000");
         let docker = std::ffi::CString::new("docker")?;
         // SAFETY: getgrnam returns a static record or null; gr_mem is a null-terminated list.
         if let Some(gr) = unsafe { libc::getgrnam(docker.as_ptr()).as_ref() } {
-            ensure!(gr.gr_gid != gid, "RUN_AS_UNPREPARED: agent in group docker");
+            ensure!(
+                gr.gr_gid != gid,
+                "SANDBOX_UNPREPARED: agent in group docker"
+            );
             let mut member = gr.gr_mem;
             while !member.is_null() && !unsafe { *member }.is_null() {
                 ensure!(
                     unsafe { std::ffi::CStr::from_ptr(*member) }.to_bytes() != name.as_bytes(),
-                    "RUN_AS_UNPREPARED: agent in group docker"
+                    "SANDBOX_UNPREPARED: agent in group docker"
                 );
                 member = unsafe { member.add(1) };
             }
         }
         let home = self.home.clone().unwrap_or_else(|| DEFAULT_HOME.into());
-        let m = std::fs::symlink_metadata(&home).context("RUN_AS_UNPREPARED: agent-home")?;
+        let m = std::fs::symlink_metadata(&home).context("SANDBOX_UNPREPARED: agent-home")?;
         ensure!(
             m.is_dir() && m.uid() == uid && m.permissions().mode() & 0o7777 == 0o700,
-            "RUN_AS_UNPREPARED: agent-home must be an agent-owned 0700 directory"
+            "SANDBOX_UNPREPARED: agent-home must be an agent-owned 0700 directory"
         );
         Ok(User { uid, gid, home })
     }
@@ -187,8 +183,7 @@ impl RecordedPath {
         &self.0
     }
 }
-/// The home of a tagged account (`agent-home/claude/<name>`) or session
-/// (`agent-home/sessions/<id>`): reachable only through [`io`].
+/// The home of a sandboxed session (`agent-home/sessions/<id>`): reachable only through [`io`].
 #[derive(Clone, Debug)]
 pub struct ConfinedHome {
     base: RecordedPath,
@@ -213,7 +208,7 @@ impl ConfinedHome {
             extra: vec![],
         }
     }
-    /// The home of a tagged session: `base` plus the account allowlist bound into it.
+    /// The home of a sandboxed session: `base` plus the account allowlist bound into it.
     pub(crate) fn session(mut self, id: &str, extra: Vec<sandbox::Bind>) -> Self {
         self.session = Some(id.to_owned());
         self.extra = extra;
@@ -260,40 +255,17 @@ impl ConfinedHome {
         io::call(self, io::Op::Ensure, "", 0, Some(list.as_bytes())).map(drop)
     }
 }
-/// What a home resolver returns: a root path for an untagged account, or the confined home.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Home {
-    Path(PathBuf),
-    Confined(ConfinedHome),
-}
-impl Home {
-    pub fn path(self) -> Result<PathBuf> {
-        match self {
-            Home::Path(p) => Ok(p),
-            Home::Confined(c) => bail!(
-                "TAGGED_HOME_CONFINED: {} is an agent home; root does not open it",
-                c.base.display()
-            ),
-        }
-    }
-    pub fn confined(&self) -> Option<&ConfinedHome> {
-        match self {
-            Home::Confined(c) => Some(c),
-            Home::Path(_) => None,
-        }
-    }
-}
-
-/// A tagged session's home and its transcript (Claude `projects/*/<id>.jsonl`, Codex
-/// `sessions/**/rollout-*-<id>.jsonl`), found as the agent; None for an untagged session.
+/// A sandboxed session's home and its transcript (Claude `projects/*/<id>.jsonl`, Codex
+/// `sessions/**/rollout-*-<id>.jsonl`), found as the agent; None for an unsandboxed session.
 pub fn session_transcript(
     paths: &Paths,
     session: &crate::catalog::Session,
 ) -> Result<Option<(ConfinedHome, Option<String>)>> {
     use crate::provider::resolve;
-    let Some(account) = resolve::confined_of(paths, session)? else {
+    if !sandboxed(paths, session) {
         return Ok(None);
-    };
+    }
+    let account = resolve::account_of(paths, session)?;
     let home = resolve::session_home(paths, &session.id, &account)?;
     let glob = resolve::transcript_glob(account.provider, &session.conversation_id);
     let found = glob
@@ -337,20 +309,30 @@ pub fn validate_writable(table: &Table, user: &User, paths: &[PathBuf]) -> Resul
     Ok(())
 }
 
-/// The writable set of a tagged session: its launch request's `writable` plus the directory,
-/// re-validated at every start (a resume has the recorded directory only).
+/// Whether the session was launched with `run_as` (its launch receipt records it).
+pub fn sandboxed(paths: &Paths, session: &crate::catalog::Session) -> bool {
+    crate::launch::status(paths, &session.id).is_ok_and(|r| r.request.run_as.is_some())
+}
+/// The writable set of a sandboxed session (None: not sandboxed): its launch request's
+/// `writable` plus the directory, re-validated at every start (a resume has the recorded
+/// directory only).
 pub fn session_writable(
     paths: &Paths,
     session: &crate::catalog::Session,
     cwd: &Path,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Option<Vec<PathBuf>>> {
+    let Some(request) = crate::launch::status(paths, &session.id)
+        .ok()
+        .map(|r| r.request)
+        .filter(|r| r.run_as.is_some())
+    else {
+        return Ok(None);
+    };
     let (table, user) = principal(paths)?;
-    let mut set = crate::launch::status(paths, &session.id)
-        .map(|r| r.request.writable)
-        .unwrap_or_default();
+    let mut set = request.writable;
     set.push(cwd.to_path_buf());
     validate_writable(&table, &user, &set)?;
-    Ok(set)
+    Ok(Some(set))
 }
 
 /// The session's hook pipe `<runtime>/agent/spool/<id>/hooks` (root, 0666 so a writer opens it
@@ -391,11 +373,11 @@ fn open_receiver(pipe: &Path) -> Result<std::fs::File> {
 static RECEIVERS: std::sync::Mutex<BTreeMap<PathBuf, std::fs::File>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// Hook lines of one tagged session: at most this much per line (one atomic pipe write) and
+/// Hook lines of one sandboxed session: at most this much per line (one atomic pipe write) and
 /// this much accepted but not yet ingested.
 const HOOK_LINE_MAX: usize = 4096;
 const HOOK_PENDING_MAX: u64 = 1 << 20;
-/// Move each tagged session's hook lines from its pipe into a root-only journal: the session
+/// Move each sandboxed session's hook lines from its pipe into a root-only journal: the session
 /// is the pipe's (the receiver's fact), a line naming another conversation or over the line
 /// cap is dropped, and nothing is accepted past the pending cap. An agent can only add lines;
 /// accepted records are root's. Returns the journal homes the existing hook ingest reads.
@@ -458,75 +440,6 @@ fn drain_one(pipe: &Path, conversation: &str, home: &Path) -> Result<()> {
         }
     }
     crate::record::append(&file, &out)
-}
-
-/// `account add --run-as`: a dedicated agent account whose home is exactly
-/// `<agent-home>/<provider>/<name>` (never `accounts/`, so no shared-store link can apply),
-/// created as the agent; it starts logged out.
-pub fn enroll(
-    paths: &Paths,
-    provider: crate::provider::ProviderId,
-    name: &str,
-    dir: Option<&Path>,
-    run_as: &str,
-) -> Result<crate::model::Account> {
-    let (table, user) = principal(paths)?;
-    ensure!(
-        run_as == table.agent_user,
-        "RUN_AS_MISMATCH: the agent user is {}",
-        table.agent_user
-    );
-    crate::paths::validate_name(name)?;
-    let home = user.home.join(provider.as_str()).join(name);
-    ensure!(
-        dir == Some(home.as_path()),
-        "INVALID_CONFIG_DIR: an agent account's --config-dir is {}",
-        home.display()
-    );
-    let base = ConfinedHome::new(paths, RecordedPath::new(user.home.clone()), user);
-    base.ensure(&[&format!("{provider}/"), &format!("{provider}/{name}/")])?;
-    let mut a = crate::model::Account::with_provider(provider, name.into(), String::new());
-    a.config_home = Some(crate::provider::resolve::ConfigHome::adopt(home));
-    a.run_as = Some(run_as.into());
-    a.auth_required = true;
-    Ok(a)
-}
-
-/// `account login` of a tagged account: the provider's own login, as the agent, in a sandbox
-/// of that account's home joined to an account-level network namespace (never the host's),
-/// torn down afterwards. False for an untagged account.
-pub fn login(paths: &Paths, id: &crate::provider::AccountRef) -> Result<bool> {
-    use crate::provider::resolve;
-    let Some(account) = resolve::confined_account(paths, id.provider, &id.name)? else {
-        return Ok(false);
-    };
-    let (table, user) = principal(paths)?;
-    let home = resolve::home(paths, &account)?;
-    let home = home.confined().context("RUN_AS_UNPREPARED")?;
-    let install = table.install(id.provider)?;
-    let ns = netns::account_name(&account.key());
-    let mut plan = sandbox::Plan::new(&paths.root, "login", None, &user);
-    plan.bind(home.base.fs());
-    plan.pinned
-        .push((install.binary.clone(), install.sha256.clone()));
-    plan.netns = Some(netns::up(paths, &table, &ns)?);
-    let var = resolve::home_var(id.provider);
-    plan.env
-        .push((var.into(), home.base.fs().display().to_string()));
-    plan.cwd = home.base.fs().to_path_buf();
-    plan.argv = vec![install.binary.clone()];
-    plan.argv.extend(
-        crate::provider::resolve::login_args(id.provider)
-            .iter()
-            .map(PathBuf::from),
-    );
-    let status = plan.command().and_then(|mut c| Ok(c.status()?));
-    netns::down(paths, &ns);
-    ensure!(
-        status?.success(),
-        "LOGIN_FAILED: the provider login did not finish"
-    );
-    Ok(true)
 }
 
 // ------------------------------------------------------------------ attestation registry
@@ -625,9 +538,9 @@ pub(crate) fn ns_within(pid: u32, ancestor: u64) -> bool {
     false
 }
 
-/// `api caller [--pid P --start T]`: role from the uid (an agent forward is `agent` whatever
-/// its uid), session from `attest.json` or the catalog ancestry; `lead` only for uid 0 by
-/// ancestry on a policy's exact `lead_session`.
+/// `api caller [--pid P --start T]`: facts, not roles. `sandboxed`: the process is recorded in
+/// `attest.json` (or runs as the agent uid); `session`: the attested session, else the catalog
+/// ancestry; `lead`: that session is a policy Space's `lead_session`.
 pub fn caller(paths: &Paths, pid: Option<u32>, start: Option<u64>) -> Result<Value> {
     let pid = pid.unwrap_or_else(std::process::id);
     let stat = crate::proc::identity::stat(pid).context("PID_MISMATCH: no such process")?;
@@ -645,67 +558,85 @@ pub fn caller(paths: &Paths, pid: Option<u32>, start: Option<u64>) -> Result<Val
     let agent_uid = table(paths)?.and_then(|t| t.user().ok()).map(|u| u.uid);
     let sessions = crate::catalog::list(paths)?;
     let attested = attested_session(paths, pid);
-    let (role, via) = match (attested.is_some(), uid) {
-        (true, _) => ("agent", "attest"),
-        (false, 0) => ("root", "ancestry"),
-        (false, u) if Some(u) == agent_uid => ("agent", "none"),
-        _ => ("unknown", "none"),
+    let sandboxed = attested.is_some() || Some(uid) == agent_uid;
+    let (session, via) = match (&attested, sandboxed) {
+        (Some(s), _) => (Some(s.clone()), "attest"),
+        (None, true) => (None, "none"),
+        (None, false) => (
+            crate::caller_origin::session_of(paths, &sessions, pid).map(|s| s.id.clone()),
+            "ancestry",
+        ),
     };
-    let session = match role {
-        "agent" => attested.clone(),
-        "root" => crate::caller_origin::session_of(paths, &sessions, pid).map(|s| s.id.clone()),
-        _ => None,
-    };
-    let lead = role == "root"
-        && table(paths)?.is_some_and(|t| {
-            t.space_policy
-                .values()
-                .any(|p| p.lead_session.is_some() && p.lead_session == session)
-        });
+    let lead = table(paths)?.is_some_and(|t| {
+        t.space_policy
+            .values()
+            .any(|p| p.lead_session.is_some() && p.lead_session == session)
+    });
     Ok(
-        json!({"uid":uid,"pid":pid,"process_start":stat.start_time,"role":role,"session":session,
-        "via":session.as_ref().map(|_| via),"lead":lead}),
+        json!({"uid":uid,"pid":pid,"process_start":stat.start_time,"session":session,
+        "via":session.as_ref().map(|_| via),"sandboxed":sandboxed,"lead":lead}),
     )
 }
 
 /// `capabilities.agent_custody` (contract 1.77.0).
 pub fn capability() -> Value {
-    json!({"since_contract":"1.77.0","table":TABLE,"registry":AGENT_ACCOUNTS,"account_field":"run_as",
+    json!({"since_contract":"1.77.0","table":TABLE,
         "launch_fields":["run_as","writable"],"launch_providers":["claude"],
-        "commands":["caller","exec","append","lead-rebind","sandbox-exec","account add --run-as","account login"],
+        "commands":["caller","exec","lead-rebind","sandbox-exec"],
         "read_model":"read_as_agent","agent_io":{"caps":{"default":io::DEFAULT_CAP,"transcript":io::TRANSCRIPT_CAP},
             "timeout_s":io::TIMEOUT.as_secs(),"in_session_sandbox":true,"network":false},
-        "tagged_state_fields":"confined_only","session_home":"inverted","per_account_allowlist":{"claude":sandbox::CLAUDE_ALLOWLIST,"codex":sandbox::CODEX_ALLOWLIST},
-        "login_network":"account_netns","network":"per_session_netns+raw_prerouting",
+        "session_home":"inverted","per_account_allowlist":{"claude":sandbox::CLAUDE_ALLOWLIST,"codex":sandbox::CODEX_ALLOWLIST},
+        "allowlist_access":"read_only",
+        "credentials_mirror":{"transport":"read_only_directory_bind","refresh_token":false,"renew_ahead_s":oauth::RENEW_AHEAD_MS / 1000,"sync_interval_s":15},
+        "caller_fields":["uid","pid","process_start","session","via","sandboxed","lead"],
+        "exec":{"args":"regex_per_argument","timeout_s":{"default":60,"max":600},"per_hour_default":30,"env":["PATH","GATED_RUN_OWNER_SESSION","GATED_RUN_OWNER_NAME","GATED_RUN_STATE_DIR"]},
+        "network":"per_session_netns+raw_prerouting",
         "seccomp":{"clone3":"ENOSYS","namespaces":"EPERM","mount_family":"EPERM"},
         "hook_ingest":{"transport":"per_session_pipe","line_max":HOOK_LINE_MAX,"pending_max":HOOK_PENDING_MAX},
         "broker":{"socket":"<runtime>/agent/socket/control.sock","env":"SESSIONSATION_AGENT_SOCKET","fd_passing":true,
-            "allowed":["capabilities","version","state --cached","caller","send","exec","append","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
-        "lead_rebind":["session","reserve"],"ci_gate":["isolated_repo","composed_tree","blob_pinned","deploy_key_push","yaml_workflow","hosted_labels","no_secret_or_token_expressions","public_receipt","rechecked_every_call"],
-        "errors":["RUN_AS_UNPREPARED","RUN_AS_MISMATCH","RUN_AS_REQUIRED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",
-            "TAGGED_HOME_CONFINED","AGENT_IO_TIMEOUT","AGENT_IO_CAP","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
-            "RUNNER_UNPREPARED","RUNNER_REFUSED","APPEND_UNKNOWN_TARGET","APPEND_REFUSED","CI_RECEIPT_REFUSED","PROVIDER_INSTALL_UNLISTED",
-            "ACCOUNT_NAME_COLLISION","LEAD_REBIND_REFUSED"]})
+            "allowed":["capabilities","version","state --cached","caller","send","exec","observe (own)","session (own)","events (own, no wait)","answer (own)"]},
+        "lead_rebind":["session"],"ci_gate":["isolated_repo","composed_tree","blob_pinned","deploy_key_push","yaml_workflow","hosted_labels","no_secret_or_token_expressions","public_receipt","rechecked_every_call"],
+        "errors":["SANDBOX_UNPREPARED","RUN_AS_UNSUPPORTED","WRITABLE_REFUSED","SANDBOX_FAILED",
+            "AGENT_IO_TIMEOUT","AGENT_IO_CAP","FORBIDDEN_FOR_ROLE","BROKER_UNREACHABLE","PID_MISMATCH",
+            "RUNNER_UNPREPARED","RUNNER_REFUSED","RUNNER_TIMEOUT","RUNNER_RATE_LIMITED","CI_RECEIPT_REFUSED","PROVIDER_INSTALL_UNLISTED",
+            "LEAD_REBIND_REFUSED"]})
 }
 
 /// The agent→LEAD send sanitiser. When this process forwards an agent's `send` and the target
-/// is not a tagged (agent) session, the text keeps no escape sequence (CSI/OSC/single, which
+/// is not a sandboxed (agent) session, the text keeps no escape sequence (CSI/OSC/single, which
 /// covers the bracketed-paste markers), no C0 but newline and tab, no DEL or C1, and no line
 /// starts with `!` or `/` (shell and slash commands). The sender line is composed by
 /// sessionsation from the attested session, never taken from the body.
-pub fn sanitize_send(paths: &Paths, request: &mut Value) {
-    if attested_session(paths, std::process::id()).is_none() {
-        return;
-    }
+pub fn sanitize_send(paths: &Paths, request: &mut Value) -> Result<()> {
+    let Some(caller) = attested_session(paths, std::process::id()) else {
+        return Ok(());
+    };
+    // A sandboxed caller reaches only itself and its Space's lead session (a routing target).
+    let lead = crate::catalog::find(paths, &caller)
+        .ok()
+        .and_then(|s| s.space)
+        .and_then(|label| {
+            table(paths)
+                .ok()
+                .flatten()?
+                .space_policy
+                .get(&label)?
+                .lead_session
+                .clone()
+        });
+    let to = request["session_id"].as_str();
+    ensure!(
+        to.is_some() && (to == Some(caller.as_str()) || to == lead.as_deref()),
+        "FORBIDDEN_FOR_ROLE: a sandboxed session sends only to itself or its Space's lead"
+    );
     let target = request["session_id"]
         .as_str()
         .and_then(|s| crate::catalog::find(paths, s).ok());
-    let agent_target = target.is_some_and(|s| {
-        crate::provider::resolve::confined_of(paths, &s).is_ok_and(|a| a.is_some())
-    });
+    let agent_target = target.is_some_and(|s| sandboxed(paths, &s));
     if let (false, Some(text)) = (agent_target, request["text"].as_str()) {
         request["text"] = json!(sanitize(text));
     }
+    Ok(())
 }
 /// Repeated until stable, so the output holds the invariant: no line, after its leading
 /// whitespace, starts with `!` or `/`, and no control or escape is left.
@@ -768,103 +699,19 @@ pub(crate) fn envelope(e: &anyhow::Error) -> Value {
     json!({"api_version":1,"ok":false,"error":{"code":code,"message":text,"retryable":false}})
 }
 
-// ------------------------------------------------------------------- LEAD admission
+// ------------------------------------------------------------------- LEAD routing
 
-/// Admission of an untagged launch, resume or recovery into a policy Space: only
-/// `lead_account` and (resume/recovery) the exact `lead_session`; a fresh launch only by
-/// consuming a `lead-rebind --reserve` (journaled). Callers here are root by construction:
-/// the agent socket never forwards a launch.
-pub fn admit_untagged(
-    paths: &Paths,
-    space_id: Option<&str>,
-    account: &str,
-    resume_of: Option<&str>,
-    request_id: &str,
-) -> Result<()> {
-    let Some(mut table) = table(paths)? else {
-        return Ok(());
-    };
-    let Some((label, policy)) = table
-        .space_policy
-        .iter_mut()
-        .find(|(_, p)| Some(p.space_id.as_str()) == space_id)
-    else {
-        return Ok(());
-    };
-    ensure!(
-        policy.lead_account == account,
-        "RUN_AS_REQUIRED: only {} runs untagged in space {label}",
-        policy.lead_account
-    );
-    match resume_of {
-        Some(session) => ensure!(
-            policy.lead_session.as_deref() == Some(session),
-            "RUN_AS_REQUIRED: only the LEAD session resumes untagged in space {label}"
-        ),
-        None => {
-            ensure!(
-                policy.reserved
-                    && policy
-                        .reserved_by
-                        .as_deref()
-                        .is_none_or(|r| r == request_id),
-                "RUN_AS_REQUIRED: a fresh untagged launch in space {label} needs api lead-rebind --reserve"
-            );
-            policy.reserved_by = Some(request_id.to_owned());
-            store_table(paths, &table)?;
-        }
-    }
-    Ok(())
-}
-/// The launch that consumed a reservation now has its session: it becomes LEAD.
-pub fn bind_reserved(paths: &Paths, request_id: &str, session: &str) -> Result<()> {
-    let Some(mut table) = table(paths)? else {
-        return Ok(());
-    };
-    for (label, p) in table.space_policy.iter_mut() {
-        if p.reserved_by.as_deref() == Some(request_id) {
-            (p.reserved, p.reserved_by) = (false, None);
-            p.lead_session = Some(session.to_owned());
-            journal(
-                paths,
-                json!({"kind":"lead.rebound","space":label,"session":session,"via":"reserve"}),
-            )?;
-            return store_table(paths, &table);
-        }
-    }
-    Ok(())
-}
-/// `api lead-rebind --space LABEL (--session ID | --reserve)` (root only).
-/// `session` is the id of a live or stopped catalog session.
-pub fn lead_rebind(paths: &Paths, label: &str, session: Option<&str>) -> Result<Value> {
-    let session = match session {
-        Some(id) => {
-            let s = crate::catalog::find(paths, id)?;
-            let tagged = crate::provider::resolve::confined_of(paths, &s)?.is_some();
-            Some((s.id, format!("{}:{}", s.provider, s.account), tagged))
-        }
-        None => None,
-    };
+/// `api lead-rebind --space LABEL --session ID` (root only; no account check). `session` is
+/// the id of a live or stopped catalog session.
+pub fn lead_rebind(paths: &Paths, label: &str, session: &str) -> Result<Value> {
+    let id = crate::catalog::find(paths, session)?.id;
     let mut table = required(paths)?;
     let policy = table
         .space_policy
         .get_mut(label)
         .with_context(|| format!("LEAD_REBIND_REFUSED: no policy for space {label}"))?;
-    let entry = match session {
-        Some((id, account, tagged)) => {
-            ensure!(
-                account == policy.lead_account && !tagged,
-                "LEAD_REBIND_REFUSED: the session must be an untagged session on {}",
-                policy.lead_account
-            );
-            policy.lead_session = Some(id.clone());
-            json!({"kind":"lead.rebound","space":label,"session":id,"via":"session"})
-        }
-        None => {
-            (policy.reserved, policy.reserved_by) = (true, None);
-            json!({"kind":"lead.rebound","space":label,"session":null,"via":"reserve"})
-        }
-    };
+    policy.lead_session = Some(id.clone());
+    let entry = json!({"kind":"lead.rebound","space":label,"session":id});
     store_table(paths, &table)?;
     journal(paths, entry.clone())?;
     Ok(entry)

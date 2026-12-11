@@ -462,19 +462,12 @@ pub enum Command {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Contract 1.77.0: append one row (stdin) to a root table from `runner/append.json`.
-    Append {
-        #[arg(long)]
-        target: String,
-    },
-    /// Contract 1.77.0 (root): which session is LEAD of a policy Space.
+    /// Contract 1.77.0 (root): which session is the lead of a policy Space (routing target).
     LeadRebind {
         #[arg(long)]
         space: String,
-        #[arg(long, conflicts_with = "reserve", required_unless_present = "reserve")]
-        session: Option<String>,
         #[arg(long)]
-        reserve: bool,
+        session: String,
     },
     /// Read a versioned Submit/Queue/Resume/explicit Steer request from stdin.
     Send,
@@ -657,7 +650,7 @@ pub enum SessionAction {
         directory: Option<std::path::PathBuf>,
         #[arg(long)]
         create_directory: bool,
-        /// 1.79.0: the agent user (must equal the account tag).
+        /// Run this session sandboxed as the configured agent user (any account).
         #[arg(long)]
         run_as: Option<String>,
         /// 1.79.0: an extra writable path (repeatable; the directory is implied).
@@ -2846,14 +2839,7 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
         .as_array()
         .context("INVALID_SUPERVISOR_RESPONSE")?
         .clone();
-    let mut accounts = project_accounts(paths, accounts)?;
-    // Contract 1.77.0: agent accounts are listed, never read (no file-derived field).
-    accounts.extend(
-        status["confined_accounts"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default(),
-    );
+    let accounts = project_accounts(paths, accounts)?;
     let clock = boot_clock();
     let now = daemon::now();
     let (observed, failed) = native::reconcile_scopes(paths);
@@ -3570,12 +3556,9 @@ async fn run_resolved(
         Command::Capabilities => capabilities(),
         Command::Caller { pid, start } => crate::agent::caller(paths, pid, start)?,
         Command::Exec { target, args } => crate::agent::runner::exec(paths, &target, &args)?,
-        Command::Append { target } => crate::agent::runner::append(paths, &target)?,
-        Command::LeadRebind {
-            space,
-            session,
-            reserve: _,
-        } => crate::agent::lead_rebind(paths, &space, session.as_deref())?,
+        Command::LeadRebind { space, session } => {
+            crate::agent::lead_rebind(paths, &space, &session)?
+        }
         Command::Placements => {
             inventory(paths).await?;
             catalog::placement::project(paths, &catalog::list(paths)?)?

@@ -11,7 +11,6 @@ use std::fs::File;
 
 pub struct Store {
     pub(crate) db: Connection,
-    root: std::path::PathBuf,
     _lock: File,
 }
 impl Store {
@@ -30,11 +29,8 @@ impl Store {
         let version: i64 = db.query_row("SELECT version FROM schema_version", [], |r| r.get(0))?;
         anyhow::ensure!(version == 1, "unsupported registry version {version}");
         crate::usage_history::initialize(&db)?;
-        Ok(Self {
-            db,
-            root: paths.root.clone(),
-            _lock: lock,
-        })
+        retire_agent_accounts(&db, &paths.root)?;
+        Ok(Self { db, _lock: lock })
     }
     /// Load the registry, applying and persisting (once, with one event per
     /// account) the legacy provider migration.
@@ -49,7 +45,7 @@ impl Store {
         };
         let migrated = migrate_legacy_codex_provider(&mut value);
         let rekeyed = migrate_account_keys(&mut value);
-        let mut state: State = serde_json::from_value(value)?;
+        let state: State = serde_json::from_value(value)?;
         if !migrated.is_empty() || !rekeyed.is_empty() {
             let tx = self.db.unchecked_transaction()?;
             tx.execute(
@@ -71,21 +67,10 @@ impl Store {
             }
             tx.commit()?;
         }
-        merge_agent_accounts(&self.root, &mut state)?;
         Ok(state)
     }
-    /// Contract 1.77.0: tagged accounts are written to `agent-accounts.json` (first) and never
-    /// to `registry.db`, so a release before 1.77 does not know they exist.
     pub fn save(&mut self, state: &State, now: i64, kind: &str, entity: &str) -> Result<()> {
-        let mut value = serde_json::to_value(state)?;
-        let mut tagged = vec![];
-        if let Some(accounts) = value["accounts"].as_object_mut() {
-            accounts.retain(|_, a| a["run_as"].is_null() || (tagged.push(a.clone()), false).1);
-        }
-        let file = self.root.join(crate::agent::AGENT_ACCOUNTS);
-        if !tagged.is_empty() || file.exists() {
-            crate::record::store(&file, &tagged)?;
-        }
+        let value = serde_json::to_value(state)?;
         let tx = self.db.transaction()?;
         tx.execute(
             "INSERT INTO state VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET json=excluded.json",
@@ -99,6 +84,31 @@ impl Store {
         Ok(())
     }
 }
+/// Contract 2.0.0: the tagged-account file of 1.77 to 1.79 is no longer read or written. The
+/// supervisor renames it once (never deletes it, never folds it into `registry.db`) and
+/// records an event.
+fn retire_agent_accounts(db: &Connection, root: &std::path::Path) -> Result<()> {
+    let file = root.join(RETIRED_AGENT_ACCOUNTS);
+    if std::fs::symlink_metadata(&file).is_err() {
+        return Ok(());
+    }
+    let retired = root.join(format!("{RETIRED_AGENT_ACCOUNTS}.retired-2.0.0"));
+    if std::fs::symlink_metadata(&retired).is_ok() {
+        return Ok(());
+    }
+    std::fs::rename(&file, &retired).context("retire agent-accounts.json")?;
+    db.execute(
+        "INSERT INTO events(at,kind,entity) VALUES(?1,?2,?3)",
+        params![
+            crate::timing::now(),
+            AGENT_ACCOUNTS_RETIRED_EVENT,
+            RETIRED_AGENT_ACCOUNTS
+        ],
+    )?;
+    Ok(())
+}
+const RETIRED_AGENT_ACCOUNTS: &str = "registry/agent-accounts.json";
+pub const AGENT_ACCOUNTS_RETIRED_EVENT: &str = "account.agent_registry_retired_2_0_0";
 /// Read-only snapshot; a legacy registry is migrated in memory only (the
 /// supervisor, as the single writer, persists the migration).
 pub fn load_state_snapshot(paths: &Paths) -> Result<State> {
@@ -110,28 +120,8 @@ pub fn load_state_snapshot(paths: &Paths) -> Result<State> {
     let mut value: Value = serde_json::from_str(&json)?;
     migrate_legacy_codex_provider(&mut value);
     migrate_account_keys(&mut value);
-    let mut state = serde_json::from_value(value)?;
-    merge_agent_accounts(&paths.root, &mut state)?;
-    Ok(state)
+    Ok(serde_json::from_value(value)?)
 }
-/// Merge the tagged accounts; a name in both registries is refused (never guessed).
-fn merge_agent_accounts(root: &std::path::Path, state: &mut State) -> Result<()> {
-    let file = root.join(crate::agent::AGENT_ACCOUNTS);
-    if !file.exists() {
-        return Ok(());
-    }
-    let tagged: Vec<crate::model::Account> = crate::agent::read_root_json(&file)?;
-    for a in tagged {
-        anyhow::ensure!(
-            a.run_as.is_some() && !state.accounts.contains_key(&a.key()),
-            "ACCOUNT_NAME_COLLISION: {} is in both registries",
-            a.key()
-        );
-        state.insert_account(a);
-    }
-    Ok(())
-}
-
 pub const LEGACY_CODEX_PROVIDER_EVENT: &str = "account.provider_migrated_legacy_codex";
 /// Registries written before providers existed could enroll only Codex
 /// (`account add` always started a Codex device login), so an account record

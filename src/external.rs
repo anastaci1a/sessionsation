@@ -858,7 +858,7 @@ pub fn instances() -> Result<Vec<Instance>> {
         let Ok(info) = process_info(pid) else {
             continue;
         };
-        // Contract 1.77.0: an agent-uid Codex is a tagged session's, served by its own home.
+        // Contract 1.77.0: an agent-uid Codex is a sandboxed session's, served by its own home.
         if !crate::proc::own_process(pid) {
             continue;
         }

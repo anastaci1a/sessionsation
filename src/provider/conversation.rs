@@ -337,7 +337,7 @@ pub fn observe(provider: ProviderId, path: Option<&Path>, history: Option<usize>
     observe_tail(provider, path.map(|p| move |limit| tail(p, limit)), history)
 }
 /// [`observe`] over any tail reader (`(text from the first whole line, whole file)` for a
-/// byte limit): a file, or a tagged session's transcript read as the agent.
+/// byte limit): a file, or a sandboxed session's transcript read as the agent.
 pub fn observe_tail(
     provider: ProviderId,
     tail: Option<impl Fn(u64) -> Option<(String, bool)>>,

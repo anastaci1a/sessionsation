@@ -1203,8 +1203,8 @@ Every result has the same keys (`capabilities.stop_result`): `id`, `kind`,
 - **Reap:** a stop binds to its launch (session, pid, start) before signalling, kills only that leaf, waits up to 10 s for `populated 0`, then journals the proof.
 - **`reap` field:** every stop result has `{state, reason, leaf, observed_at, boundary}`. `state` is `closed`, `failed` or `unconfined`.
 - **Failed:** `STOP_REAP_TIMEOUT`, `REAP_REPOPULATED` or `REAP_UNPROVEN` fails the stop and keeps the leaf. `REAP_UNBOUND` (no known launch) proves nothing and kills nothing.
-- **Unconfined:** a launch known to have no leaf: `PRE_1_78_LAUNCH`, `SHARED_SERVER` (untagged Codex tools) or `NO_CGROUP2`.
-- **Boundary:** `sandbox` (tagged) or `root_payload`, which can leave its leaf. Only `closed` with `sandbox` proves the generation closed.
+- **Unconfined:** a launch known to have no leaf: `PRE_1_78_LAUNCH`, `SHARED_SERVER` (Codex tools) or `NO_CGROUP2`.
+- **Boundary:** `sandbox` or `root_payload`, which can leave its leaf. Only `closed` with `sandbox` proves the generation closed.
 - **Retirement:** `--retirement R [--succeeds P]` journals one stop per (R, P) before dispatch. A repeat returns that stop with `replayed:true`.
 - **Binding:** R keeps its first session, generation and process. A different one, or a P that is no failed stop of that process free of every retirement, is `STOP_SUCCESSION_MISMATCH`.
 - **Successor:** a later P must be the failed, cancelled or expired latest stop of R. An unsettled P is `SESSION_OPERATION_IN_PROGRESS`.
@@ -2916,46 +2916,43 @@ contacts a provider) carry `usage.meter`:
 ## Agent custody
 
 Contract 1.77.0, `capabilities.agent_custody`; inert while `<data_root>/agent.json` (root
-0600) is absent. A tagged account (`account add --platform P --config-dir <agent
-home>/P/NAME --run-as agent NAME`) belongs to the agent uid.
+0600) is absent. Since 2.0.0 accounts carry no tag: `run_as`, `confined_accounts`, `account add
+--run-as`, the tagged login and `RUN_AS_MISMATCH`/`_REQUIRED`/`_UNPREPARED` are gone; a found
+`registry/agent-accounts.json` is renamed once to `.retired-2.0.0`.
 
-It lives only in `registry/agent-accounts.json` (never `registry.db`, so older releases do
-not see it). `api state` lists it with `confined: true` and no file-derived field; it is
-never swept, polled or linked to the shared Claude store. `account login` runs the
-provider's own login as the agent in a sandbox on an account network namespace.
+Any account's launch may set `run_as` (`agent_user` of `agent.json`, else `INVALID_ARGUMENT`)
+and `writable` (`--run-as`, `--writable`); Claude terminal sessions only, else
+`RUN_AS_UNSUPPORTED` (never started unsandboxed). The bwrap sandbox: system trees and
+`agent.json` inputs read-only, the session home `<agent home>/sessions/<id>`
+with the account allowlist read-only inside it, the validated writable
+set (`WRITABLE_REFUSED`).
 
-A tagged launch sets `run_as` and `writable` (`session launch`: `--run-as`, `--writable`)
-for Claude terminal sessions only in this release, else `RUN_AS_UNSUPPORTED`. It runs in
-a bwrap sandbox built by root: system trees and `agent.json` inputs read-only, the session
-home `<agent home>/sessions/<id>` (its `CLAUDE_CONFIG_DIR`) with the account allowlist bound in, and the
-validated writable set (`WRITABLE_REFUSED`).
+An unusable `agent.json` is `SANDBOX_UNPREPARED`. Its `.credentials.json` links into a read-only mirror of the account
+login without refresh token, which the supervisor keeps current.
 
 The sandbox joins the session's own network namespace, refused unless the host's raw
 `AGENT-NET` jump precedes any ACCEPT. Seccomp answers `clone3` with ENOSYS and namespace and
 mount calls with EPERM. The provider is bound from its pinned, hashed descriptor.
-`launch-prep` seeds `.claude.json`, installs hooks and trusts the folder as the agent.
+`launch-prep` seeds `.claude.json` and trusts the folder as the agent.
 
 Hook lines reach the supervisor only through the session's pipe (4 KiB per line, 1 MiB
-pending; another conversation's lines are dropped). Untagged launches into a
-`space_policy` Space need its `lead_account`. A fresh one also needs `api lead-rebind
---space S --reserve`; `--session ID` rebinds to a live or stopped session. Both are
-journaled.
+pending; another conversation's lines are dropped). `api lead-rebind --space S --session ID`
+(root) sets a `space_policy` Space's `lead_session`, a routing target; journaled.
 
-Root never opens a path below an agent home: reads (observe, resume lookup) run as the agent
+Root never opens a path below a session home: reads (observe, resume lookup) run as the agent
 inside the session's sandbox view without network (`AGENT_IO_TIMEOUT` after 5 s,
 `AGENT_IO_CAP` past 1 MiB, 16 MiB for transcripts). Every agent process is recorded in
 `attest.json` before it runs; the sandbox launcher is the only path to the agent uid.
 
 The agent CLI (`SESSIONSATION_AGENT_SOCKET`) forwards argv and stdio to the supervisor,
 which attributes it from the kernel peer. It runs only `capabilities`, `version`, `state
---cached`, `caller`, `send`, `exec`, `append` and its own session's `observe`, `session`,
+--cached`, `caller`, `send`, `exec` and its own session's `observe`, `session`,
 `events` (no wait) and `answer`; anything else is `FORBIDDEN_FOR_ROLE`.
 
-`api caller [--pid P --start T]` returns `role` (`root`, `agent`, `unknown`), `session`,
-`via` and `lead` (`PID_MISMATCH`). `api exec --target K -- ARGS` runs a
-`runner/targets.json` script from its manifest-pinned tree for the caller (token arguments
-only; `lead_only` targets for LEAD). `api append --target K` appends one checked, stamped
-row from stdin.
+`api caller [--pid P --start T]` returns `uid`, `session`, `via`, `sandboxed` and `lead`
+(`PID_MISMATCH`). `api exec --target K -- ARGS` runs a `runner/targets.json` entry
+(`path`, `args` one regex per argument, whole match, `env`, `manifest`, `timeout_s`, `per_hour`)
+as root: cleared env, cwd `/`, own process group (`RUNNER_TIMEOUT`, `RUNNER_RATE_LIMITED`).
 
 The `ci` target (`<sha>`, `receipt <run> <sha>`) runs agent CI in an isolated repository
 (no secrets, self-hosted runners or consumers). It composes a commit: the candidate's tree with

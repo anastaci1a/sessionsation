@@ -150,7 +150,7 @@ pub async fn observe_command(
     use crate::provider::{ProviderId, conversation, native};
     let session = catalog::resolve(paths, id, generation)?;
     let history = history.map(|n| n.clamp(1, conversation::MAX_TURNS));
-    // Contract 1.77.0: a tagged session is read as the agent, from its own home only.
+    // A sandboxed session is read as the agent, from its own home only.
     if let Some((home, transcript)) = crate::agent::session_transcript(paths, &session)? {
         let provider = ProviderId::parse(&session.provider)?;
         let running = session

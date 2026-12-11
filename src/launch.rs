@@ -8,7 +8,7 @@ use crate::{
         ops::{self, ModelGrammar},
     },
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -76,8 +76,8 @@ pub struct Request {
     /// Revision 38, Codex only: reasoning effort for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
-    /// Contract 1.77.0: the principal of a tagged account (`agent`) and the paths the
-    /// sandboxed session may write besides its own home (the directory must be one).
+    /// Contract 2.0.0: run the session sandboxed as the configured agent user (any account),
+    /// and the paths it may write besides its own home (the directory must be one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_as: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -575,38 +575,31 @@ async fn validate(paths: &Paths, r: &Request, label: Option<&str>) -> Result<()>
     let account = AccountRef::parse(&r.account_id)?;
     crate::accounts::ensure_available(paths, account.provider, &account.name)?;
     let state = daemon::call(paths, "status", json!({})).await?;
-    let row = |key: &str| {
-        state[key].as_array().and_then(|a| {
-            a.iter()
-                .find(|a| {
-                    a["name"] == account.name.as_str()
-                        && a["provider"].as_str().unwrap_or("codex") == account.provider.as_str()
-                })
-                .cloned()
-        })
-    };
-    // Contract 1.77.0: a tagged account launches only tagged (and the reverse), sandboxed.
-    match (&r.run_as, row("confined_accounts")) {
-        (None, None) => ensure!(
-            row("accounts").is_some_and(|a| a["enabled"] == true && a["auth_required"] == false),
-            "ACCOUNT_UNAVAILABLE"
-        ),
-        (Some(who), Some(a)) => {
-            ensure!(a["run_as"] == who.as_str(), "RUN_AS_MISMATCH");
-            ensure!(a["enabled"] == true, "ACCOUNT_UNAVAILABLE");
-            ops::require(
-                r.hosted.is_none() && crate::provider::resolve::tagged_sessions(account.provider),
-                "RUN_AS_UNSUPPORTED: tagged sessions are Claude terminal sessions in this release",
-            )?;
-            let table = crate::agent::required(paths)?;
-            let mut writable = r.writable.clone();
-            writable.push(r.directory.path.clone());
-            crate::agent::validate_writable(&table, &table.user()?, &writable)?;
-        }
-        _ => bail!("RUN_AS_MISMATCH: run_as must match the account's tag"),
-    }
-    if let (None, Space::Existing { id }) = (&r.run_as, &r.space) {
-        crate::agent::admit_untagged(paths, Some(id), &r.account_id, None, &r.request_id)?;
+    ensure!(
+        state["accounts"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|a| {
+                a["name"] == account.name.as_str()
+                    && a["provider"].as_str().unwrap_or("codex") == account.provider.as_str()
+                    && a["enabled"] == true
+                    && a["auth_required"] == false
+            })),
+        "ACCOUNT_UNAVAILABLE"
+    );
+    // Contract 2.0.0: `run_as` sandboxes the session as the configured agent user, on any account.
+    if let Some(who) = &r.run_as {
+        ops::require(
+            r.hosted.is_none() && crate::provider::resolve::sandbox_supported(account.provider),
+            "RUN_AS_UNSUPPORTED: --run-as sandboxes Claude terminal sessions only; it is never started unsandboxed",
+        )?;
+        let table = crate::agent::required(paths)?;
+        ensure!(
+            *who == table.agent_user,
+            "INVALID_ARGUMENT: run_as must be the configured agent user"
+        );
+        let mut writable = r.writable.clone();
+        writable.push(r.directory.path.clone());
+        crate::agent::validate_writable(&table, &table.user()?, &writable)?;
     }
     let spaces = host_call(&r.host, &["workspace", "list"]).await?;
     let spaces = spaces["workspaces"].as_array().context("HOST_PROTOCOL")?;
@@ -1083,8 +1076,6 @@ pub fn attached(
         r.generation = Some(session.generation());
         Ok(())
     })?;
-    // Contract 1.77.0: a launch that consumed a `lead-rebind --reserve` becomes LEAD.
-    crate::agent::bind_reserved(paths, id, &session.id)?;
     Ok(session)
 }
 /// Operator abandon of a launch left `uncertain` whose worker has stopped (terminal; starts and

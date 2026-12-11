@@ -190,9 +190,8 @@ pub fn collision(existing: &Account) -> anyhow::Error {
 }
 
 /// Where the provider's isolated configuration/credentials live.
-/// A tagged account's home is confined: `TAGGED_HOME_CONFINED` (see [`resolve`]).
 pub fn account_home(paths: &Paths, account: &Account) -> Result<PathBuf> {
-    resolve::home(paths, account)?.path()
+    resolve::home(paths, account)
 }
 
 /// Contract 1.62.0 (SM7): the environment variable every provider process that

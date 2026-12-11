@@ -299,14 +299,6 @@ pub fn validate_adopt(paths: &Paths, state: &State, dir: &Path) -> Result<PathBu
         "INVALID_CONFIG_DIR: --config-dir overlaps the sessionsation data directory (including its accounts)"
     );
     for account in state.accounts.values() {
-        if let Some(agent) = super::resolve::recorded(account) {
-            ensure!(
-                !agent.overlaps(&dir),
-                "CONFIG_DIR_IN_USE: --config-dir overlaps the agent home of {}",
-                account.key()
-            );
-            continue;
-        }
         let Ok(other) = super::account_home(paths, account) else {
             continue;
         };
@@ -1167,7 +1159,7 @@ pub struct Enrolled {
 /// Claude accounts from a read-only registry snapshot (daemon need not run).
 pub fn enrolled(paths: &Paths) -> Result<Vec<Enrolled>> {
     super::native::enrolled_in(paths, ProviderId::Claude, |a| {
-        home(paths, &a.name, super::resolve::adopted(a)?)
+        home(paths, &a.name, super::resolve::adopted(a))
     })
 }
 pub fn account(paths: &Paths, name: &str) -> Result<Enrolled> {

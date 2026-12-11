@@ -174,7 +174,7 @@ pub(crate) fn pass_test_env(command: &mut Command) {
         }
     }
 }
-fn wait_ready(fd: i32, events: libc::c_short, deadline: Instant) -> Result<()> {
+pub(crate) fn wait_ready(fd: i32, events: libc::c_short, deadline: Instant) -> Result<()> {
     let left = deadline.saturating_duration_since(Instant::now());
     ensure!(
         !left.is_zero(),

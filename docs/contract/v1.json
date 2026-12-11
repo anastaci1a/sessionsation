@@ -2052,11 +2052,11 @@
           "enum": ["none", "minimal", "low", "medium", "high", "xhigh"]
         },
         "run_as": {
-          "description": "1.77.0: the principal of a tagged (agent) account; required for one, refused for any other.",
+          "description": "Run the session sandboxed as this user (the configured agent user of agent.json), on any account. Claude terminal sessions only.",
           "type": "string"
         },
         "writable": {
-          "description": "1.77.0, tagged launches: absolute paths under agent.json roots the sandboxed session may write (the directory must be one).",
+          "description": "1.77.0, sandboxed launches (`run_as`): absolute paths under agent.json roots the sandboxed session may write (the directory must be one).",
           "type": "array",
           "items": {"type": "string"}
         }

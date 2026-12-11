@@ -1,4 +1,4 @@
-222 command paths
+221 command paths
 ### -h
 exit 0
 --- stdout
@@ -199,8 +199,7 @@ Commands:
   answer              Answer an agent's pending question (`pending_questions` in state); answers JSON from --answers or stdin. Idempotent; an attempted answer is never resent
   caller              Contract 1.77.0: who is calling, from the kernel (uid, pid, start) and `attest.json`
   exec                Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller
-  append              Contract 1.77.0: append one row (stdin) to a root table from `runner/append.json`
-  lead-rebind         Contract 1.77.0 (root): which session is LEAD of a policy Space
+  lead-rebind         Contract 1.77.0 (root): which session is the lead of a policy Space (routing target)
   send                Read a versioned Submit/Queue/Resume/explicit Steer request from stdin
   receipt             
   cancel              
@@ -269,8 +268,7 @@ Commands:
   answer              Answer an agent's pending question (`pending_questions` in state); answers JSON from --answers or stdin. Idempotent; an attempted answer is never resent
   caller              Contract 1.77.0: who is calling, from the kernel (uid, pid, start) and `attest.json`
   exec                Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller
-  append              Contract 1.77.0: append one row (stdin) to a root table from `runner/append.json`
-  lead-rebind         Contract 1.77.0 (root): which session is LEAD of a policy Space
+  lead-rebind         Contract 1.77.0 (root): which session is the lead of a policy Space (routing target)
   send                Read a versioned Submit/Queue/Resume/explicit Steer request from stdin
   receipt             
   cancel              
@@ -2439,7 +2437,7 @@ Options:
       --create-directory
           
       --run-as <RUN_AS>
-          1.79.0: the agent user (must equal the account tag)
+          Run this session sandboxed as the configured agent user (any account)
       --writable <WRITABLE>
           1.79.0: an extra writable path (repeatable; the directory is implied)
       --permissions <PERMISSIONS>
@@ -2494,7 +2492,7 @@ Options:
       --create-directory
           
       --run-as <RUN_AS>
-          1.79.0: the agent user (must equal the account tag)
+          Run this session sandboxed as the configured agent user (any account)
       --writable <WRITABLE>
           1.79.0: an extra writable path (repeatable; the directory is implied)
       --permissions <PERMISSIONS>
@@ -4150,49 +4148,18 @@ Options:
 
 --- stderr
 
-### api append -h
-exit 0
---- stdout
-Contract 1.77.0: append one row (stdin) to a root table from `runner/append.json`
-
-Usage: sessionsation api append [OPTIONS] --target <TARGET>
-
-Options:
-      --data-dir <DATA_DIR>        Private state directory; defaults to SESSIONSATION_HOME or ~/.local/share/sessionsation
-      --target <TARGET>            
-      --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
-  -h, --help                       Print help
-
---- stderr
-
-### api append --help
-exit 0
---- stdout
-Contract 1.77.0: append one row (stdin) to a root table from `runner/append.json`
-
-Usage: sessionsation api append [OPTIONS] --target <TARGET>
-
-Options:
-      --data-dir <DATA_DIR>        Private state directory; defaults to SESSIONSATION_HOME or ~/.local/share/sessionsation
-      --target <TARGET>            
-      --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
-  -h, --help                       Print help
-
---- stderr
-
 ### api lead-rebind -h
 exit 0
 --- stdout
-Contract 1.77.0 (root): which session is LEAD of a policy Space
+Contract 1.77.0 (root): which session is the lead of a policy Space (routing target)
 
-Usage: sessionsation api lead-rebind [OPTIONS] --space <SPACE>
+Usage: sessionsation api lead-rebind [OPTIONS] --space <SPACE> --session <SESSION>
 
 Options:
       --data-dir <DATA_DIR>        Private state directory; defaults to SESSIONSATION_HOME or ~/.local/share/sessionsation
       --space <SPACE>              
       --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
       --session <SESSION>          
-      --reserve                    
   -h, --help                       Print help
 
 --- stderr
@@ -4200,16 +4167,15 @@ Options:
 ### api lead-rebind --help
 exit 0
 --- stdout
-Contract 1.77.0 (root): which session is LEAD of a policy Space
+Contract 1.77.0 (root): which session is the lead of a policy Space (routing target)
 
-Usage: sessionsation api lead-rebind [OPTIONS] --space <SPACE>
+Usage: sessionsation api lead-rebind [OPTIONS] --space <SPACE> --session <SESSION>
 
 Options:
       --data-dir <DATA_DIR>        Private state directory; defaults to SESSIONSATION_HOME or ~/.local/share/sessionsation
       --space <SPACE>              
       --permissions <PERMISSIONS>  Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
       --session <SESSION>          
-      --reserve                    
   -h, --help                       Print help
 
 --- stderr
@@ -4514,7 +4480,6 @@ Options:
       --config-dir <DIR>                Claude only: adopt an existing CLAUDE_CONFIG_DIR in place (absolute; never copied or moved)
       --permissions <PERMISSIONS>       Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
       --no-login                        Claude and Gemini: do not start the interactive login after enrolling a fresh managed home
-      --run-as <USER>                   Contract 1.77.0: a dedicated agent account (`agent`); --config-dir must be `<platform>/<name>` below the agent home, created as the agent; log in with `account login`
   -h, --help                            Print help
 
 Examples:
@@ -4542,7 +4507,6 @@ Options:
       --config-dir <DIR>                Claude only: adopt an existing CLAUDE_CONFIG_DIR in place (absolute; never copied or moved)
       --permissions <PERMISSIONS>       Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
       --no-login                        Claude and Gemini: do not start the interactive login after enrolling a fresh managed home
-      --run-as <USER>                   Contract 1.77.0: a dedicated agent account (`agent`); --config-dir must be `<platform>/<name>` below the agent home, created as the agent; log in with `account login`
   -h, --help                            Print help
 
 Examples:
@@ -7887,7 +7851,7 @@ Options:
 ### sandbox-exec -h
 exit 0
 --- stdout
-Contract 1.77.0 (root): run a command as the agent in a tagged session's sandbox, or prove the sandbox on this host (`--self-test`, the cutover pre-flight)
+Contract 1.77.0 (root): run a command as the agent in a sandboxed session's sandbox, or prove the sandbox on this host (`--self-test`, the cutover pre-flight)
 
 Usage: sessionsation sandbox-exec [OPTIONS] [-- <COMMAND>...]
 
@@ -7906,7 +7870,7 @@ Options:
 ### sandbox-exec --help
 exit 0
 --- stdout
-Contract 1.77.0 (root): run a command as the agent in a tagged session's sandbox, or prove the sandbox on this host (`--self-test`, the cutover pre-flight)
+Contract 1.77.0 (root): run a command as the agent in a sandboxed session's sandbox, or prove the sandbox on this host (`--self-test`, the cutover pre-flight)
 
 Usage: sessionsation sandbox-exec [OPTIONS] [-- <COMMAND>...]
 
@@ -8253,8 +8217,7 @@ Commands:
   answer              Answer an agent's pending question (`pending_questions` in state); answers JSON from --answers or stdin. Idempotent; an attempted answer is never resent
   caller              Contract 1.77.0: who is calling, from the kernel (uid, pid, start) and `attest.json`
   exec                Contract 1.77.0: run a root runner target from `runner/targets.json` for the caller
-  append              Contract 1.77.0: append one row (stdin) to a root table from `runner/append.json`
-  lead-rebind         Contract 1.77.0 (root): which session is LEAD of a policy Space
+  lead-rebind         Contract 1.77.0 (root): which session is the lead of a policy Space (routing target)
   send                Read a versioned Submit/Queue/Resume/explicit Steer request from stdin
   receipt             
   cancel              

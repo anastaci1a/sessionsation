@@ -98,10 +98,7 @@ pub fn account_generation(a: &Account) -> String {
         a.provider.as_str(),
         &a.name,
         a.display_name.as_deref(),
-        crate::provider::resolve::adopted(a)
-            .ok()
-            .flatten()
-            .and_then(Path::to_str),
+        crate::provider::resolve::adopted(a).and_then(Path::to_str),
     )
 }
 

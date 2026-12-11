@@ -105,14 +105,18 @@ pub fn credentials_path(home: &Path) -> PathBuf {
 }
 /// The stored login, or None when the file or its `claudeAiOauth.accessToken` is missing.
 pub fn read_login(home: &Path) -> Result<Option<Login>> {
+    Ok(credentials(home)?.as_ref().and_then(login_of))
+}
+/// The credentials file as JSON (None: absent).
+fn credentials(home: &Path) -> Result<Option<Value>> {
     let bytes = match fs::read(credentials_path(home)) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).context("the Claude credentials file could not be read"),
     };
-    let value: Value =
-        serde_json::from_slice(&bytes).context("the Claude credentials file is not JSON")?;
-    Ok(login_of(&value))
+    Ok(Some(
+        serde_json::from_slice(&bytes).context("the Claude credentials file is not JSON")?,
+    ))
 }
 fn login_of(value: &Value) -> Option<Login> {
     let o = &value["claudeAiOauth"];
@@ -510,6 +514,65 @@ pub async fn access_token(
     }
     let entry = failed.cloned().unwrap_or(login.access);
     refresh(client, home, account, &entry, failed.is_some()).await
+}
+
+/// Sandboxed sessions never hold a refresh token: the supervisor renews this far ahead of
+/// expiry, before Claude Code's own [`EXPIRY_SKEW_MS`], so a session's access token is
+/// always one a root session on the account has already renewed.
+pub const RENEW_AHEAD_MS: i64 = 600_000;
+
+/// Renew the account's token when it expires within `margin_ms`, exactly as [`access_token`]
+/// does for an expired one (Claude Code's lock, re-read under it, compare-and-swap). Ok(true):
+/// this call posted a refresh.
+pub async fn renew_ahead(
+    client: &Client,
+    home: &Path,
+    account: &str,
+    margin_ms: i64,
+) -> Result<bool> {
+    let login = stored_login(home, account)?;
+    if login.expires_at_ms.is_none_or(|e| now_ms() + margin_ms < e) {
+        return Ok(false);
+    }
+    if login.refresh.is_none() {
+        return Err(required(account, "the stored login has no refresh token"));
+    }
+    let entry = login.access.clone();
+    let renewed = refresh(client, home, account, &entry, true).await?;
+    Ok(renewed != entry)
+}
+
+/// The account's login without its refresh token, as `CREDENTIALS_FILE` in `dir`: a root-owned
+/// directory (0750, group `gid`) that a sandbox binds read-only, the session's own
+/// `.credentials.json` being a link into it. The file (0640, group `gid`) is replaced by an
+/// atomic rename in that directory, so a reader never sees a half-written login (a file bind
+/// would keep the old inode, and an in-place rewrite can be read torn). Nothing is followed:
+/// the directory must be a real root-owned one. Ok(true): the content changed.
+pub fn sync_mirror(home: &Path, dir: &Path, gid: u32) -> Result<bool> {
+    let mut file = credentials(home)?.context("no Claude login is stored")?;
+    let login = file["claudeAiOauth"]
+        .as_object_mut()
+        .context("the credentials file has no claudeAiOauth")?;
+    login.remove("refreshToken");
+    let bytes = serde_json::to_vec(&file)?;
+    if let Err(e) = fs::create_dir(dir) {
+        anyhow::ensure!(e.kind() == std::io::ErrorKind::AlreadyExists, "{e}");
+    }
+    let m = fs::symlink_metadata(dir)?;
+    anyhow::ensure!(
+        m.is_dir() && m.uid() == 0,
+        "the mirror directory is not root's"
+    );
+    std::os::unix::fs::chown(dir, None, Some(gid))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o750))?;
+    let target = dir.join(CREDENTIALS_FILE);
+    if fs::read(&target).is_ok_and(|old| old == bytes) {
+        return Ok(false);
+    }
+    write_private(&target, &bytes)?;
+    std::os::unix::fs::chown(&target, None, Some(gid))?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640))?;
+    Ok(true)
 }
 
 /// The stored login: unreadable is `AUTH_STALE`, none is `AUTH_REQUIRED`.

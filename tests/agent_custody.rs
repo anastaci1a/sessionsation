@@ -4,7 +4,7 @@
 //! (ignored; the coordinator runs them on the host after the host steps).
 use serde_json::json;
 use sessionsation::{
-    agent::{self, Home},
+    agent,
     model::Account,
     paths::Paths,
     provider::{ProviderId, resolve},
@@ -141,102 +141,43 @@ fn give(f: &Fixture) {
 fn as_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
-fn tagged(name: &str, home: &Path) -> Account {
+/// An ordinary account whose adopted home is `<home>/claude/<name>` (the allowlist source).
+fn account(name: &str, home: &Path) -> Account {
     let mut a = Account::with_provider(ProviderId::Claude, name.into(), String::new());
     a.config_home = Some(resolve::ConfigHome::adopt(home.join("claude").join(name)));
-    a.run_as = Some("agent".into());
     a
 }
-fn confined(f: &Fixture, rel: &str) -> agent::ConfinedHome {
+/// The home of the sandboxed session `session`: `<agent-home>/sessions/<session>`.
+fn confined(f: &Fixture, session: &str) -> agent::ConfinedHome {
     give(f);
-    let mut a = tagged("agent-1", &f.home);
-    a.config_home = Some(resolve::ConfigHome::adopt(f.home.join(rel)));
-    match resolve::home(&f.paths, &a).unwrap() {
-        Home::Confined(c) => {
-            assert_eq!(
-                c.recorded_path().display(),
-                f.home.join(rel).display().to_string()
-            );
-            c
-        }
-        Home::Path(p) => panic!("tagged account resolved to a root path {p:?}"),
-    }
-}
-
-// ------------------------------------------------------------ 57: resolvers and the type
-
-#[test]
-fn tagged_accounts_resolve_confined_and_never_to_a_root_path() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let a = tagged("agent-1", &f.home);
-    let home = resolve::home(&f.paths, &a).unwrap();
-    assert!(home.confined().is_some());
-    let refused = home.path().unwrap_err().to_string();
-    assert!(refused.starts_with("TAGGED_HOME_CONFINED"), "{refused}");
-    let refused = sessionsation::provider::account_home(&f.paths, &a).unwrap_err();
-    assert!(refused.to_string().starts_with("TAGGED_HOME_CONFINED"));
-    assert!(resolve::adopted(&a).is_err());
-    let plain = Account::with_provider(ProviderId::Claude, "work".into(), String::new());
-    assert!(matches!(
-        resolve::home(&f.paths, &plain).unwrap(),
-        Home::Path(_)
-    ));
-    assert!(
-        resolve::recorded(&a)
-            .unwrap()
-            .overlaps(&f.home.join("claude"))
+    let home = resolve::session_home(&f.paths, session, &account("work", &f.home)).unwrap();
+    assert_eq!(
+        home.recorded_path().display(),
+        f.home.join("sessions").join(session).display().to_string()
     );
+    home
+}
+/// Record a launch receipt with `run_as` (what makes a session sandboxed) for `id`.
+fn sandboxed_launch(f: &Fixture, id: &str, writable: &[&Path]) {
+    let receipt = json!({"version":1,"request":{"version":1,"request_id":id,"account_id":"claude:work",
+        "name":"n","host":{"session":"h","socket":"/x"},"space":{"kind":"new","label":"l"},
+        "directory":{"path":"/x","create":[],"confirmed_existing":true},"run_as":"agent","writable":writable},
+        "phase":"attached","detail":null,"workspace_id":null,"tab_id":null,"pane_id":null,
+        "conversation_id":null,"session_id":id,"generation":null,"created_directories":[],"updated_at":1});
+    let dir = f.paths.root.join(sessionsation::layout::LAUNCHES);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{id}.json")), receipt.to_string()).unwrap();
 }
 
 #[test]
-fn absent_table_is_inert_and_a_tagged_account_fails_closed() {
+fn absent_table_is_inert_and_a_sandbox_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
     assert!(agent::table(&paths).unwrap().is_none());
-    let a = tagged("agent-1", dir.path());
-    let refused = resolve::home(&paths, &a).unwrap_err().to_string();
-    assert!(refused.starts_with("RUN_AS_UNPREPARED"), "{refused}");
-}
-
-// ------------------------------------------------- 67: api state lists, never reads
-
-#[test]
-fn status_lists_tagged_accounts_apart_with_no_file_derived_field() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let mut store = Store::open(&f.paths).unwrap();
-    let mut state = store.load().unwrap();
-    state.insert_account(tagged("agent-1", &f.home));
-    state.insert_account(Account::with_provider(
-        ProviderId::Claude,
-        "work".into(),
-        String::new(),
-    ));
-    store.save(&state, 1, "test", "").unwrap();
-    let config = sessionsation::store::load_config(&f.paths).unwrap();
-    let status = sessionsation::daemon::status(&f.paths, &state, &config, "x");
-    let names: Vec<_> = status["accounts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["name"].clone())
-        .collect();
-    assert_eq!(names, vec![json!("work")]);
-    let row = &status["confined_accounts"][0];
-    assert_eq!(row["confined"], true);
-    assert_eq!(row["id"], "claude:agent-1");
-    for field in ["config_home", "usage", "home", "bypass_warning", "plan"] {
-        assert!(row.get(field).is_none(), "{field} leaked: {row}");
-    }
-    let enrolled = sessionsation::provider::claude::enrolled(&f.paths).unwrap();
-    assert_eq!(
-        enrolled.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
-        ["work"]
+    let refused = resolve::session_home(&paths, "s1", &account("work", dir.path())).unwrap_err();
+    assert!(
+        refused.to_string().starts_with("SANDBOX_UNPREPARED"),
+        "{refused}"
     );
 }
 
@@ -248,7 +189,7 @@ fn agent_io_runs_each_op_as_the_agent_after_recording_its_pid() {
         return;
     }
     let f = fixture();
-    let base = f.home.join("claude").join("agent-1");
+    let base = f.home.join("sessions").join("s1");
     fs::create_dir_all(&base).unwrap();
     // The stand-in setpriv proves the record precedes the privilege drop: its own pid
     // (kept across exec) must already be in attest.json.
@@ -261,7 +202,7 @@ fn agent_io_runs_each_op_as_the_agent_after_recording_its_pid() {
             seen = f.tools.join("recorded").display(),
         ),
     );
-    let home = confined(&f, "claude/agent-1");
+    let home = confined(&f, "s1");
     fs::write(base.join("settings.json"), b"{\"a\":1}").unwrap();
     assert_eq!(home.tail("settings.json", 1024).unwrap(), b"{\"a\":1}");
     assert_eq!(home.tail("settings.json", 2).unwrap(), b"1}");
@@ -303,7 +244,7 @@ fn agent_io_bounds_fifos_devices_symlinks_and_bad_paths() {
         return;
     }
     let f = fixture();
-    let base = f.home.join("h");
+    let base = f.home.join("sessions").join("h");
     fs::create_dir_all(&base).unwrap();
     let home = confined(&f, "h");
     let fifo = std::ffi::CString::new(base.join("settings.json").to_str().unwrap()).unwrap();
@@ -333,7 +274,7 @@ fn agent_io_sandbox_sees_only_the_session_view_without_network() {
         return;
     }
     let f = fixture();
-    let a = tagged("agent-1", &f.home);
+    let a = account("agent-1", &f.home);
     fs::create_dir_all(f.home.join("sessions/s1")).unwrap();
     fs::create_dir_all(f.home.join("sessions/s2")).unwrap();
     give(&f);
@@ -453,10 +394,9 @@ async fn observe_returns_each_sessions_own_turn_on_a_reused_account_for_both_pro
         return;
     }
     let f = fixture();
-    let claude = tagged("agent-1", &f.home);
+    let claude = account("agent-1", &f.home);
     let mut codex = Account::with_provider(ProviderId::Codex, "agent-1".into(), String::new());
     codex.config_home = Some(resolve::ConfigHome::adopt(f.home.join("codex/agent-1")));
-    codex.run_as = Some("agent".into());
     register(&f, &[claude, codex]);
     let mut seen = vec![];
     for (provider, n) in [
@@ -476,6 +416,7 @@ async fn observe_returns_each_sessions_own_turn_on_a_reused_account_for_both_pro
             None,
         )
         .unwrap();
+        sandboxed_launch(&f, &s.id, &[]);
         let home = f.home.join("sessions").join(&s.id);
         let answer = format!("answer {n}");
         let (rel, text) = match provider {
@@ -567,8 +508,16 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
     }
     let f = fixture();
     let bin = provider_install(&f);
-    let a = tagged("agent-1", &f.home);
-    fs::create_dir_all(f.home.join("claude/agent-1")).unwrap();
+    let a = account("agent-1", &f.home);
+    let src = f.home.join("claude/agent-1");
+    fs::create_dir_all(&src).unwrap();
+    for name in agent::sandbox::CLAUDE_ALLOWLIST {
+        let p = src.join(name.trim_end_matches('/'));
+        match name.ends_with('/') {
+            true => fs::create_dir(&p).unwrap(),
+            false => fs::write(&p, b"{}").unwrap(),
+        }
+    }
     fs::create_dir_all(f.home.join("sessions")).unwrap();
     register(&f, std::slice::from_ref(&a));
     let s = sessionsation::catalog::record_provider_launch(
@@ -600,7 +549,7 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
         .bwrap_args(
             (5, 6, 7),
             &[(8, bin.clone())],
-            &(0..plan.ro.len() + plan.rw.len())
+            &(0..plan.ro.len() + plan.rw.len() + plan.nested.len())
                 .map(|i| Some(20 + i as i32))
                 .collect::<Vec<_>>(),
         )
@@ -615,15 +564,38 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
             sh.join(n),
             agent::sandbox::Kind::of(name),
         );
+        // Read-only, mounted after the read-write session home they sit in.
+        assert!(!plan.rw.contains(&pair), "{n} must not be writable");
         let i = plan
-            .rw
+            .nested
             .iter()
             .position(|b| *b == pair)
             .unwrap_or_else(|| panic!("{n}"));
-        let fd = 20 + plan.ro.len() + i;
+        let fd = 20 + plan.ro.len() + plan.rw.len() + i;
+        let bind = format!("--ro-bind-fd {fd} {}", sh.join(n).display());
+        assert!(text.contains(&bind), "{n}");
+        let home = format!("--bind-fd {} {}", 20 + plan.ro.len(), sh.display());
+        let home_at = text.find(&home).unwrap();
         assert!(
-            text.contains(&format!("--bind-fd {fd} {}", sh.join(n).display())),
-            "{n}"
+            text.find(&bind).unwrap() > home_at,
+            "{n}: the home is bound first"
+        );
+    }
+    assert!(
+        !agent::sandbox::CLAUDE_ALLOWLIST.contains(&".credentials.json"),
+        "the credentials file is never bound from the account"
+    );
+    // Every read-write source is the session's own agent home, a writable path, or its hook pipe.
+    let spool = f.paths.runtime.join("agent").join("spool");
+    for (source, _, _) in &plan.rw {
+        assert!(
+            source == &sh || source.starts_with(&spool),
+            "writable bind of {}",
+            source.display()
+        );
+        assert!(
+            !source.starts_with(&src),
+            "nothing of the account is writable"
         );
     }
     assert!(text.contains(&format!("--ro-bind-fd 8 {}", bin.display())));
@@ -644,7 +616,7 @@ fn session_plan_binds_the_inverted_home_and_nothing_of_other_sessions() {
 }
 
 #[test]
-fn launch_prep_seeds_the_template_once_installs_hooks_and_execs() {
+fn launch_prep_seeds_the_template_once_and_execs() {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("s1");
     fs::create_dir(&home).unwrap();
@@ -656,11 +628,7 @@ fn launch_prep_seeds_the_template_once_installs_hooks_and_execs() {
             .arg(&home)
             .arg("--template")
             .arg(&template)
-            .args([
-                "--hooks",
-                "/x/sessionsation provider-hook claude-event",
-                "--",
-            ])
+            .arg("--")
             .args(["/bin/sh", "-c", &format!("echo {marker}")])
             .output()
             .unwrap()
@@ -676,10 +644,9 @@ fn launch_prep_seeds_the_template_once_installs_hooks_and_execs() {
         fs::read(home.join(".claude.json")).unwrap(),
         b"{\"seed\":1}"
     );
-    let settings = fs::read_to_string(home.join("settings.json")).unwrap();
     assert!(
-        settings.contains("provider-hook claude-event"),
-        "{settings}"
+        !home.join("settings.json").exists(),
+        "the hooks are the account's, never written here"
     );
     fs::write(home.join(".claude.json"), b"{\"agent\":2}").unwrap();
     assert!(run("again").status.success());
@@ -801,7 +768,7 @@ fn sandbox_run(f: &Fixture, session: &str, script: &str) -> (String, std::proces
 #[ignore = "host-gated: real bwrap and setpriv as root"]
 fn host_gated_agent_io_denies_out_of_session_paths_for_every_op() {
     let f = host_fixture();
-    let a = tagged("agent-1", &f.home);
+    let a = account("agent-1", &f.home);
     for d in ["sessions/s1", "sessions/s2", "claude/agent-1"] {
         fs::create_dir_all(f.home.join(d)).unwrap();
     }
@@ -909,7 +876,7 @@ fn agent_allowlist_admits_only_own_session_reads_sends_and_runner_verbs() {
         "api session --session s1",
         "api events --session s1",
         "api exec --target gated-run -- x",
-        "api append --target guard.refusals",
+        "api session compact --session s1 --expected-generation g --when-idle",
     ] {
         assert!(admit(&v(ok), "s1").is_ok(), "{ok}");
     }
@@ -917,6 +884,7 @@ fn agent_allowlist_admits_only_own_session_reads_sends_and_runner_verbs() {
         "api state",
         "api state --cached --watch",
         "api observe --session s2 --expected-generation g",
+        "api session compact --session s2 --expected-generation g --when-idle",
         "api events",
         "api events --session s1 --wait 5",
         "api launch start",
@@ -1070,7 +1038,7 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
     );
     let v: serde_json::Value =
         serde_json::from_slice::<serde_json::Value>(&caller.stdout).unwrap()["result"].clone();
-    assert_eq!(v["role"], "agent", "{v}");
+    assert_eq!(v["sandboxed"], true, "{v}");
     assert_eq!(v["session"], s.id.as_str());
     assert_eq!(v["lead"], false);
     assert_eq!(
@@ -1080,35 +1048,10 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
     assert!(!refused.status.success());
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(err.contains("FORBIDDEN_FOR_ROLE"), "{err}");
-    // The admitted request (what the headless delivery types) holds only the normalized text:
-    // no line starts with a command marker after its indentation, no escape survives.
-    let sent: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
-    assert_eq!(sent["ok"], true, "{sent}");
-    let id = sent["result"]["message_id"].as_str().unwrap().to_owned();
-    fn texts(dir: &Path, id: &str, out: &mut Vec<String>) {
-        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                texts(&p, id, out);
-            } else if let Ok(v) =
-                serde_json::from_slice::<serde_json::Value>(&fs::read(&p).unwrap_or_default())
-            {
-                if v["request"]["message_id"] == id {
-                    out.push(v["request"]["text"].as_str().unwrap_or_default().to_owned());
-                }
-            }
-        }
-    }
-    let mut stored = vec![];
-    texts(&f.paths.root, &id, &mut stored);
-    assert_eq!(
-        stored,
-        ["  model opus\nrm -rf /\n clear\nx"],
-        "the delivered text"
-    );
-    for line in stored[0].lines() {
-        assert!(!line.trim_start().starts_with(['!', '/']), "{line}");
-    }
+    // A sandboxed caller sends only to itself or its Space's lead: a new root session is refused.
+    assert!(!sent.status.success());
+    let err = String::from_utf8_lossy(&sent.stderr);
+    assert!(err.contains("FORBIDDEN_FOR_ROLE"), "{err}");
     server.abort();
 }
 
@@ -1121,7 +1064,9 @@ fn root_json(path: &Path, v: &serde_json::Value) {
 }
 /// A pinned tree holding `run.sh`, which prints its owner session and arguments.
 fn pinned_tree(f: &Fixture) -> PathBuf {
-    let body = b"#!/bin/sh\necho \"owner=$GATED_RUN_OWNER_SESSION args=$*\"\n";
+    pinned_tree_of(f, b"#!/bin/sh\necho \"owner=$GATED_RUN_OWNER_SESSION name=$GATED_RUN_OWNER_NAME args=$* cwd=$(pwd) path=$PATH\"\n")
+}
+fn pinned_tree_of(f: &Fixture, body: &[u8]) -> PathBuf {
     let manifest = format!("{}  run.sh\n", sha_hex(body));
     let tree = f
         .paths
@@ -1157,7 +1102,7 @@ fn as_session(f: &Fixture, id: &str) {
     agent::attest(&f.paths, rec).unwrap();
 }
 #[test]
-fn exec_runs_only_pinned_trees_with_token_args_for_the_attested_owner() {
+fn exec_runs_a_root_program_for_the_attested_owner_with_matched_arguments() {
     if !as_root() {
         return;
     }
@@ -1165,8 +1110,10 @@ fn exec_runs_only_pinned_trees_with_token_args_for_the_attested_owner() {
     let tree = pinned_tree(&f);
     root_json(
         &f.paths.root.join("runner/targets.json"),
-        &json!({"gated-run":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"allow":["--queue","--name=localica-*"]},
-                "push":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"lead_only":true}}),
+        &json!({"gated-run":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),
+                    "args":["--queue","--name=localica-[a-z]+","^x$"],"env":{"K":"v"}},
+                "slow":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"timeout_s":1,"per_hour":2},
+                "bare":{"path":tree.join("run.sh")}}),
     );
     let s = sessionsation::catalog::record_provider_launch(
         &f.paths,
@@ -1182,15 +1129,28 @@ fn exec_runs_only_pinned_trees_with_token_args_for_the_attested_owner() {
     let ok = agent::runner::exec(
         &f.paths,
         "gated-run",
-        &["--queue".into(), "--name=localica-x".into()],
+        &["--queue".into(), "--name=localica-x".into(), "x".into()],
     )
     .unwrap();
     assert_eq!(ok["status"], 0);
     for (key, args, code) in [
-        ("gated-run", vec!["--name=/etc/x"], "RUNNER_REFUSED"),
-        ("gated-run", vec!["--privileged"], "RUNNER_REFUSED"),
+        (
+            "gated-run",
+            vec!["--queue", "--name=localica-x", "xx"],
+            "RUNNER_REFUSED",
+        ),
+        (
+            "gated-run",
+            vec!["--queue", "--name=localica-x\n", "x"],
+            "RUNNER_REFUSED",
+        ),
+        (
+            "gated-run",
+            vec!["--queue", "--name=/etc/x", "x"],
+            "RUNNER_REFUSED",
+        ),
+        ("gated-run", vec!["--queue"], "RUNNER_REFUSED"),
         ("nope", vec![], "RUNNER_REFUSED"),
-        ("push", vec![], "FORBIDDEN_FOR_ROLE"),
     ] {
         let args: Vec<String> = args.into_iter().map(Into::into).collect();
         let e = agent::runner::exec(&f.paths, key, &args)
@@ -1199,77 +1159,99 @@ fn exec_runs_only_pinned_trees_with_token_args_for_the_attested_owner() {
         assert!(e.starts_with(code), "{key}: {e}");
     }
     fs::write(tree.join("run.sh"), b"#!/bin/sh\necho swapped\n").unwrap();
-    let e = agent::runner::exec(&f.paths, "gated-run", &[])
+    let again = ["--queue", "--name=localica-x", "x"].map(String::from);
+    let e = agent::runner::exec(&f.paths, "gated-run", &again)
         .unwrap_err()
         .to_string();
     assert!(e.starts_with("RUNNER_UNPREPARED"), "{e}");
 }
 
 #[test]
-fn append_checks_kind_own_name_and_controls_and_stamps_the_row() {
+fn exec_kills_the_group_on_timeout_and_limits_runs_per_session_and_target() {
     if !as_root() {
         return;
     }
     let f = fixture();
-    let table = f.paths.root.join("tables/refusals.tsv");
-    fs::create_dir_all(table.parent().unwrap()).unwrap();
-    fs::write(&table, "").unwrap();
+    let tree = pinned_tree_of(&f, b"#!/bin/sh\nsleep 30 &\nwait\n");
     root_json(
-        &f.paths.root.join("runner/append.json"),
-        &json!({"guard.refusals":{"file":table,"max_bytes":200,"columns":3,"kinds":["refusal"],"own_name":1}}),
+        &f.paths.root.join("runner/targets.json"),
+        &json!({"slow":{"path":tree.join("run.sh"),"manifest":tree.join("MANIFEST"),"timeout_s":1,"per_hour":2}}),
     );
     let s = sessionsation::catalog::record_provider_launch(
         &f.paths,
         ProviderId::Claude,
-        "agent-1",
+        "x",
         &uuid::Uuid::new_v4().to_string(),
-        "worker",
+        "s",
         None,
         None,
     )
     .unwrap();
-    // The append reads stdin, so each case runs as a forwarded root child of this process.
     as_session(&f, &s.id);
-    let run = |row: &str| {
-        use std::io::Write;
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_sessionsation"))
-            .arg("--data-dir")
-            .arg(&f.paths.root)
-            .args(["api", "append", "--target", "guard.refusals"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(row.as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
-    };
-    let first = run("refusal\tworker\tblocked push\n");
-    assert!(first.contains("\"appended\":true"), "{first}");
-    for (row, why) in [
-        ("override\tworker\tx", "kind"),
-        ("refusal\tother\tx", "own_name"),
-        ("refusal\tworker", "columns"),
-        ("refusal\tworker\tbell\u{7}", "control"),
-        ("refusal\tworker\tline\u{2028}sep", "control"),
-    ] {
-        assert!(run(row).contains("APPEND_REFUSED"), "{why}");
+    let started = std::time::Instant::now();
+    let e = agent::runner::exec(&f.paths, "slow", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("RUNNER_TIMEOUT"), "{e}");
+    assert!(started.elapsed().as_secs() < 10);
+    let _ = agent::runner::exec(&f.paths, "slow", &[]);
+    let e = agent::runner::exec(&f.paths, "slow", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("RUNNER_RATE_LIMITED"), "{e}");
+}
+
+#[test]
+fn the_staged_localica_targets_table_loads_as_is() {
+    if !as_root() {
+        return;
     }
-    let text = fs::read_to_string(&table).unwrap();
-    let cols: Vec<&str> = text.trim_end().split('\t').collect();
-    assert_eq!(text.lines().count(), 1);
-    assert_eq!(cols[..3], ["refusal", "worker", "blocked push"]);
-    assert_eq!(cols[3], s.id, "stamped with the attested session");
-    assert_eq!(cols[4], "0");
-    fs::remove_file(&table).unwrap();
-    symlink("/etc/hostname", &table).unwrap();
-    assert!(run("refusal\tworker\tx").contains("APPEND_REFUSED"));
+    let f = fixture();
+    let table = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/runner-targets.stage.json"
+    ))
+    .unwrap();
+    let at = f.paths.root.join("runner/targets.json");
+    root_json(&at, &serde_json::from_slice(&table).unwrap());
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "x",
+        &uuid::Uuid::new_v4().to_string(),
+        "s",
+        None,
+        None,
+    )
+    .unwrap();
+    as_session(&f, &s.id);
+    let run = |key: &str, args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        agent::runner::exec(&f.paths, key, &args)
+            .unwrap_err()
+            .to_string()
+    };
+    // Good arguments pass every pattern and stop at the program (absent in the test root).
+    for (key, args) in [
+        ("workarounds", vec!["prompt", "review", "--task", "t-1"]),
+        (
+            "incident",
+            vec!["log", "incident", "abcdefgh-1", "{\"a\":1}"],
+        ),
+        ("defect", vec!["promise", "--defect", "text of a defect"]),
+    ] {
+        let e = run(key, &args);
+        assert!(e.starts_with("RUNNER_UNPREPARED"), "{key}: {e}");
+    }
+    for (key, args) in [
+        ("workarounds", vec!["prompt", "review", "--task", "-bad"]),
+        ("incident", vec!["log", "incident", "x", "{}"]),
+        ("defect", vec!["promise", "--defect", "-x"]),
+        ("defect", vec!["promise", "--defect", "a\nb"]),
+    ] {
+        let e = run(key, &args);
+        assert!(e.starts_with("RUNNER_REFUSED"), "{key}: {e}");
+    }
 }
 
 /// The pinned workflow: hosted runner, no secrets, no token.
@@ -1447,8 +1429,7 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
     .unwrap();
     let mut table: serde_json::Value =
         serde_json::from_slice(&fs::read(f.paths.root.join("agent.json")).unwrap()).unwrap();
-    table["space_policy"] =
-        json!({"localica":{"space_id":"sp","lead_account":"claude:lead","lead_session":lead.id}});
+    table["space_policy"] = json!({"localica":{"space_id":"sp","lead_session":lead.id}});
     root_json(&f.paths.root.join("agent.json"), &table);
     // The mirror: the source repository at the pin, and the imported candidate.
     let m = f.paths.root.join("runner/agent-ci.git");
@@ -1527,7 +1508,7 @@ fn ci_composes_pushes_with_the_deploy_key_and_accepts_only_its_own_run() {
         root_json(
             &f.paths.root.join("runner/targets.json"),
             &json!({"ci":{"path":tree_dir.join("run.sh"),"manifest":tree_dir.join("MANIFEST"),
-                "lead_only":true,"allow":["receipt","*"],"pin":pin,"blob":wf,
+                "pin":pin,"blob":wf,
                 "deploy_key":key,"known_hosts":hosts}}),
         )
     };
@@ -1760,139 +1741,41 @@ fn sha_hex(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
 }
 
-// ---------------------------------- 33 / 48 / 58 / 66: registry, enrollment and login
+// ---------------------------------------------------- 2.0.0: the tag file is retired
 
 #[test]
-fn tagged_accounts_never_reach_registry_db_and_collisions_are_refused() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    register(
-        &f,
-        &[
-            tagged("agent-1", &f.home),
-            Account::with_provider(ProviderId::Claude, "work".into(), String::new()),
-        ],
-    );
-    let db = rusqlite::Connection::open(f.paths.root.join("registry/registry.db")).unwrap();
-    let raw: String = db
-        .query_row("SELECT json FROM state WHERE id=1", [], |r| r.get(0))
-        .unwrap();
+fn the_agent_accounts_file_is_renamed_once_and_never_read_or_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let file = paths.root.join("registry/agent-accounts.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let body = json!([{"name":"agent-1","provider":"claude","run_as":"agent"}]).to_string();
+    fs::write(&file, &body).unwrap();
+    let store = Store::open(&paths).unwrap();
+    let retired = paths
+        .root
+        .join("registry/agent-accounts.json.retired-2.0.0");
+    assert!(!file.exists());
+    assert_eq!(fs::read_to_string(&retired).unwrap(), body);
     assert!(
-        !raw.contains("agent-1") && raw.contains("\"work\""),
-        "{raw}"
+        store.load().unwrap().accounts.is_empty(),
+        "never folded into the registry"
     );
-    let file = f.paths.root.join("registry/agent-accounts.json");
-    assert!(fs::read_to_string(&file).unwrap().contains("agent-1"));
-    assert_eq!(
-        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    let snapshot = sessionsation::store::load_state_snapshot(&f.paths).unwrap();
-    assert!(
-        snapshot
-            .account(ProviderId::Claude, "agent-1")
-            .is_some_and(|a| a.run_as.is_some())
-    );
-    // A release before 1.77 reads registry.db only: the agent account does not exist for it.
-    let mut untagged = tagged("agent-1", &f.home);
-    untagged.run_as = None;
-    let mut store = Store::open(&f.paths).unwrap();
-    let mut state = store.load().unwrap();
-    state.accounts.remove("claude:agent-1");
-    store.save(&state, 2, "t", "").unwrap();
-    let mut v: serde_json::Value = serde_json::from_str(
-        &db.query_row("SELECT json FROM state WHERE id=1", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    v["accounts"]["claude:agent-1"] = serde_json::to_value(&untagged).unwrap();
-    db.execute("UPDATE state SET json=?1 WHERE id=1", [v.to_string()])
-        .unwrap();
-    fs::write(
-        &file,
-        serde_json::to_string(&[tagged("agent-1", &f.home)]).unwrap(),
-    )
-    .unwrap();
-    let e = sessionsation::store::load_state_snapshot(&f.paths)
-        .unwrap_err()
-        .to_string();
-    assert!(e.starts_with("ACCOUNT_NAME_COLLISION"), "{e}");
-}
-
-#[test]
-fn enroll_takes_only_the_agent_home_shape_and_never_a_shared_store_link() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let right = f.home.join("claude/agent-1");
-    for (dir, user, code) in [
-        (
-            f.home.join("accounts/claude/agent-1"),
-            "agent",
-            "INVALID_CONFIG_DIR",
-        ),
-        (right.clone(), "root", "RUN_AS_MISMATCH"),
-    ] {
-        let e =
-            agent::enroll(&f.paths, ProviderId::Claude, "agent-1", Some(&dir), user).unwrap_err();
-        assert!(e.to_string().starts_with(code), "{e}");
-    }
-    let a = agent::enroll(
-        &f.paths,
-        ProviderId::Claude,
-        "agent-1",
-        Some(&right),
-        "agent",
-    )
-    .unwrap();
-    assert!(right.is_dir() && a.run_as.is_some() && a.auth_required);
-    assert!(
-        sessionsation::shared_state::managed_home(&right).is_none(),
-        "no accounts/ component"
-    );
-}
-
-#[test]
-fn login_runs_in_the_account_netns_never_the_host_network() {
-    if !as_root() {
-        return;
-    }
-    let f = fixture();
-    let bin = provider_install(&f);
-    let a = tagged("agent-1", &f.home);
-    fs::create_dir_all(f.home.join("claude/agent-1")).unwrap();
-    register(&f, std::slice::from_ref(&a));
-    let id = sessionsation::provider::AccountRef::parse("claude:agent-1").unwrap();
-    give(&f);
-    assert!(agent::login(&f.paths, &id).unwrap());
-    let log = fs::read_to_string(f.tools.join("bwrap.log")).unwrap();
-    assert!(
-        !log.contains("--unshare-net") && !log.contains("--share-net"),
-        "{log}"
-    );
-    assert!(
-        log.contains(&format!("{} auth login --claudeai", bin.display())),
-        "{log}"
-    );
-    assert!(log.contains(&format!(
-        "--setenv CLAUDE_CONFIG_DIR {}",
-        f.home.join("claude/agent-1").display()
-    )));
-    let ip = fs::read_to_string(f.tools.join("ip.log")).unwrap_or_default();
-    assert!(
-        ip.contains("netns add ssn-acct-") && ip.contains("netns del ssn-acct-"),
-        "{ip}"
-    );
-    let plain = sessionsation::provider::AccountRef::parse("claude:work").unwrap();
-    assert!(
-        !agent::login(&f.paths, &plain).unwrap(),
-        "untagged accounts log in as before"
-    );
+    let events = |_: &Store| -> i64 {
+        rusqlite::Connection::open(paths.root.join(sessionsation::layout::REGISTRY_DB))
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE kind=?1",
+                [sessionsation::store::AGENT_ACCOUNTS_RETIRED_EVENT],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(events(&store), 1);
+    drop(store);
+    let again = Store::open(&paths).unwrap();
+    assert_eq!(events(&again), 1, "once");
+    assert_eq!(fs::read_to_string(&retired).unwrap(), body);
 }
 
 // ------------------------------------------------------------- 41 / 42 / 52: netns
@@ -2044,88 +1927,49 @@ fn host_gated_session_netns_reaches_internet_not_host_or_lan() {
     assert!(text.contains("internet"), "{text}");
 }
 
-// ------------------------------------------------------- 46 / 61: LEAD admission and rebind
+// ------------------------------------------------------------ 46 / 61: LEAD routing
 
 #[test]
-fn lead_admission_needs_the_exact_session_or_a_consumed_reservation() {
+fn lead_rebind_names_any_session_and_the_caller_reports_facts() {
     if !as_root() {
         return;
     }
     let f = fixture();
     let mut table: serde_json::Value =
         serde_json::from_slice(&fs::read(f.paths.root.join("agent.json")).unwrap()).unwrap();
-    table["space_policy"] = json!({"localica":{"space_id":"sp","lead_account":"claude:localica-lead","lead_session":"L1"}});
+    // A 1.79.0 table with `lead_account` still loads: the field is ignored.
+    table["space_policy"] =
+        json!({"localica":{"space_id":"sp","lead_account":"claude:x","lead_session":"L1"}});
     root_json(&f.paths.root.join("agent.json"), &table);
-    let admit = |acct: &str, resume: Option<&str>, req: &str| {
-        agent::admit_untagged(&f.paths, Some("sp"), acct, resume, req)
-    };
-    assert!(
-        admit("claude:work", None, "r1")
-            .unwrap_err()
-            .to_string()
-            .starts_with("RUN_AS_REQUIRED")
+    let conv = uuid::Uuid::new_v4().to_string();
+    let s = sessionsation::catalog::record_provider_launch(
+        &f.paths,
+        ProviderId::Claude,
+        "any",
+        &conv,
+        "n",
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(agent::lead_rebind(&f.paths, "nowhere", &s.id).is_err());
+    assert!(agent::lead_rebind(&f.paths, "localica", "nosuchsession").is_err());
+    // No account check, sandboxed or not.
+    sandboxed_launch(&f, &s.id, &[]);
+    agent::lead_rebind(&f.paths, "localica", &s.id).unwrap();
+    let table = agent::table(&f.paths).unwrap().unwrap();
+    assert_eq!(
+        table.space_policy["localica"].lead_session.as_deref(),
+        Some(s.id.as_str())
     );
-    assert!(
-        admit("claude:localica-lead", None, "r1").is_err(),
-        "no fresh clause"
-    );
-    assert!(admit("claude:localica-lead", Some("L2"), "r1").is_err());
-    assert!(admit("claude:localica-lead", Some("L1"), "r1").is_ok());
-    assert!(agent::admit_untagged(&f.paths, Some("elsewhere"), "claude:work", None, "r1").is_ok());
-    // A stopped session is a valid rebind target; a tagged one or another account is not.
-    let lead = tagged("localica-lead", &f.home);
-    register(&f, &[lead]);
-    let session = |acct: &str| {
-        let conv = uuid::Uuid::new_v4().to_string();
-        let s = sessionsation::catalog::record_provider_launch(
-            &f.paths,
-            ProviderId::Claude,
-            acct,
-            &conv,
-            acct,
-            None,
-            None,
-        );
-        s.unwrap().id
-    };
-    assert!(agent::lead_rebind(&f.paths, "localica", Some(&session("work"))).is_err());
-    let on_tagged = session("localica-lead");
-    assert!(
-        agent::lead_rebind(&f.paths, "localica", Some(&on_tagged)).is_err(),
-        "tagged"
-    );
-    let mut store = Store::open(&f.paths).unwrap();
-    let mut state = store.load().unwrap();
-    state
-        .accounts
-        .get_mut("claude:localica-lead")
-        .unwrap()
-        .run_as = None;
-    state
-        .accounts
-        .get_mut("claude:localica-lead")
-        .unwrap()
-        .config_home = None;
-    store.save(&state, 2, "t", "").unwrap();
-    drop(store);
-    let stopped = session("localica-lead");
-    agent::lead_rebind(&f.paths, "localica", Some(&stopped)).unwrap();
-    assert!(admit("claude:localica-lead", Some(&stopped), "r1").is_ok());
-    // --reserve: exactly one root launch consumes it and becomes LEAD.
-    agent::lead_rebind(&f.paths, "localica", None).unwrap();
-    admit("claude:localica-lead", None, "r2").unwrap();
-    assert!(
-        admit("claude:localica-lead", None, "r3").is_err(),
-        "held by r2"
-    );
-    agent::bind_reserved(&f.paths, "r2", "N1").unwrap();
-    assert!(
-        admit("claude:localica-lead", None, "r4").is_err(),
-        "consumed"
-    );
-    assert!(admit("claude:localica-lead", Some("N1"), "r5").is_ok());
     let journal = fs::read_to_string(f.paths.root.join("agent/journal.jsonl")).unwrap();
-    assert_eq!(journal.matches("lead.rebound").count(), 3, "{journal}");
+    assert_eq!(journal.matches("lead.rebound").count(), 1, "{journal}");
+    let v = agent::caller(&f.paths, None, None).unwrap();
+    for gone in ["role", "reserve"] {
+        assert!(v.get(gone).is_none(), "{v}");
+    }
+    assert_eq!(v["sandboxed"], false, "{v}");
+    assert_eq!(v["lead"], false, "{v}");
 }
 
 // BV-10 pre-flight: the new binary's own self-test, run directly (no daemon).
@@ -2147,7 +1991,7 @@ fn agent_io_deadline_covers_input_output_and_exit_and_kills_by_pidfd() {
         return;
     }
     let f = fixture();
-    fs::create_dir_all(f.home.join("h")).unwrap();
+    fs::create_dir_all(f.home.join("sessions").join("h")).unwrap();
     let home = confined(&f, "h");
     let pid_log = f.tools.join("hung.pid");
     for (body, why) in [
@@ -2202,7 +2046,7 @@ fn agent_sends_to_lead_side_sessions_are_plain_text() {
         return;
     }
     let f = fixture();
-    register(&f, &[tagged("agent-1", &f.home)]);
+    register(&f, &[account("agent-1", &f.home)]);
     let lead = sessionsation::catalog::record_provider_launch(
         &f.paths,
         ProviderId::Claude,
@@ -2225,23 +2069,21 @@ fn agent_sends_to_lead_side_sessions_are_plain_text() {
     .unwrap();
     let send = |to: &str| {
         let mut v = json!({"session_id":to,"text":"/clear\u{1b}[201~"});
-        agent::sanitize_send(&f.paths, &mut v);
-        v["text"].as_str().unwrap().to_owned()
+        agent::sanitize_send(&f.paths, &mut v).map(|()| v["text"].as_str().unwrap().to_owned())
     };
     assert_eq!(
-        send(&lead.id),
+        send(&lead.id).unwrap(),
         "/clear\u{1b}[201~",
         "a root caller's send is untouched"
     );
     as_session(&f, &peer.id);
+    sandboxed_launch(&f, &peer.id, &[]);
+    // A sandboxed caller reaches itself and its Space's lead only (none here).
+    let refused = send(&lead.id).unwrap_err().to_string();
+    assert!(refused.starts_with("FORBIDDEN_FOR_ROLE"), "{refused}");
     assert_eq!(
-        send(&lead.id),
-        "clear",
-        "an agent's send to a LEAD-side session"
-    );
-    assert_eq!(
-        send(&peer.id),
+        send(&peer.id).unwrap(),
         "/clear\u{1b}[201~",
-        "agent to agent stays as sent"
+        "to itself stays as sent"
     );
 }

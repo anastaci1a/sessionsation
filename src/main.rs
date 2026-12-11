@@ -126,7 +126,7 @@ enum Commands {
         #[command(subcommand)]
         command: ProviderHookCommand,
     },
-    /// Contract 1.77.0 (root): run a command as the agent in a tagged session's sandbox, or
+    /// Contract 1.77.0 (root): run a command as the agent in a sandboxed session's sandbox, or
     /// prove the sandbox on this host (`--self-test`, the cutover pre-flight).
     #[command(hide = true)]
     SandboxExec {
@@ -607,10 +607,6 @@ enum AccountCommand {
         /// Claude and Gemini: do not start the interactive login after enrolling a fresh managed home.
         #[arg(long)]
         no_login: bool,
-        /// Contract 1.77.0: a dedicated agent account (`agent`); --config-dir must be
-        /// `<platform>/<name>` below the agent home, created as the agent; log in with `account login`.
-        #[arg(long, value_name = "USER", requires = "config_dir")]
-        run_as: Option<String>,
         name: String,
     },
     /// Log in: Codex prints a device code; Claude runs `claude auth login --claudeai` here; Gemini runs `gemini` with NO_BROWSER=true here (choose Login with Google).
@@ -1602,19 +1598,6 @@ async fn account(paths: Paths, command: AccountCommand) -> Result<()> {
                 json!({"schema_version":1,"observed_at":at,"range":{"start":start,"end":end,"step":step},"history":history}),
             )?;
         }
-        AccountCommand::Add {
-            platform,
-            config_dir,
-            run_as: Some(user),
-            name,
-            ..
-        } => {
-            let id = AccountRef::parse(&format!("{platform}:{name}"))?;
-            let extra = json!({"config_dir":config_dir,"run_as":user});
-            print_json(account_call(&paths, &id, "account/add", extra).await?)?;
-        }
-        AccountCommand::Login { name }
-            if sessionsation::agent::login(&paths, &resolve_account(&paths, &name)?)? => {}
         AccountCommand::Login { name }
             if provider::native::is_native(resolve_account(&paths, &name)?.provider) =>
         {

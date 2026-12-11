@@ -12,17 +12,6 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{os::unix::process::CommandExt, path::Path};
 
 fn context(paths: &Paths, name: &str) -> Result<(Enrolled, Config)> {
-    // Contract 1.77.0: a tagged account is never read by root; its home is the sandbox's.
-    if let Some(a) = crate::provider::resolve::confined_account(paths, ProviderId::Claude, name)? {
-        ensure!(a.enabled, "ACCOUNT_UNAVAILABLE: account is disabled");
-        let enrolled = Enrolled {
-            name: a.name,
-            home: std::path::PathBuf::new(),
-            enabled: a.enabled,
-            auth_required: a.auth_required,
-        };
-        return Ok((enrolled, crate::store::load_config(paths)?));
-    }
     let account = claude::account(paths, name)?;
     crate::accounts::ensure_available(paths, ProviderId::Claude, name)?;
     ensure!(account.enabled, "ACCOUNT_UNAVAILABLE: account is disabled");
@@ -94,7 +83,7 @@ pub fn resume_directory(session: &catalog::Session, observation: &Observation) -
     Ok(directory)
 }
 
-/// Launch settings; an untagged home also accepts inbound peer messages (never a tagged one).
+/// Launch settings; an unsandboxed session also accepts inbound peer messages.
 fn settings_for(config: &Config, mode: LaunchPermissions, home: Option<&Path>) -> Result<String> {
     let exe = crate::provider::claude::hooks::executable()?;
     let settings = claude::launch_settings(&exe, mode, config.claude_statusline_refresh_seconds);
@@ -108,10 +97,9 @@ fn exec(p: &Paths, home: &Path, cwd: &Path, argv: &[String], s: &catalog::Sessio
     let mut command = claude::command(config, home);
     // Contract 1.62.0 (SM7).
     crate::provider::set_session_env(&mut command, &s.id);
-    if home.as_os_str().is_empty() {
-        // Tagged (1.77.0): launch-prep does hooks and trust as the agent inside the sandbox.
-        let account = crate::provider::resolve::confined_of(p, s)?.context("ACCOUNT_NOT_FOUND")?;
-        let writable = crate::agent::session_writable(p, s, cwd)?;
+    if let Some(writable) = crate::agent::session_writable(p, s, cwd)? {
+        // Sandboxed: launch-prep does hooks and trust as the agent inside the sandbox.
+        let account = crate::provider::resolve::account_of(p, s)?;
         command.args(&argv[1..]).current_dir(cwd);
         let plan = crate::agent::sandbox::session_plan(p, s, &account, &command, &writable)?;
         crate::external::reap::enter(p, &s.id, None, true)?; // 1.78.0: bwrap and all inside
@@ -141,10 +129,7 @@ pub async fn exec_new(
     let cwd = std::env::current_dir()?;
     ensure!(cwd.is_dir(), "working directory is not a directory");
     let directory = cwd.to_str().context("working directory is not UTF-8")?;
-    let tagged = account.home.as_os_str().is_empty();
-    if !tagged {
-        claude::prelaunch_gate(&config, &account.home).await?;
-    }
+    claude::prelaunch_gate(&config, &account.home).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let attachment = crate::external::current_attachment(paths)?;
     let session = match creation {
@@ -162,7 +147,11 @@ pub async fn exec_new(
         )?,
     };
     let mode = config.effective_launch_permissions();
-    let settings = settings_for(&config, mode, (!tagged).then_some(account.home.as_path()))?;
+    let settings = settings_for(
+        &config,
+        mode,
+        (!crate::agent::sandboxed(paths, &session)).then_some(account.home.as_path()),
+    )?;
     // Contract 1.49.0: an admitted launch carries its exact model and effort; a one-pass
     // `session launch` that asked for initial-prompt delivery hands the brief over here.
     let mut options = claude::StartOptions::default();
@@ -192,14 +181,14 @@ pub async fn exec_resume(paths: &Paths, id: &str, generation: &str) -> Result<()
     crate::lifecycle::ensure_available(paths, &session.conversation_id, None)?;
     let _lock = crate::external::conversation_lock(paths, &session.conversation_id)?;
     crate::messaging::headless::ensure_idle(paths, &session.conversation_id)?;
-    let tagged = account.home.as_os_str().is_empty();
+    let sandboxed = crate::agent::sandboxed(paths, &session);
     let mut observation = claude::observe(
         &account.home,
         &session.conversation_id,
         session.attachment.as_ref(),
     );
-    if tagged {
-        // Contract 1.77.0: the transcript is looked up as the agent, in the session's home.
+    if sandboxed {
+        // The transcript of a sandboxed session is looked up as the agent, in its own home.
         let found = crate::agent::session_transcript(paths, &session)?.and_then(|(_, t)| t);
         observation.availability = if found.is_some() { "stopped" } else { "stale" };
         observation.transcript = found.map(Into::into);
@@ -213,14 +202,16 @@ pub async fn exec_resume(paths: &Paths, id: &str, generation: &str) -> Result<()
         ensure_resumable(&session, &observation)?;
     }
     let directory = resume_directory(&session, &observation)?;
-    if !tagged {
-        claude::prelaunch_gate(&config, &account.home).await?;
-    }
+    claude::prelaunch_gate(&config, &account.home).await?;
     let attachment = crate::external::current_attachment(paths)?;
     let current = catalog::move_attachment(paths, &session, attachment, None)?;
     crate::inline::mark_attached(paths);
     let mode = config.effective_launch_permissions();
-    let settings = settings_for(&config, mode, (!tagged).then_some(account.home.as_path()))?;
+    let settings = settings_for(
+        &config,
+        mode,
+        (!sandboxed).then_some(account.home.as_path()),
+    )?;
     let mut argv = if fresh {
         claude::new_argv_with(
             &config,

@@ -5,7 +5,7 @@
 //! seccomp filter from [`SECCOMP`] and `--info-fd`/`--block-fd`: a root helper records the
 //! sandbox child's pid namespace in `attest.json` (refusing the host's) before the child
 //! may run.
-use super::{Attest, User, io::tool};
+use super::{Attest, User, io::tool, mirror};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,9 +18,9 @@ use std::{
 
 /// Read-only system trees every sandbox gets.
 const SYSTEM: [&str; 7] = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"];
-/// Bound from the account home into a session home; everything else is per session.
-pub const CLAUDE_ALLOWLIST: [&str; 7] = [
-    ".credentials.json", // guard-allow(oauth): the name of the file bound, never read
+/// Bound read-only from the account home into a session home (the agent cannot change
+/// settings or hooks that root sessions run); everything else is per session.
+pub const CLAUDE_ALLOWLIST: [&str; 6] = [
     "settings.json",
     "statsig/",
     "commands/",
@@ -45,6 +45,9 @@ pub struct Plan {
     /// `(source, destination)` read-write and read-only binds, in order.
     pub rw: Vec<Bind>,
     pub ro: Vec<Bind>,
+    /// Read-only binds inside a read-write one (the allowlist in a session home): mounted last.
+    #[serde(default)]
+    pub nested: Vec<Bind>,
     /// Hidden inside a bound input (a directory gets a tmpfs, a file `/dev/null`).
     pub masks: Vec<PathBuf>,
     /// `/run/netns/<name>` to join; None: no network at all (`--unshare-net`).
@@ -99,12 +102,12 @@ impl Plan {
         self.rw
             .push((path.to_path_buf(), path.to_path_buf(), Kind::Dir));
     }
-    /// A confined home and (for a session) the account allowlist bound into it.
+    /// A confined home and (for a session) the account allowlist bound read-only into it.
     pub(crate) fn home(&mut self, home: &super::ConfinedHome) {
         self.bind(home.base.fs());
-        self.rw.extend(home.extra.iter().cloned());
+        self.nested.extend(home.extra.iter().cloned());
     }
-    /// A tagged session's mounts: its home, its writable set, the table's inputs and masks.
+    /// A sandboxed session's mounts: its home, its writable set, the table's inputs and masks.
     fn session(&mut self, table: &super::Table, home: &super::ConfinedHome, writable: &[PathBuf]) {
         self.home(home);
         for w in writable {
@@ -130,7 +133,7 @@ impl Plan {
         Ok(command)
     }
     /// The bwrap argv (after the program name); `fds` are (seccomp, info, block) and
-    /// `sources` the pinned descriptor of each `ro` then `rw` source (None: absent, skipped).
+    /// `sources` the pinned descriptor of each `ro`, `rw` then `nested` source (None: absent, skipped).
     pub fn bwrap_args(
         &self,
         fds: (RawFd, RawFd, RawFd),
@@ -182,7 +185,8 @@ impl Plan {
             .ro
             .iter()
             .map(|b| ("--ro-bind-fd", b))
-            .chain(self.rw.iter().map(|b| ("--bind-fd", b)));
+            .chain(self.rw.iter().map(|b| ("--bind-fd", b)))
+            .chain(self.nested.iter().map(|b| ("--ro-bind-fd", b)));
         for ((kind, (_, dest, _)), fd) in binds.zip(sources) {
             if let Some(fd) = fd {
                 parents(dest, &mut a);
@@ -309,17 +313,17 @@ fn pin(path: &Path, sha256: &str) -> Result<OwnedFd> {
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(path)
-        .with_context(|| format!("RUN_AS_UNPREPARED: provider {}", path.display()))?;
+        .with_context(|| format!("SANDBOX_UNPREPARED: provider {}", path.display()))?;
     let m = file.metadata()?;
     ensure!(
         m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0,
-        "RUN_AS_UNPREPARED: provider {} must be a root-owned file without group/other write",
+        "SANDBOX_UNPREPARED: provider {} must be a root-owned file without group/other write",
         path.display()
     );
     let via = std::fs::File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     ensure!(
         crate::generation::hex_reader(via)? == sha256,
-        "RUN_AS_UNPREPARED: provider {} does not match its pinned sha256",
+        "SANDBOX_UNPREPARED: provider {} does not match its pinned sha256",
         path.display()
     );
     let fd = OwnedFd::from(file);
@@ -443,7 +447,8 @@ pub fn enter(plan: &Plan) -> Result<std::convert::Infallible> {
         .rw
         .iter()
         .map(|b| source(b, Some(plan.uid), hook.as_deref()));
-    let sources: Vec<Option<OwnedFd>> = ro.chain(rw).collect::<Result<_>>()?;
+    let nested = plan.nested.iter().map(|b| source(b, None, None));
+    let sources: Vec<Option<OwnedFd>> = ro.chain(rw).chain(nested).collect::<Result<_>>()?;
     let raw: Vec<_> = sources
         .iter()
         .map(|f| f.as_ref().map(AsRawFd::as_raw_fd))
@@ -563,10 +568,10 @@ pub fn attest_helper(args: &[String]) -> Result<()> {
     done
 }
 
-/// `launch-prep --home H [--template T] [--hooks CMD] [--trust DIR] -- PROVIDER ARGV…`, run
+/// `launch-prep --home H [--template T] [--creds-link DIR] [--trust DIR] -- PROVIDER ARGV…`, run
 /// as the agent inside the sandbox: seed `.claude.json` from the root-owned template
-/// (`O_NOFOLLOW|O_EXCL`), install the hooks into `settings.json`, pre-trust the folder, then
-/// exec the provider. Root writes nothing into an agent home at launch.
+/// (`O_NOFOLLOW|O_EXCL`), pre-trust the folder, then exec the provider. Root writes nothing
+/// into an agent home at launch; the hooks are the account's own read-only `settings.json`.
 pub fn launch_prep(args: &[String]) -> Result<()> {
     use std::os::unix::process::CommandExt as _;
     let split = args.iter().position(|a| a == "--").context("usage")?;
@@ -588,8 +593,13 @@ pub fn launch_prep(args: &[String]) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
-    if let Some(hooks) = get("--hooks") {
-        crate::provider::claude::hooks::install(&home, hooks)?;
+    if let Some(target) = get("--creds-link") {
+        let link = home.join(crate::provider::claude::oauth::CREDENTIALS_FILE);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(
+            Path::new(target).join(crate::provider::claude::oauth::CREDENTIALS_FILE),
+            link,
+        )?;
     }
     if let Some(dir) = get("--trust") {
         crate::provider::claude::trust::pretrust_before_start(&home, Path::new(dir));
@@ -598,7 +608,7 @@ pub fn launch_prep(args: &[String]) -> Result<()> {
     Err(std::process::Command::new(program).args(rest).exec().into())
 }
 
-/// A tagged session's sandbox: its own home with the account allowlist bound in, the writable
+/// A sandboxed session's sandbox: its own home with the account allowlist bound in, the writable
 /// set, the table's read-only inputs, its hook pipe, the agent socket, the pinned provider
 /// binary; `command` is the provider command as built for root (args, env, directory).
 pub fn session_plan(
@@ -620,16 +630,22 @@ pub fn session_plan(
     );
     let mut entries = vec![format!("{id}/")];
     entries.extend(allow.iter().map(|n| format!("{id}/{n}")));
+    entries.push(format!(
+        "{id}/{}",
+        crate::provider::claude::oauth::CREDENTIALS_FILE
+    ));
     sessions.ensure(&entries.iter().map(String::as_str).collect::<Vec<_>>())?;
-    if let Some(home) = resolve::home(paths, account)?.confined() {
-        home.ensure(allow)?;
-    }
     let home = resolve::session_home(paths, id, account)?;
     let install = table.install(account.provider)?;
     let mut plan = Plan::new(&paths.root, "sandbox", Some(id), &user);
     plan.session(&table, &home, writable);
     let exe = super::io::exe()?;
     plan.ro.push((exe.clone(), exe.clone(), Kind::File));
+    // The hooks and status line the account's settings name run this executable by its stable path.
+    let stable = crate::provider::claude::hooks::executable()?;
+    if stable != exe {
+        plan.ro.push((exe.clone(), stable, Kind::File));
+    }
     // The launcher (later the bwrap monitor) holds a receiver for the session's lifetime.
     let (pipe, receiver) = super::hook_pipe(paths, id)?;
     let receiver = OwnedFd::from(receiver);
@@ -647,6 +663,14 @@ pub fn session_plan(
         &super::netns::session_name(id),
     )?);
     let sh = home.base.fs().to_path_buf();
+    // The login without its refresh token, root-written (before the sandbox starts) and bound
+    // read-only as a directory; `launch-prep` links the home's credentials file into it. An
+    // account with no login binds nothing: the session is logged out.
+    let linked = mirror::sync(paths, id, account, user.gid).is_ok();
+    if linked {
+        plan.nested
+            .push((mirror::dir(paths, id), CRED_IN.into(), Kind::Dir));
+    }
     plan.env.retain(|(k, _)| k != "HOME");
     for (k, v) in command.get_envs() {
         if let (Some(v), Some(k)) = (v, k.to_str()) {
@@ -671,11 +695,13 @@ pub fn session_plan(
         .context("no directory")?
         .to_path_buf();
     let mut argv: Vec<PathBuf> = vec![exe.clone(), "launch-prep".into(), "--home".into(), sh];
-    if resolve::tagged_sessions(account.provider) {
+    if resolve::sandbox_supported(account.provider) {
         let template = paths.root.join(super::TEMPLATE);
         plan.ro.push((template, TEMPLATE_IN.into(), Kind::File));
-        let hooks = crate::provider::claude::hooks::command(&exe);
-        argv.extend(["--template", TEMPLATE_IN, "--hooks", &hooks, "--trust"].map(PathBuf::from));
+        argv.extend(["--template", TEMPLATE_IN, "--trust"].map(PathBuf::from));
+        if linked {
+            argv.extend(["--creds-link", CRED_IN].map(PathBuf::from));
+        }
         argv.push(plan.cwd.clone());
     }
     argv.push("--".into());
@@ -684,11 +710,13 @@ pub fn session_plan(
     plan.argv = argv;
     Ok(plan)
 }
+/// Where the read-only credentials mirror directory appears in a sandbox.
+const CRED_IN: &str = "/run/sessionsation/cred";
 /// Where the root-owned `.claude.json` template appears in a sandbox.
 const TEMPLATE_IN: &str = "/run/sessionsation/claude-config.json";
 
 /// `sandbox-exec --session ID -- CMD…` (root; the gated suite runner): CMD as the agent in a
-/// fresh sandbox of that tagged session's home and writable set, on the session's network;
+/// fresh sandbox of that sandboxed session's home and writable set, on the session's network;
 /// inherited descriptors (the suite lease) stay open. `--self-test` (cutover pre-flight): the
 /// new binary proves the launcher, the agent uid and the seccomp filter on this host.
 pub fn exec_command(
@@ -701,19 +729,16 @@ pub fn exec_command(
     match session {
         Some(id) => {
             let s = crate::catalog::find(paths, id)?;
-            let account = crate::provider::resolve::confined_of(paths, &s)?
-                .context("RUN_AS_REQUIRED: not a tagged session")?;
-            let home = crate::provider::resolve::session_home(paths, id, &account)?;
             let directory = s
                 .directory
                 .as_deref()
                 .map(PathBuf::from)
                 .unwrap_or_default();
-            plan.session(
-                &table,
-                &home,
-                &super::session_writable(paths, &s, &directory)?,
-            );
+            let writable = super::session_writable(paths, &s, &directory)?
+                .context("INVALID_ARGUMENT: not a sandboxed session")?;
+            let account = crate::provider::resolve::account_of(paths, &s)?;
+            let home = crate::provider::resolve::session_home(paths, id, &account)?;
+            plan.session(&table, &home, &writable);
             // A running session's namespace is joined as it is (its rules re-checked).
             let ns = super::netns::session_name(id);
             plan.netns = Some(match super::netns::exists(&ns) {

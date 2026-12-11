@@ -1,0 +1,28 @@
+{
+  "workarounds": {
+    "path": "/mnt/disk1/live/projects/localica/feedback/lead/tools/lead",
+    "args": [
+      "^prompt$",
+      "^review$",
+      "^--task$",
+      "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+    ]
+  },
+  "incident": {
+    "path": "/mnt/disk1/live/projects/localica/feedback/lead/tools/lead",
+    "args": [
+      "^log$",
+      "^incident$",
+      "^[a-z0-9-]{8,64}$",
+      "^\\{[^\\t\\n]{1,4000}\\}$"
+    ]
+  },
+  "defect": {
+    "path": "/mnt/disk1/live/projects/localica/feedback/lead/tools/lead",
+    "args": [
+      "^promise$",
+      "^--defect$",
+      "^[^-\\t\\n][^\\t\\n]{0,2000}$"
+    ]
+  }
+}

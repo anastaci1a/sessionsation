@@ -12,6 +12,8 @@ clap = { version = "4", features = ["derive"] }
 fs2 = "0.4"
 futures-util = { version = "0.3", features = ["sink"] }
 libc = "0.2"
+# Contract 2.0.0: `api exec` argument patterns.
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -38,6 +40,5 @@ opt-level = 2
 
 # Test-only: the source guard (src/guard.rs). Never part of the release graph.
 [dev-dependencies]
-regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 # The receipts ledger tests count the SQL each connection runs (messaging::ledger::trace).
 rusqlite = { version = "0.38", features = ["bundled", "trace"] }
