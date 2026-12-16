@@ -1426,6 +1426,28 @@ fn a_sandboxed_session_runs_stops_and_archives_by_its_attested_sandbox() {
         .unwrap();
     attest_as(&f.paths, sandbox.id(), "session", &s.id);
     assert_eq!(seen(), ("running", Some(sandbox.id())));
+    // Its activity comes from its own transcript, read as the agent; active since its sandbox start.
+    let user = json!({"type":"user","timestamp":"2026-12-16T00:00:00Z","message":{"content":"hi"}});
+    put(
+        &format!("projects/-x/{}.jsonl", s.conversation_id),
+        line(user),
+    );
+    give(&f);
+    let o = sessionsation::provider::native::reconcile(&f.paths).unwrap()[&s.id]
+        .0
+        .clone();
+    assert!(o.transcript.is_none() && o.active_since.is_some(), "{o:?}");
+    let mut row = json!({"id": s.id, "conversation_id": s.conversation_id});
+    let now = sessionsation::daemon::now();
+    sessionsation::native_activity::apply(
+        &f.paths,
+        ProviderId::Claude,
+        &f.home,
+        &mut row,
+        Some(&o),
+        now,
+    );
+    assert_eq!(row["activity"], "busy", "{row}");
     let (g, rid) = (s.generation(), uuid::Uuid::new_v4().to_string());
     let target = ["--session", &s.id, "--expected-generation", &g];
     let archive = [

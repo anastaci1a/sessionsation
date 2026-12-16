@@ -190,8 +190,8 @@ pub async fn observe_command(
     let account = native::account(paths, provider, &session.account)?;
     let archived = crate::external::archiving::is_archived(paths, &session.id)?;
     let running = o.availability == "running";
-    let mut row = json!({});
-    crate::native_activity::apply(provider, &account.home, &mut row, Some(&o), now);
+    let mut row = json!({"id": session.id, "conversation_id": session.conversation_id});
+    crate::native_activity::apply(paths, provider, &account.home, &mut row, Some(&o), now);
     let live = &row["live_activity"];
     let state = match (archived, running, live["state"].as_str()) {
         (true, _, _) => "disconnected",

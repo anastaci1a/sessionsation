@@ -24,8 +24,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 81;
-pub const CONTRACT_PATCH: u32 = 1;
-pub const CONTRACT_VERSION: &str = "1.81.1";
+pub const CONTRACT_PATCH: u32 = 2;
+pub const CONTRACT_VERSION: &str = "1.81.2";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2869,7 +2869,7 @@ pub async fn state_filtered(paths: &Paths, filter: ArchiveFilter) -> Result<Valu
             }
             value["placement"] = placements["memberships"][id.as_str()].clone();
             if let Some((o, home)) = observed.get(&id) {
-                if let Some(facts) = crate::native_activity::apply(provider, home, &mut value, Some(o), now) {
+                if let Some(facts) = crate::native_activity::apply(paths, provider, home, &mut value, Some(o), now) {
                     turns.push(provider::events::Turns { session_id: id.clone(), provider, conversation_id: value["conversation_id"].as_str().unwrap_or_default().to_owned(), runtime: value["pid"].as_i64(), facts });
                 }
             }

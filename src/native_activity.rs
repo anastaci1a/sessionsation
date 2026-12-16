@@ -60,10 +60,13 @@ fn read_tail(path: &Path, limit: u64) -> Option<(String, bool)> {
     Some((text, from == 0))
 }
 
-/// Scan complete records newest first with `decide`; widen the tail once.
-fn scan(path: &Path, decide: impl Fn(&Value) -> Option<Verdict>) -> Option<Verdict> {
+/// Scan complete records newest first with `decide`; widen the tail (`read`) once.
+fn scan(
+    read: impl Fn(u64) -> Option<(String, bool)>,
+    decide: impl Fn(&Value) -> Option<Verdict>,
+) -> Option<Verdict> {
     for limit in TAILS {
-        let (text, whole) = read_tail(path, limit)?;
+        let (text, whole) = read(limit)?;
         let found = text
             .lines()
             .rev()
@@ -298,23 +301,28 @@ pub fn facts(
     home: &Path,
     o: &Observation,
     now_ms: i64,
+    sandbox: Option<(crate::agent::ConfinedHome, String)>,
 ) -> Option<(TurnFacts, i64)> {
     let transcript = o.transcript.as_deref();
     match crate::provider::ops::facts(provider).transcript {
         TranscriptFormat::ClaudeJsonl => {
-            let verdict = transcript.and_then(|t| scan(t, claude_record));
+            let verdict = match (transcript, sandbox) {
+                (Some(t), _) => scan(|n| read_tail(t, n), claude_record),
+                (None, Some((h, t))) => scan(|n| h.tail_lines(&t, n), claude_record),
+                _ => None,
+            };
             // A tool_use or prompt older than the unanswered window is still work for
             // Claude (tools may run for hours); only registry waiting upgrades it.
             combine(verdict, registry(home, o), now_ms, false)
         }
         TranscriptFormat::GeminiChat => {
-            let v = transcript.and_then(|t| scan(t, gemini_record))?;
+            let v = transcript.and_then(|t| scan(|n| read_tail(t, n), gemini_record))?;
             combine(Some(v), None, now_ms, true)
         }
         TranscriptFormat::AgyLog => {
             let v = transcript
                 .and_then(antigravity_log)
-                .and_then(|log| scan(&log, antigravity_record))?;
+                .and_then(|log| scan(|n| read_tail(&log, n), antigravity_record))?;
             combine(Some(v), None, now_ms, true)
         }
         TranscriptFormat::None => None,
@@ -334,6 +342,7 @@ pub fn activity_label(f: &TurnFacts) -> &'static str {
 /// sessions with an observation get a value; unknown evidence is an explicit
 /// `unknown` state, never a guess.
 pub fn apply(
+    paths: &crate::paths::Paths,
     provider: ProviderId,
     home: &Path,
     value: &mut Value,
@@ -343,7 +352,11 @@ pub fn apply(
     value["activity"] = Value::Null;
     value["live_activity"] = Value::Null;
     let o = observed.filter(|o| o.availability == "running")?;
-    match facts(provider, home, o, now * 1000) {
+    let sandbox = o
+        .transcript
+        .is_none()
+        .then(|| crate::agent::live_transcript(paths, value));
+    match facts(provider, home, o, now * 1000, sandbox.flatten()) {
         Some((mut f, at_ms)) => {
             // Pending questions of the session itself mean it waits on the user.
             if value["pending_questions"]

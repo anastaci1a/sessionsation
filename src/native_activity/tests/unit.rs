@@ -11,7 +11,7 @@ fn state(records: &[Value], now_ms: i64) -> (String, i64) {
     for r in records {
         writeln!(f, "{r}").unwrap();
     }
-    let v = scan(&path, claude_record);
+    let v = scan(|n| read_tail(&path, n), claude_record);
     match combine(v, None, now_ms, false) {
         Some((f, at)) => (live_activity::classify(&f).into(), at),
         None => ("unknown".into(), 0),
@@ -139,6 +139,6 @@ fn oversized_last_line_falls_back_to_wider_tail() {
         "2026-11-05T03:00:10Z",
     );
     writeln!(f, "{big}").unwrap();
-    let v = scan(&path, claude_record).unwrap();
+    let v = scan(|n| read_tail(&path, n), claude_record).unwrap();
     assert_eq!(v.tail, Tail::Working);
 }

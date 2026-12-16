@@ -255,15 +255,23 @@ pub fn session_transcript(
     session: &Session,
 ) -> Result<Option<(ConfinedHome, Option<String>)>> {
     match recorded(paths, &session.id)? {
-        Some(_) => transcript_in(paths, session).map(Some),
+        Some(_) => transcript_in(paths, &session.id, &session.conversation_id).map(Some),
         None => Ok(None),
     }
 }
 /// The transcript lookup of a session recorded as sandboxed: a missing `projects/` is no match.
-fn transcript_in(paths: &Paths, s: &Session) -> Result<(ConfinedHome, Option<String>)> {
-    let home = crate::provider::resolve::session_home(paths, &s.id)?;
-    let found = home.scan("projects", &format!("{}.jsonl", s.conversation_id), true)?;
+fn transcript_in(paths: &Paths, id: &str, conv: &str) -> Result<(ConfinedHome, Option<String>)> {
+    let home = crate::provider::resolve::session_home(paths, id)?;
+    let found = home.scan("projects", &format!("{conv}.jsonl"), true)?;
     Ok((home, found))
+}
+/// 1.81.2: a live sandbox's own home and transcript (row `id`, `conversation_id`), for its
+/// activity, read only as the agent.
+pub fn live_transcript(paths: &Paths, row: &serde_json::Value) -> Option<(ConfinedHome, String)> {
+    let (id, conv) = (row["id"].as_str()?, row["conversation_id"].as_str()?);
+    sandbox_of(paths, id).ok()??;
+    let (home, found) = transcript_in(paths, id, conv).ok()?;
+    Some((home, found?))
 }
 /// A session's launch sandbox (attest kind `session`) while that process lives; an unreadable
 /// `attest.json` is an error.
@@ -285,12 +293,13 @@ pub fn confine(paths: &Paths, s: &Session, o: &mut Observation) {
     };
     let found = live.and_then(|live| match live {
         Some(_) => Ok((live, None)),
-        None => transcript_in(paths, s).map(|(_, t)| (None, t)),
+        None => transcript_in(paths, &s.id, &s.conversation_id).map(|(_, t)| (None, t)),
     });
     let (live, t) = found
         .as_ref()
         .map_or((None, None), |(l, t)| (*l, t.clone()));
     (o.pid, o.process_start) = (live.map(|l| l.0), live.map(|l| l.1));
+    o.active_since = live.and_then(|l| crate::provider::claude::process_started_at(l.1));
     (o.attachment, o.attachment_switched) = (live.and(s.attachment.clone()), false);
     (o.transcript, o.detail) = (t.map(Into::into), found.err().map(|e| format!("{e:#}")));
     o.availability = match (&o.detail, live, &o.transcript) {
