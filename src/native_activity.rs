@@ -301,15 +301,14 @@ pub fn facts(
     home: &Path,
     o: &Observation,
     now_ms: i64,
-    sandbox: Option<(crate::agent::ConfinedHome, String)>,
+    sandbox: impl FnOnce() -> Option<(crate::agent::ConfinedHome, String)>,
 ) -> Option<(TurnFacts, i64)> {
     let transcript = o.transcript.as_deref();
     match crate::provider::ops::facts(provider).transcript {
         TranscriptFormat::ClaudeJsonl => {
-            let verdict = match (transcript, sandbox) {
-                (Some(t), _) => scan(|n| read_tail(t, n), claude_record),
-                (None, Some((h, t))) => scan(|n| h.tail_lines(&t, n), claude_record),
-                _ => None,
+            let verdict = match transcript {
+                Some(t) => scan(|n| read_tail(t, n), claude_record),
+                None => sandbox().and_then(|(h, t)| scan(|n| h.tail_lines(&t, n), claude_record)),
             };
             // A tool_use or prompt older than the unanswered window is still work for
             // Claude (tools may run for hours); only registry waiting upgrades it.
@@ -352,11 +351,9 @@ pub fn apply(
     value["activity"] = Value::Null;
     value["live_activity"] = Value::Null;
     let o = observed.filter(|o| o.availability == "running")?;
-    let sandbox = o
-        .transcript
-        .is_none()
-        .then(|| crate::agent::live_transcript(paths, value));
-    match facts(provider, home, o, now * 1000, sandbox.flatten()) {
+    match facts(provider, home, o, now * 1000, || {
+        crate::agent::live_transcript(paths, value)
+    }) {
         Some((mut f, at_ms)) => {
             // Pending questions of the session itself mean it waits on the user.
             if value["pending_questions"]

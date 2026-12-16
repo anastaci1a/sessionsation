@@ -1013,6 +1013,47 @@ async fn a_refused_screen_reports_its_layout() {
     assert_eq!(f.tui()["input"], long, "the user's draft was not touched");
 }
 
+/// 1.81.3: HERDR lists no agent in a sandboxed pane (its foreground is bwrap). Without an
+/// attested sandbox that is still a refusal; with one the message is typed and submitted
+/// (unconfirmed: root reads no transcript of a sandbox).
+#[tokio::test]
+async fn a_sandboxed_pane_herdr_does_not_list_still_takes_typed_input() {
+    let f = fixture().await;
+    let (claude, id, reset) = live_pane(&f).await;
+    reset(json!({"hidden":true,"record":"none"}));
+    let b = body("submit", &f.session(&id), "not typed.");
+    f.send_ok(&b);
+    let r = f.settled(b["message_id"].as_str().unwrap());
+    assert_eq!(r["reason"], "TERMINAL_AGENT_UNKNOWN", "{r}");
+    let start = std::fs::read_to_string(format!("/proc/{}/stat", claude.0.id())).unwrap();
+    let start = start
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap();
+    let rec = sessionsation::agent::Attest {
+        pid: claude.0.id(),
+        start: start.parse().unwrap(),
+        kind: "session".into(),
+        session: Some(id.clone()),
+        ..Default::default()
+    };
+    sessionsation::agent::attest(&f.paths, rec).unwrap();
+    let mut b = body("submit", &f.session(&id), "typed into the sandbox.");
+    b["timeout_seconds"] = json!(2);
+    f.send_ok(&b);
+    let r = f.settled(b["message_id"].as_str().unwrap());
+    assert_eq!(r["reason"], "TERMINAL_INPUT_UNCONFIRMED", "{r}");
+    assert_eq!(r["facts"]["written"], true, "{r}");
+    let typed = f.writes().concat().join(" ");
+    assert!(
+        typed.contains("typed into the sandbox.") && !typed.contains("not typed."),
+        "{typed}"
+    );
+}
+
 #[path = "support/parity_keys.rs"]
 mod parity_keys;
 

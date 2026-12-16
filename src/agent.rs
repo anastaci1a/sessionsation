@@ -265,8 +265,7 @@ fn transcript_in(paths: &Paths, id: &str, conv: &str) -> Result<(ConfinedHome, O
     let found = home.scan("projects", &format!("{conv}.jsonl"), true)?;
     Ok((home, found))
 }
-/// 1.81.2: a live sandbox's own home and transcript (row `id`, `conversation_id`), for its
-/// activity, read only as the agent.
+/// 1.81.2: a live sandbox's home and transcript (row `id`, `conversation_id`), read as the agent.
 pub fn live_transcript(paths: &Paths, row: &serde_json::Value) -> Option<(ConfinedHome, String)> {
     let (id, conv) = (row["id"].as_str()?, row["conversation_id"].as_str()?);
     sandbox_of(paths, id).ok()??;

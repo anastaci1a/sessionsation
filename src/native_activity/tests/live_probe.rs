@@ -14,7 +14,7 @@ fn print_live_claude_activity() {
     let live = claude::probe(&home).unwrap_or_default();
     for l in &live {
         let o = claude::observe_in(&home, &l.session_id, None, &Ok(live.clone()));
-        let out = facts(ProviderId::Claude, &home, &o, now * 1000, None);
+        let out = facts(ProviderId::Claude, &home, &o, now * 1000, || None);
         let shown = out.map(|(f, at)| {
             (
                 live_activity::public(Some(&f), at / 1000),

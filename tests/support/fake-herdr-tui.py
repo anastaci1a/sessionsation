@@ -13,6 +13,7 @@ State lives in $FAKE_HERDR_DIR/tui.json (written by the test):
   view                main | transcript | help | subagent | menu | agents | blank
   input               the prompt text (the user's draft); the cursor is at its end
   status              idle | working | blocked (HERDR agent_status)
+  hidden              HERDR lists no agent in the pane (a sandboxed pane: bwrap in front)
   vim                 show a vim-mode indicator
   transcript          the session jsonl Enter appends the human record to
   record              human (default) | none (Enter records nothing)
@@ -296,7 +297,8 @@ if cmd == "agent list":
                 append({"type": "assistant", "timestamp": stamp(),
                         "message": {"role": "assistant", "content": [{"type": "text", "text": "terminal reply to: " + text}]}})
         save()
-    out({"result": {"agents": [{"agent": "claude", "agent_status": status, "pane_id": state["pane"]}],
+    agents = [] if state.get("hidden") else [{"agent": "claude", "agent_status": status, "pane_id": state["pane"]}]
+    out({"result": {"agents": agents,
                     "type": "agent_list"}})
 elif cmd == "pane process-info":
     if state.get("process_info_broken"):

@@ -530,6 +530,8 @@ pub(crate) async fn deliver<P: ScreenProfile>(
     match host.agent_status() {
         Ok(Some(s)) if s == "blocked" => return reject(paths, id, "TERMINAL_AGENT_BLOCKED"),
         Ok(Some(_)) => {}
+        // 1.81.3: HERDR sees a sandboxed pane's attested sandbox (bwrap), never the agent in it.
+        Ok(None) if crate::agent::sandbox_of(paths, &read(paths, id)?.session_id)?.is_some() => {}
         Ok(None) => return reject(paths, id, "TERMINAL_AGENT_UNKNOWN"),
         Err(_) => return reject(paths, id, "TERMINAL_HOST_UNAVAILABLE"),
     }
