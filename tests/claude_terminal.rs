@@ -89,6 +89,7 @@ async fn fixture_with(daemon_herdr: bool) -> Fixture {
                     .then(|| {
                         [
                             ("FAKE_HERDR_DIR".to_owned(), herdr.display().to_string()),
+                            ("SESSIONSATION_TEST_TIME_SCALE".to_owned(), "10".to_owned()),
                             (
                                 "PATH".to_owned(),
                                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -1051,6 +1052,75 @@ async fn a_sandboxed_pane_herdr_does_not_list_still_takes_typed_input() {
     assert!(
         typed.contains("typed into the sandbox.") && !typed.contains("not typed."),
         "{typed}"
+    );
+}
+
+/// 1.81.4: HERDR sees `bwrap` in front of a sandboxed pane, not the agent. The supervisor reports
+/// such a session (`claude`, source `sessionsation`, its conversation, its state) so HERDR lists it;
+/// an unsandboxed one, which HERDR detects itself, is never reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandboxed_session_is_reported_to_herdr_and_an_unsandboxed_one_is_not() {
+    let f = fixture_with(true).await;
+    let (claude, id, reset) = live_pane(&f).await;
+    reset(json!({"hidden":true}));
+    let reports = || {
+        read(&f.herdr.join("calls"))
+            .lines()
+            .filter(|l| l.contains("report-agent"))
+            .count()
+    };
+    std::thread::sleep(Duration::from_secs(6)); // several snapshot refreshes (2 s each, time-scaled)
+    assert_eq!(reports(), 0, "{}", read(&f.herdr.join("calls")));
+    let start = std::fs::read_to_string(format!("/proc/{}/stat", claude.0.id())).unwrap();
+    let start = start
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap();
+    let rec = sessionsation::agent::Attest {
+        pid: claude.0.id(),
+        start: start.parse().unwrap(),
+        kind: "session".into(),
+        session: Some(id.clone()),
+        ..Default::default()
+    };
+    sessionsation::agent::attest(&f.paths, rec).unwrap();
+    wait_for("the report", || reports() > 0);
+    let calls = read(&f.herdr.join("calls"));
+    let call = calls.lines().find(|l| l.contains("report-agent")).unwrap();
+    let conv = f.session(&id)["conversation_id"].clone();
+    let want = [
+        "w1:p1",
+        "--source",
+        "sessionsation",
+        "--agent",
+        "claude",
+        "--agent-session-id",
+        conv.as_str().unwrap(),
+    ];
+    assert!(want.iter().all(|w| call.contains(w)), "{call}");
+    let state = read(&f.herdr.join("reported"));
+    assert!(
+        ["working", "idle", "blocked", "unknown"].contains(&state.as_str()),
+        "{state}"
+    );
+    let listed = Command::new(f.bin.join("herdr"))
+        .args(["agent", "list"])
+        .env("FAKE_HERDR_DIR", &f.herdr)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&listed.stdout).contains("\"claude\""),
+        "{listed:?}"
+    );
+    let n = reports();
+    std::thread::sleep(Duration::from_secs(5));
+    // At most one periodic re-report (every 15th pass) can fall in the window.
+    assert!(
+        reports() <= n + 1,
+        "an unchanged state is not reported every pass"
     );
 }
 

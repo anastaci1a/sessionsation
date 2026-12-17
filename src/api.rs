@@ -24,8 +24,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 81;
-pub const CONTRACT_PATCH: u32 = 3;
-pub const CONTRACT_VERSION: &str = "1.81.3";
+pub const CONTRACT_PATCH: u32 = 4;
+pub const CONTRACT_VERSION: &str = "1.81.4";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2578,6 +2578,7 @@ pub async fn refresh_snapshot_if_due(paths: &Paths) -> bool {
 }
 /// The supervisor task that keeps `state --cached` fresh with no caller of full `state`.
 pub async fn snapshot_monitor(paths: Paths) {
+    let (mut reported, mut pass) = (Reported::new(), 0u32);
     loop {
         tokio::time::sleep(crate::timing::secs(SNAPSHOT_REFRESH_SECONDS)).await;
         let p = paths.clone(); // 1.73.3: start workerless queued conversation operations
@@ -2588,7 +2589,57 @@ pub async fn snapshot_monitor(paths: Paths) {
         })
         .await;
         refresh_snapshot_if_due(&paths).await;
+        // 1.81.4: every 15th pass (~5 min) re-reports all, as HERDR forgets reports on restart
+        let (p, all) = (paths.clone(), pass % 15 == 0);
+        reported = tokio::task::spawn_blocking(move || report_agents(&p, reported, all))
+            .await
+            .unwrap_or_default();
+        pass = pass.wrapping_add(1);
     }
+}
+/// Session id -> (HERDR target, state, conversation) last reported to HERDR.
+type Reported = std::collections::BTreeMap<String, [String; 3]>;
+/// 1.81.4: HERDR detects an agent by its pane's foreground process, `bwrap` for a sandboxed
+/// session: report each running one in a HERDR pane when its pane, state or conversation changes
+/// (or `all`), release it when gone. Failures are logged only.
+fn report_agents(paths: &Paths, mut reported: Reported, all: bool) -> Reported {
+    let snapshot = read_snapshot(paths, ArchiveFilter::Active).unwrap_or_default();
+    let live: Reported = (snapshot["sessions"].as_array().into_iter().flatten())
+        .filter(|r| r["availability"] == "running" && r["attachment"]["host"] == "herdr")
+        .filter_map(|r| {
+            let id = r["id"].as_str()?;
+            crate::agent::sandbox_of(paths, id).ok()??;
+            let state = match r["live_activity"]["state"].as_str() {
+                Some(s @ ("working" | "blocked")) => s,
+                Some("idle" | "turn_ended" | "error") => "idle",
+                _ => "unknown",
+            };
+            let (pane, conv) = (&r["attachment"]["target"], &r["conversation_id"]);
+            let row = [pane.as_str()?.into(), state.into(), conv.as_str()?.into()];
+            Some((id.to_owned(), row))
+        })
+        .collect();
+    let call = |target: &str, verb: &str, flags: &[&str]| {
+        let named = ["--source", "sessionsation", "--agent", "claude"];
+        let args = |pane| [&["pane", verb, pane][..], &named, flags].concat();
+        let sent =
+            crate::terminal::target(target).and_then(|(s, p)| crate::terminal::call(s, &args(p)));
+        sent.map_err(|e| eprintln!("herdr {verb} {target}: {e:#}"))
+            .is_ok()
+    };
+    for (id, [target, ..]) in reported.clone() {
+        if live.get(&id).is_none_or(|l| l[0] != target) {
+            call(&target, "release-agent", &[]);
+            reported.remove(&id);
+        }
+    }
+    for (id, want) in live {
+        let flags = ["--state", &want[1], "--agent-session-id", &want[2]];
+        if (all || reported.get(&id) != Some(&want)) && call(&want[0], "report-agent", &flags) {
+            reported.insert(id, want);
+        }
+    }
+    reported
 }
 fn snapshot_file(paths: &Paths, filter: ArchiveFilter) -> std::path::PathBuf {
     let name = match filter {

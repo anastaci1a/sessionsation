@@ -14,6 +14,7 @@ State lives in $FAKE_HERDR_DIR/tui.json (written by the test):
   input               the prompt text (the user's draft); the cursor is at its end
   status              idle | working | blocked (HERDR agent_status)
   hidden              HERDR lists no agent in the pane (a sandboxed pane: bwrap in front)
+                      `pane report-agent` lists it anyway, in the reported state ($FAKE_HERDR_DIR/reported)
   vim                 show a vim-mode indicator
   transcript          the session jsonl Enter appends the human record to
   record              human (default) | none (Enter records nothing)
@@ -297,7 +298,10 @@ if cmd == "agent list":
                 append({"type": "assistant", "timestamp": stamp(),
                         "message": {"role": "assistant", "content": [{"type": "text", "text": "terminal reply to: " + text}]}})
         save()
-    agents = [] if state.get("hidden") else [{"agent": "claude", "agent_status": status, "pane_id": state["pane"]}]
+    reported = os.path.join(base, "reported")
+    if state.get("hidden") and os.path.exists(reported):
+        status = open(reported).read()
+    agents = [] if state.get("hidden") and not os.path.exists(reported) else [{"agent": "claude", "agent_status": status, "pane_id": state["pane"]}]
     out({"result": {"agents": agents,
                     "type": "agent_list"}})
 elif cmd == "pane process-info":
@@ -358,5 +362,12 @@ elif cmd == "pane send-keys":
     if submits and state.get("keep_on_enter"):
         state["input"] = before
     save()
+elif cmd == "pane report-agent":
+    open(os.path.join(base, "reported"), "w").write(args[args.index("--state") + 1])
+    out({"result": {"type": "ok"}})
+elif cmd == "pane release-agent":
+    if os.path.exists(os.path.join(base, "reported")):
+        os.remove(os.path.join(base, "reported"))
+    out({"result": {"type": "ok"}})
 else:
     fail("unsupported_fake_command")
