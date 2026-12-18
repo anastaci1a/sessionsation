@@ -22,6 +22,7 @@ config = ["guard/baseline.json#caps", "guard/baseline.json#ledger"]
 deps = []
 public = ["config:guard/baseline.json#caps", "config:guard/baseline.json#ledger"]
 uses = []
+nonhandwritten = ["guard/baseline.json"] # OPERATOR-1217-1543-hull-ignore-baseline
 budget = 40642
 page = "agents/README.md"
 

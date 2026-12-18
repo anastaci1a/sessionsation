@@ -34,6 +34,26 @@ jobs:
             tar xzf sdk.tgz
             mkdir -p "$NODE_PATH/tree-sitter-jq"
             wasi-sdk-24.0-x86_64-linux/bin/clang --target=wasm32-wasi -Os -fPIC -nostdlib -shared -Wl,--no-entry,--export=tree_sitter_jq,--allow-undefined -o "$NODE_PATH/tree-sitter-jq/tree-sitter-jq.wasm" tree-sitter-jq-*/src/parser.c
+            rust=77a3747266f4d621d0757825e6b11edcbf991ca5
+            curl --fail-early -fsSL "https://codeload.github.com/tree-sitter/tree-sitter-rust/tar.gz/$rust" -o rust.tgz \
+              https://github.com/tree-sitter/tree-sitter/releases/download/v0.26.11/tree-sitter-linux-x64.gz -o cli.gz
+            sha256sum -c <<'RUST'
+          dee82ddfd01bfc3a8ed201cc03b56448107d3217a4b3a7a8fc7fa6bc32b2405b  rust.tgz
+          8dac3c89bb632eece700ea7a261ad963b251f2228c4aef3b58458ebea8dbe4eb  cli.gz
+          RUST
+            gzip -dc cli.gz >tree-sitter
+            chmod +x tree-sitter
+            tar xzf rust.tgz
+            (
+              cd "tree-sitter-rust-$rust"
+              sed -i 's/\[0-9a-fA-F\]+\\}/([0-9a-fA-F]_*){1,6}\\}/g' grammar.js
+              echo 'ad059f707b0f6dc4564d02a82bab48abca1839ed8d589b8dcb127e30fdef0ce1  grammar.js' | sha256sum -c -
+              ../tree-sitter generate --abi 15
+              dir="$NODE_PATH/tree-sitter-rust"
+              mkdir -p "$dir"
+              ../wasi-sdk-24.0-x86_64-linux/bin/clang --target=wasm32-wasi -Os -fPIC -nostdlib -shared -Wl,--no-entry,--export=tree_sitter_rust,--allow-undefined -Isrc -o "$dir/tree-sitter-rust.wasm" src/parser.c src/scanner.c
+              cp LICENSE "$dir/"
+            )
             chmod +x shfmt
           )
           checker=.hull/hull.mjs

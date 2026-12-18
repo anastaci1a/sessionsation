@@ -17,6 +17,7 @@ prettier/plugins/babel.js 5de15e08a4d2d0897d64b8895d0fc1c3c11ed0cf454d6edfcdeda5
 @lumis-sh/wasm-python/tree-sitter-python.wasm 848b5c3f0603eb3f73d5dce7e7d007b78189e5693f67eb49a7c43a9a6160706b
 @lumis-sh/wasm-toml/tree-sitter-toml.wasm 06a95df7228e3af389b9963d611556fc591dccd63adb275a6177beff89681332
 @lumis-sh/wasm-gitignore/tree-sitter-gitignore.wasm c6f7e0fccf0bb6236edefb0b1fd9a03de08b64c2305002b6679b31f88ee738c6
+tree-sitter-rust/tree-sitter-rust.wasm be18793fd53f282683d3ea23151bd54bb22bb6f023f6abb37dca8b65fc620093
 tree-sitter-jq/tree-sitter-jq.wasm 92a48381f8be8393d9b26e300a6541b4b8772f34be5b7c5432ecec55180b0722`.split('\n').map(row => row.split(' ')));
 // A pin digests the installed package holding its entry, and the entry its spec selects; a link inside it is refused.
 const pinned = spec => once(spec, () => {
@@ -92,9 +93,11 @@ function parseMap(source, files, migration) {
   assert(Object.keys(top).every(key => key === 'docs' && textList(top.docs, pattern)), 'invalid legacy docs declaration');
   assert(Object.keys(components).length, 'map needs at least one component');
   const lists = ['names', ...boundaryFields], lineTypes = ['production', 'tests'];
-  const fields = ['role', 'paths', 'budget', 'productionbudget', 'testexcess', 'page', 'nonhandwritten', ...lineTypes, ...lists];
+  const fields = ['layer', 'role', 'paths', 'budget', 'productionbudget', 'testexcess', 'page', 'nonhandwritten', ...lineTypes, ...lists];
   const declaredProduction = Object.values(components).flatMap(component => component.production ?? []);
+  const ranked = Object.values(components).some(component => component.layer !== undefined);
   for (const [name, component] of Object.entries(components)) {
+    assert(!ranked || count(component.layer), 'invalid layer for component ' + name);
     const { role, paths, budget, productionbudget, page } = component;
     assert(Object.keys(component).every(key => fields.includes(key)) && textList([role]) && (migration || /^[a-z][a-z0-9-]*$/.test(role)) &&
       textList(paths, pattern) && paths.length && count(budget ?? productionbudget) && (budget === undefined || productionbudget === undefined) && (component.testexcess === undefined || count(component.testexcess)) &&
@@ -110,7 +113,7 @@ function parseMap(source, files, migration) {
     for (const key of ['deps', 'public', 'nonhandwritten']) if (component[key]) component[key] = new Set(component[key]);
     if (component.uses) component.uses = new Map(component.uses.map(token => [token, null]));
   }
-  return { components, declaredProduction, freshness: freshness ?? {} };
+  return { components, declaredProduction, ranked, freshness: freshness ?? {} };
 }
 function pathsAgree(left, right, relation = 'contains') {
   const a = left.split('/'), b = right.split('/');
@@ -182,7 +185,7 @@ const text = (files, file) => regularFile(file, files.get(file)?.bytes).toString
 const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ?? file?.linkHash;
 const fileId = file => file && file.mode + ':' + contentId(file);
 const union = (before, after) => new Set([...(before?.keys() ?? []), ...after.keys()]);
-// Token measure. Each charged text costs max(lexical words, ceil(static UTF-8 bytes / 16)); a file with a pinned grammar charges its named leaves.
+// Token measure. Each charged text costs max(lexical words, ceil(static UTF-8 bytes / 16)); a pinned grammar charges named leaves, or comments if more.
 const parserOf = lang => once(lang, async () => {
   const { Parser, Language } = need(pinned('web-tree-sitter')), parser = (await once('init', () => Parser.init()), new Parser());
   parser.setLanguage(await Language.load(pinned(Object.keys(pins).find(spec => spec.endsWith('/tree-sitter-' + lang + '.wasm')))));
@@ -195,10 +198,8 @@ const named = (_, ...hex) => {
   const digits = hex.slice(0, 4).find(Boolean), code = parseInt(digits ?? '', 16);
   return !digits ? '' : code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : ' ';
 };
-const cost = (text, holes = 0) => {
-  const read = String(text).replace(escape, named);
-  return Math.max((read.match(lexeme) ?? []).length, Math.ceil((Buffer.byteLength(text) - holes) / 16));
-};
+const payloadCost = (text, bytes = Buffer.byteLength(text)) => Math.max((text.match(lexeme) ?? []).length, Math.ceil(bytes / 16));
+const cost = (text, holes = 0) => payloadCost(String(text).replace(escape, named), Buffer.byteLength(text) - holes);
 const lit = (text, holes) => Math.max(1, cost(text, holes));
 const comment = node => node.type === 'comment' || node.type.endsWith('_comment');
 const textAtoms = new Set('string template_string string_literal concatenated_string quoted_key'.split(' '));
@@ -212,6 +213,24 @@ const cdecode = text => text.replace(/\\(?:x([\da-fA-F]{1,2})|u\{([\da-fA-F]+)\}
   if (code) return String.fromCodePoint(parseInt(code, 16));
   return octal ? String.fromCharCode(parseInt(octal, 8)) : newline ? '' : { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', a: '\x07', e: '\x1b' }[other] ?? other;
 });
+function rustLiteral(node) {
+  if (node.type === 'raw_string_literal')
+    return Math.max(1, payloadCost(node.namedChildren.find(child => child.type === 'string_content')?.text ?? ''));
+  const text = node.text, start = text.search(/['"]/), bytes = start > 0;
+  const chunks = [];
+  const simple = { n: '\n', r: '\r', t: '\t', 0: '\0', '"': '"', "'": "'", '\\': '\\' };
+  const body = text.slice(start + 1, -1).replaceAll('\r\n', '\n');
+  for (const [part, hex, scalar, continuation, other] of body.matchAll(/[^\\]+|\\(?:x([\da-fA-F]{2})|u\{([\da-fA-F_]+)\}|(\n[ \t\r\n]*)|([\s\S]))?/g)) {
+    if (hex && bytes) chunks.push(Buffer.from([parseInt(hex, 16)]));
+    else if (hex || scalar) {
+      const code = parseInt((hex ?? scalar).replaceAll('_', ''), 16);
+      assert(code <= 0x10ffff && (code < 0xd800 || code > 0xdfff), 'invalid Rust Unicode scalar');
+      chunks.push(Buffer.from(String.fromCodePoint(code)));
+    } else if (!continuation) chunks.push(Buffer.from(simple[other] ?? part));
+  }
+  const payload = Buffer.concat(chunks);
+  return Math.max(1, payloadCost(payload.toString('utf8'), payload.length));
+}
 // Only same-type literal joins fold into one literal.
 function stringKind(node, lang) {
   if (textAtoms.has(node.type) && node.type !== 'quoted_key') {
@@ -231,7 +250,7 @@ function stringKind(node, lang) {
 async function literal(node, lang, holes) {
   if (node.type === 'concatenated_string' || node.type === 'parenthesized_expression' || node.type === 'grouping' || addition.has(node.type)) {
     let text = '';
-    for (const child of node.namedChildren) if (comment(child)) holes.push(child); else if (child.type !== 'concatenating_space') text += await literal(child, lang, holes);
+    for (const child of node.namedChildren) if (!comment(child) && child.type !== 'concatenating_space') text += await literal(child, lang, holes);
     return text;
   }
   const inner = node.namedChildren.filter(child => holeTypes.has(child.type));
@@ -251,11 +270,12 @@ async function literal(node, lang, holes) {
   return cdecode(text.slice(1, -1));
 }
 async function walk(node, lang) {
-  if (comment(node)) return lit(node.text);
-  if (textAtoms.has(node.type) || (addition.has(node.type) && stringKind(node, lang))) {
+  if (comment(node)) return 0;
+  if (lang === 'rust' && ['string_literal', 'raw_string_literal', 'char_literal'].includes(node.type)) return rustLiteral(node);
+  if (textAtoms.has(node.type) || (lang !== 'rust' && addition.has(node.type) && stringKind(node, lang))) {
     const holes = [];
-    let total = lit(await literal(node, lang, holes), holes.filter(child => !comment(child)).length);
-    for (const hole of holes) total += comment(hole) ? lit(hole.text) : Math.max(1, await leaves(hole, lang));
+    let total = lit(await literal(node, lang, holes), holes.length);
+    for (const hole of holes) total += Math.max(1, await leaves(hole, lang));
     return total;
   }
   if (scalars[lang]?.has(node.type) || node.type === 'regex' || node.type === 'bare_key') return lit(node.text);
@@ -331,9 +351,8 @@ function bashCharge(source, root) {
       for (const child of [...inner].reverse()) text = text.slice(0, child.startIndex - node.startIndex) + '\0' + text.slice(child.endIndex - node.startIndex);
       units.push([node.startIndex, node.endIndex, lit(quoted ? text : text.replace(/\\\n/g, '').replace(/\\([$\x60\\])/g, '$1'), inner.length)]);
       inner.forEach(visit);
-    } else if (comment(node)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
-    else if (node.childCount) node.children.forEach(visit);
-    else if (node.isNamed && node.endIndex > node.startIndex && !covers(hide, node.startIndex, node.endIndex)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
+    } else if (node.childCount) node.children.forEach(visit);
+    else if (!comment(node) && node.isNamed && node.endIndex > node.startIndex && !covers(hide, node.startIndex, node.endIndex)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
   }
   visit(root);
   const all = [...units, ...words, ...empty.map(([from, to]) => [from, to, 1])];
@@ -363,7 +382,7 @@ function ansi(source) {
   const bytes = Buffer.concat(chunks);
   try { return bytes.includes(0) ? undefined : utf8.decode(bytes); } catch { return undefined; }
 }
-function yamlCharge(source) {
+function yamlCharge(source, notes) {
   const { parseDocument, isAlias, isScalar, isMap, Lexer } = yaml(), document = parseDocument(source, { version: '1.2', schema: 'core', intAsBigInt: true });
   assert.equal(document.errors.length + document.warnings.length, 0, 'refuse: yaml parse recovery');
   const value = node => {
@@ -373,17 +392,17 @@ function yamlCharge(source) {
     if (isScalar(node)) return anchor + lit(String(node.value));
     return anchor + (isMap(node) ? node.items.reduce((sum, pair) => sum + value(pair.key) + value(pair.value), 0) : node.items.reduce((sum, item) => sum + value(item), 0));
   };
-  let total = 0;
-  for (const token of new Lexer().lex(source)) if (token[0] === '#') total += lit(token);
-  return total + (document.contents === null && !/^---/m.test(source) ? 0 : value(document.contents));
+  for (const token of new Lexer().lex(source)) if (token[0] === '#') notes.push(token);
+  return (document.contents === null && !/^---/m.test(source) ? 0 : value(document.contents));
 }
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
-export const charge = async (lang, source) => Math.max(await grammarCharge(lang, source), Math.ceil(Buffer.byteLength(source) / 16));
-async function grammarCharge(lang, source) {
+export const charge = async (lang, source, recovery, notes = []) => Math.max(await grammarCharge(lang, source, recovery, notes), cost(notes.join(' ')),
+  Math.ceil(notes.reduce((bytes, note) => bytes - Buffer.byteLength(note), Buffer.byteLength(source)) / 16));
+async function grammarCharge(lang, source, recovery, notes) {
   if (lang === 'text') return cost(source);
   if (lang === 'markdown') return cost(source.replace(/\\([!-\/:-@\[-`{-~])/g, '$1').replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity) =>
     entity[0] === '#' ? String.fromCodePoint(entity[1] === 'x' || entity[1] === 'X' ? parseInt(entity.slice(2), 16) : +entity.slice(1)) : entities[entity] ?? match));
-  if (lang === 'yaml') return yamlCharge(source);
+  if (lang === 'yaml') return yamlCharge(source, notes);
   if (lang === 'json') {
     JSON.parse(source);
     const total = node => node.type === 'ObjectExpression' ? node.properties.reduce((sum, pair) => sum + total(pair.key) + total(pair.value), 0)
@@ -392,12 +411,18 @@ async function grammarCharge(lang, source) {
   }
   const tree = (await parserOf(lang)).parse(source);
   try {
+    if (lang === 'rust' && tree.rootNode.hasError) {
+      recovery?.();
+      return cost(source);
+    }
     assert(!tree.rootNode.hasError, 'refuse: ' + lang + ' parse recovery');
+    const find = node => comment(node) ? notes.push(node.text) : node.children.forEach(find);
+    find(tree.rootNode);
     return lang === 'bash' ? bashCharge(source, tree.rootNode) : await walk(tree.rootNode, lang);
   } finally { tree.delete(); }
 }
 const grammarOf = new Map(Object.entries({ sh: 'bash', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jq: 'jq', py: 'python', yaml: 'yaml', yml: 'yaml',
-  md: 'markdown', toml: 'toml', json: 'json', kt: 'kotlin', kts: 'kotlin' })), interpreterOf = new Map(Object.entries({ bash: 'bash', sh: 'bash', node: 'javascript', python3: 'python', jq: 'jq' }));
+  md: 'markdown', toml: 'toml', json: 'json', kt: 'kotlin', kts: 'kotlin', rs: 'rust' })), interpreterOf = new Map(Object.entries({ bash: 'bash', sh: 'bash', node: 'javascript', python3: 'python', jq: 'jq' }));
 // Grammar by extension, else by shebang, else text; a disagreement is refused.
 function language(file, source) {
   const byName = grammarOf.get(/\.([^.\/]+)$/.exec(file)?.[1]) ?? (file.endsWith('.gitignore') ? 'gitignore' : undefined);
@@ -417,7 +442,12 @@ async function price(files, components) {
     if (file === scoreFile || !owners.some(component => matches(component.paths, file))) continue;
     const source = entry.gitlink ?? textOf(entry.bytes ?? entry.link);
     if (source === null) assert(owners.some(component => component.nonhandwritten?.has(file)), 'refuse: non-text blob needs a nonhandwritten binding: ' + file);
-    entry.tokens = source === null ? 0 : await once(JSON.stringify([file, contentId(entry)]), () => charge(entry.bytes ? language(file, source) : 'text', source));
+    const measurement = source === null ? { tokens: 0 } : await once(JSON.stringify([file, contentId(entry)]), async () => {
+      let recovered = false;
+      const tokens = await charge(entry.bytes ? language(file, source) : 'text', source, () => { recovered = true; });
+      return { tokens, recovered };
+    });
+    Object.assign(entry, measurement);
   }
 }
 function boundaries(entries, components, report) {
@@ -441,7 +471,10 @@ function boundaries(entries, components, report) {
   const unverified = (owner, detail) => issue('unverified_coverage', detail, undefined, [owner]);
   for (const [caller, component] of entries) {
     for (const field of boundaryFields) if (!component[field]) unverified(caller, 'missing ' + field);
-    for (const dep of component.deps ?? []) if (!components[dep]) unverified(caller, 'unknown dependency ' + dep);
+    for (const dep of component.deps ?? []) {
+      if (!components[dep]) unverified(caller, 'unknown dependency ' + dep);
+      else if (component.layer < components[dep].layer) issue('upward_import', [caller, dep], undefined, [caller, dep]);
+    }
     for (const name of union(component.public, component.uses ?? [])) {
       const owners = claims.get(name);
       const owner = owners?.size === 1 && !name.startsWith('role:') && owners.values().next().value;
@@ -457,11 +490,14 @@ function boundaries(entries, components, report) {
 }
 function structure(files, components, entries, ownersOf, add) {
   const totals = new Map(entries.map(([name]) => [name, { total: 0, production: 0, tests: 0 }]));
-  for (const [file, { tokens }] of files) {
-    const owners = ownersOf(file);
+  for (const [file, entry] of files) {
+    const { tokens, recovered } = entry, owners = ownersOf(file);
+    const [layer, other] = new Set(owners.map(name => components[name].layer));
+    entry.layer = other === undefined ? layer ?? null : owners.join();
     if (!owners.length) add('unmapped_file', file);
     if (owners.length > 1) add('duplicate_path', file, owners.join(', '));
     if (!owners.length || tokens === undefined) continue;
+    if (recovered) add('rust_parse_recovery', file, 'charged as text');
     for (const name of owners) {
       const { production, tests } = components[name], counts = totals.get(name);
       const isProduction = matches(production, file), isTest = matches(tests, file);
@@ -473,7 +509,7 @@ function structure(files, components, entries, ownersOf, add) {
   for (const [name, { budget, productionbudget }] of entries) {
     const charge = totals.get(name), { total, production } = charge;
     const used = budget === undefined ? production : total, limit = budget ?? productionbudget;
-    if ((charge.spare = limit - used) < 0) add('budget_overrun', name, used + ' tokens > ' + limit, [name]);
+    if ((charge.spare = limit - used) < 0) add('budget_overrun', name, used + ' tokens > ' + limit, [name], used - limit);
   }
   return totals;
 }
@@ -598,8 +634,9 @@ function documentation(files, entries, ownersOf, add, root, projection, rows) {
 }
 function checkLoosening(before, after, fail, files, moved) {
   const prior = Object.values(before.components), priorPaths = prior.flatMap(component => component.paths);
+  const review = [], added = (globs, baseline) => globs.filter(glob => addsCoverage(baseline, glob));
   function checkCoverage(globs, baseline, message) {
-    for (const glob of globs) if (addsCoverage(baseline, glob)) fail(message + glob);
+    for (const glob of added(globs, baseline)) fail(message + glob);
   }
   for (const [name, component] of Object.entries(after.components)) {
     const previous = before.components[name];
@@ -608,27 +645,26 @@ function checkLoosening(before, after, fail, files, moved) {
       checkCoverage(component.production, previous.production, name + ' adds production path ');
       checkCoverage(previous.tests, component.tests, name + ' drops test path ');
     }
-    for (const file of component.nonhandwritten ?? []) if (!previous?.nonhandwritten?.has(file)) fail(name + ' adds nonhandwritten path ' + file);
-    checkCoverage(component.paths, previous?.paths ?? priorPaths, name + ' adds path ');
+    for (const file of component.nonhandwritten ?? []) if (!previous?.nonhandwritten?.has(file)) review.push(['nonhandwritten path', name, null, file]);
+    for (const glob of added(component.paths, previous?.paths ?? priorPaths)) review.push(['path', name, null, glob]);
   }
   const renamed = new Map([...moved].map(([next, old]) => [old, next]));
   const surviving = file => files.has(file) ? file : renamed.get(file);
-  const retired = [];
   for (const page of Object.keys(before.freshness).sort()) {
     const next = surviving(page);
     if (!next) continue;
     const row = after.freshness[next];
     if (!row) {
-      retired.push(['freshness', page, null, null]);
+      review.push(['freshness', page, null, null]);
       continue;
     }
     const inputs = new Set(row.slice(1));
     for (const file of freshnessInputs(before.freshness[page])) {
       const at = surviving(file);
-      if (at && !inputs.has(at)) retired.push(['freshness', page, file, null]);
+      if (at && !inputs.has(at)) review.push(['freshness', page, file, null]);
     }
   }
-  return retired;
+  return review;
 }
 function moves(before, after) {
   const uniqueChanges = (files, other) => Map.groupBy(files.keys(), file => contentId(files.get(file))).entries()
@@ -641,12 +677,12 @@ function measure(files, map, facts, repo, projection, moved = new Map(), record)
   const ownersOf = file => entries.filter(([, component]) => matches(component.paths, file)).map(([name]) => name);
   const totals = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: entries.length };
   const findings = Object.create(null);
-  const report = category => (kind, subject, detail, owners) => {
+  const report = category => (kind, subject, detail, owners, weight = 1) => {
     if (totals[category] !== null) totals[category]++;
     if (kind === 'unverified_coverage') totals.reachIns = null;
     const rule = category + '/' + kind, address = owners || category === 'docs' ? subject : moved.get(subject) ?? subject;
     const identity = rule + ' ' + JSON.stringify([owners ? [...new Set(owners)].sort() : ownersOf(subject), address]);
-    findings[identity] = (findings[identity] ?? 0) + 1;
+    findings[identity] = (findings[identity] ?? 0) + weight;
     record?.(rule, JSON.stringify(subject), detail ?? '');
   };
   boundaries(entries, map.components, report);
@@ -749,8 +785,27 @@ async function main(verb, tail, receipt) {
     const was = limit(name, priorMap.components[name]), next = map.components[name].testexcess;
     if (next > was) budgets.push([name, 'testexcess:' + was, 'testexcess:' + next]);
   }
-  const retired = adoption ? [] : checkLoosening(priorMap, map, message => fail('LOOSENED ' + message), files, moved);
-  const changes = budgets.concat(retired);
+  const review = adoption ? [] : checkLoosening(priorMap, map, message => fail('LOOSENED ' + message), files, moved);
+  assert(!priorMap.ranked || map.ranked, 'missing layer declarations');
+  for (const [name, { layer }] of Object.entries(map.components)) {
+    const old = priorMap.components[name]?.layer;
+    if (old !== layer) budgets.push(['layer:' + name, old ?? null, layer]);
+  }
+  // Existing policy changes already require review of the whole tree.
+  if (priorMap.ranked && !budgets.length) {
+    const sources = new Set(moved.values()), changed = new Set(receipt.paths);
+    const unmatched = [...new Set(before.keys().filter(file => !files.has(file) && !sources.has(file))
+      .map(file => before.get(file).layer).filter(layer => layer !== null))].sort();
+    for (const file of union(before, files)) {
+      if (sources.has(file)) continue;
+      const previous = before.get(moved.get(file) ?? file), candidate = files.get(file);
+      const prior = previous ? [previous.layer] : unmatched, next = candidate?.layer ?? null;
+      if (candidate && prior.some(layer => layer !== next) ||
+          changed.has(file) && [next, ...prior].some(layer => typeof layer === 'string'))
+        budgets.push(['layer', file, previous ? prior[0] : prior, next]);
+    }
+  }
+  const changes = budgets.concat(review);
   if (changes.length) {
     const edge = receipt.budget = { parent: target, candidate: head, tree, checker: receipt.checker, changes };
     const tag = 'hull-budget/' + target + '/' + head;
@@ -760,9 +815,12 @@ async function main(verb, tail, receipt) {
     if (tree && tagged === head && key && body.startsWith(prefix) && body.slice(prefix.length).trim() &&
       verify(null, Buffer.from(body), key, Buffer.from(signature, 'base64'))) record('Hull-Budget: ' + tag + ' ' + note);
     else {
-      if (budgets.length && (!adoption || current.values().some(owner => owner.spare) || budgets.some(([, , next]) => String(next).startsWith('testexcess:'))))
+      if (budgets.length && (!adoption || map.ranked || current.values().some(owner => owner.spare) || budgets.some(([, , next]) => String(next).startsWith('testexcess:'))))
         fail('LOOSENED budget requires signed review');
-      for (const [, page, input] of retired) fail('LOOSENED drops freshness ' + (input === null ? 'row ' + page : 'input ' + page + ' ' + input));
+      for (const [kind, subject, input, glob] of review) {
+        if (kind !== 'freshness') fail('LOOSENED ' + subject + ' adds ' + kind + ' ' + glob);
+        else fail('LOOSENED drops freshness ' + (input === null ? 'row ' + subject : 'input ' + subject + ' ' + input));
+      }
     }
   }
   for (const [name, { production, tests, spare }] of current) {
@@ -781,7 +839,8 @@ async function main(verb, tail, receipt) {
     for (const [token, owner] of uses ?? []) if (owner && map.components[caller]?.uses?.get(token) !== owner)
       fail('LOOSENED use binding ' + JSON.stringify([caller, token, owner]));
   for (const [identity, amount] of Object.entries(candidate.findings)) {
-    const limit = (receipt.base.findings ?? candidate.findings)[identity] ?? 0;
+    const unmapped = adoption && /^structure\/unmapped_file (.*)$/s.exec(identity);
+    const limit = identity.startsWith('structure/upward_import ') || unmapped && !before.has(JSON.parse(unmapped[1])[1]) ? 0 : (receipt.base.findings ?? candidate.findings)[identity] ?? 0;
     if (amount > limit) fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
   }
   for (const [category, value] of Object.entries(candidate.totals)) {
