@@ -24,8 +24,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 81;
-pub const CONTRACT_PATCH: u32 = 5;
-pub const CONTRACT_VERSION: &str = "1.81.5";
+pub const CONTRACT_PATCH: u32 = 6;
+pub const CONTRACT_VERSION: &str = "1.81.6";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2622,8 +2622,8 @@ fn report_agents(paths: &Paths, mut reported: Reported, all: bool) -> Reported {
     let call = |target: &str, verb: &str, flags: &[&str]| {
         let named = ["--source", "sessionsation", "--agent", "claude"];
         let args = |pane| [&["pane", verb, pane][..], &named, flags].concat();
-        let sent =
-            crate::terminal::target(target).and_then(|(s, p)| crate::terminal::call(s, &args(p)));
+        let sent = crate::terminal::target(target)
+            .and_then(|(s, p)| crate::terminal::raw_at(s, &args(p), None));
         sent.map_err(|e| eprintln!("herdr {verb} {target}: {e:#}"))
             .is_ok()
     };

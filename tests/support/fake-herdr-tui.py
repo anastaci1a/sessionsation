@@ -364,10 +364,10 @@ elif cmd == "pane send-keys":
     save()
 elif cmd == "pane report-agent":
     open(os.path.join(base, "reported"), "w").write(args[args.index("--state") + 1])
-    out({"result": {"type": "ok"}})
+    pass  # HERDR 0.9.5 prints nothing on success
 elif cmd == "pane release-agent":
     if os.path.exists(os.path.join(base, "reported")):
         os.remove(os.path.join(base, "reported"))
-    out({"result": {"type": "ok"}})
+    pass  # HERDR 0.9.5 prints nothing on success
 else:
     fail("unsupported_fake_command")
