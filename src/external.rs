@@ -2733,12 +2733,12 @@ fn open_rollouts() -> Result<std::collections::BTreeSet<PathBuf>> {
                 if link.extension().is_some_and(|ext| ext == "jsonl") {
                     // Discovery and previews read the same histories concurrently.
                     // A reader is not evidence of an active conversation writer.
-                    // Unknown access flags remain conservative.
+                    // Unknown access flags remain conservative; a descriptor closed
+                    // since the listing (no fdinfo) holds nothing open.
                     let info = process.path().join("fdinfo").join(entry.file_name());
                     if fs::read_to_string(info)
                         .ok()
-                        .and_then(|s| descriptor_writable(&s))
-                        == Some(false)
+                        .is_none_or(|s| descriptor_writable(&s) == Some(false))
                     {
                         continue;
                     }

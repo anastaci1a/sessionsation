@@ -134,7 +134,7 @@ pub(crate) fn call(
             bail!("AGENT_IO_FAILED: pidfd: {e}");
         }
     };
-    let deadline = Instant::now() + crate::timing::budget(TIMEOUT);
+    let deadline = Instant::now() + TIMEOUT;
     let done = (|| -> Result<Vec<u8>> {
         if let (Some(bytes), Some(stdin)) = (input, child.stdin.take()) {
             write_bounded(OwnedFd::from(stdin), bytes, deadline)?;
