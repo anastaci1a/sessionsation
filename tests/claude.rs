@@ -1951,6 +1951,93 @@ async fn claude_identity_follows_switches_continuations_and_killed_processes() {
     );
 }
 
+/// Live regression (12-16): `/clear` in a tracked process starts a new conversation in
+/// the same process (the registry `sessionId` of the recorded PID and start changes to
+/// an id no entry knows). The entry follows it as lineage: same id and account, the
+/// old conversation in `previous_conversation_ids`, still running, and no separate row
+/// even though the shared projects directory lists the new transcript under another
+/// account first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clear_in_a_tracked_process_continues_the_same_session() {
+    let f = fixture().await;
+    f.add_logged_in("first");
+    f.add_logged_in("work");
+    let shared = f.paths.root.join("shared-projects");
+    std::fs::create_dir_all(&shared).unwrap();
+    for name in ["first", "work"] {
+        let projects = f.home(name).join("projects");
+        let _ = std::fs::remove_dir(&projects);
+        std::os::unix::fs::symlink(&shared, &projects).unwrap();
+    }
+    let home = f.home("work");
+    let child = f
+        .command(&["run", "--account", "claude:work"])
+        .current_dir(&f.project)
+        .env("TMUX_PANE", "%7")
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let registry_file = home.join("sessions").join(format!("{pid}.json"));
+    wait_for("fake claude launch", || registry_file.exists());
+    let old = read(&home.join("fake-launch-new"))
+        .lines()
+        .find_map(|l| l.strip_prefix("session="))
+        .unwrap()
+        .to_owned();
+    let before = by_conversation(&f, &old);
+    assert_eq!(before["availability"], "running");
+    assert_eq!(before["account_id"], "claude:work");
+
+    let new = uuid::Uuid::new_v4().to_string();
+    let mut entry: Value = serde_json::from_str(&read(&registry_file)).unwrap();
+    entry["sessionId"] = json!(new);
+    std::fs::write(&registry_file, entry.to_string()).unwrap();
+    transcript(&home, &f.project, &new);
+
+    let sessions = f.claude_sessions();
+    assert_eq!(
+        sessions.len(),
+        1,
+        "no separate discovered row: {sessions:?}"
+    );
+    let after = by_conversation(&f, &new);
+    assert_eq!(after["id"], before["id"]);
+    assert_eq!(after["account_id"], "claude:work");
+    assert_eq!(after["previous_conversation_ids"], json!([old]));
+    assert_eq!(after["availability"], "running", "{after}");
+    assert_eq!(after["pid"], pid);
+    assert_eq!(after["attachment"]["target"], "%7");
+    // Stable across later observations.
+    let again = f.claude_sessions();
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0]["id"], before["id"]);
+    assert_eq!(again[0]["conversation_id"], new.as_str());
+
+    // A branch (`forkedFrom`) the process switches to stays a separate conversation:
+    // its own entry takes the process and the lineage entry is released.
+    let branch = uuid::Uuid::new_v4().to_string();
+    let path = transcript(&home, &f.project, &branch);
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n",
+            json!({"type":"user","sessionId":branch,"cwd":f.project,"timestamp":"2026-01-02T00:00:00.000Z","forkedFrom":{"sessionId":new}})
+        ),
+    )
+    .unwrap();
+    entry["sessionId"] = json!(branch);
+    std::fs::write(&registry_file, entry.to_string()).unwrap();
+    let forked = by_conversation(&f, &branch);
+    assert_ne!(forked["id"], before["id"]);
+    assert_eq!(forked["account_id"], "claude:work", "{forked}");
+    assert_eq!(forked["availability"], "running", "{forked}");
+    assert_eq!(forked["forked_from_conversation_id"], new.as_str());
+    let left = by_conversation(&f, &new);
+    assert_eq!(left["id"], before["id"]);
+    assert_eq!(left["availability"], "stopped");
+    kill(child);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn add_to_herdr_attaches_background_sessions_only_and_never_duplicates() {
     let f = fixture().await;

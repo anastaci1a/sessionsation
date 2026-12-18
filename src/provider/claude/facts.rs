@@ -39,7 +39,7 @@ const HEAD_LINES: usize = 64;
 const HEAD_BYTES: u64 = 1024 * 1024;
 const PREFIX: u64 = 4096;
 /// Bounded tail read for the continuation marker.
-const CONTINUATION_TAIL: u64 = 1024 * 1024;
+pub(super) const CONTINUATION_TAIL: u64 = 1024 * 1024;
 /// A transcript modified this recently is still being written: its facts are
 /// kept in memory only, so the cache file does not change on every turn.
 const SETTLED_SECONDS: i64 = 30;
@@ -333,14 +333,11 @@ fn settle(s: &mut Store, id: &Identity) {
     }
 }
 
-enum Marker {
-    Undecided,
-    Decided(Option<String>),
-}
 /// The continuation marker in a window of whole records (`cut_front`: the
-/// window starts mid-file, so its first partial line is dropped). The newest
-/// decisive record wins; a user/assistant record after the marker cancels it.
-fn marker(bytes: &[u8], cut_front: bool, stem: &str) -> Marker {
+/// window starts mid-file, so its first partial line is dropped), `None` when no
+/// record in it decides. The newest decisive record wins; a user/assistant record
+/// after the marker cancels it (the old session was continued again).
+pub(super) fn marker(bytes: &[u8], cut_front: bool, stem: &str) -> Option<Option<String>> {
     let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
     if cut_front && !lines.is_empty() {
         lines.remove(0);
@@ -362,22 +359,18 @@ fn marker(bytes: &[u8], cut_front: bool, stem: &str) -> Marker {
             continue;
         };
         match r.kind.as_deref() {
-            Some("user" | "assistant") => return Marker::Decided(None),
+            Some("user" | "assistant") => return Some(None),
             Some("continued-in") => {
-                let Some(next) = r.continued_in else {
-                    return Marker::Decided(None);
-                };
-                return Marker::Decided(
-                    (r.session_id.as_deref() == Some(stem)
+                return Some(r.continued_in.filter(|next| {
+                    r.session_id.as_deref() == Some(stem)
                         && next != stem
-                        && uuid::Uuid::parse_str(&next).is_ok())
-                    .then_some(next),
-                );
+                        && uuid::Uuid::parse_str(next).is_ok()
+                }));
             }
             _ => {}
         }
     }
-    Marker::Undecided
+    None
 }
 
 pub(crate) fn read_window(file: &mut fs::File, len: u64, limit: u64) -> Option<(Vec<u8>, bool)> {
@@ -395,15 +388,12 @@ fn scan_tail(path: &Path, stem: &str) -> Option<(Option<String>, Option<i64>)> {
     let (small, cut) = read_window(&mut file, len, TAIL)?;
     let last = activity::last_record_in(&small, cut);
     let continued = match marker(&small, cut, stem) {
-        Marker::Decided(next) => next,
+        Some(next) => next,
         // The whole file was in the window: nothing decisive in it.
-        Marker::Undecided if !cut => None,
-        Marker::Undecided => {
+        None if !cut => None,
+        None => {
             let (wide, cut) = read_window(&mut file, len, CONTINUATION_TAIL)?;
-            match marker(&wide, cut, stem) {
-                Marker::Decided(next) => next,
-                Marker::Undecided => None,
-            }
+            marker(&wide, cut, stem).flatten()
         }
     };
     Some((continued, last))

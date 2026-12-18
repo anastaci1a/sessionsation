@@ -574,52 +574,15 @@ fn project_dirs(home: &Path) -> Vec<PathBuf> {
     dirs.sort();
     dirs
 }
-/// Bounded tail read for the continuation marker.
-const CONTINUATION_TAIL: u64 = 1024 * 1024;
 /// The session this transcript continued in, from Claude Code's own
 /// `{"type":"continued-in","sessionId":OLD,"continuedInSessionId":NEW}` record
 /// (written when a conversation is sent to the background daemon under a new
-/// session id). Only the record `type` and these ids are read. The marker counts
-/// only while no user/assistant record follows it, i.e. the old session was not
-/// continued again after the hand-off.
+/// session id), read uncached over the whole bounded window (see [`facts::marker`]).
 pub fn continued_in(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
     let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let (bytes, cut) = read_window(&mut file, len, CONTINUATION_TAIL)?;
-    let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-    if cut && !lines.is_empty() {
-        lines.remove(0);
-    }
-    #[derive(serde::Deserialize)]
-    struct Record {
-        #[serde(rename = "type")]
-        kind: Option<String>,
-        #[serde(rename = "sessionId")]
-        session_id: Option<String>,
-        #[serde(rename = "continuedInSessionId")]
-        continued_in: Option<String>,
-    }
-    for line in lines.into_iter().rev() {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let Ok(r) = serde_json::from_slice::<Record>(line) else {
-            continue;
-        };
-        match r.kind.as_deref() {
-            Some("user" | "assistant") => return None,
-            Some("continued-in") => {
-                let next = r.continued_in?;
-                return (r.session_id.as_deref() == Some(stem)
-                    && next != stem
-                    && uuid::Uuid::parse_str(&next).is_ok())
-                .then_some(next);
-            }
-            _ => {}
-        }
-    }
-    None
+    let (bytes, cut) = read_window(&mut file, len, facts::CONTINUATION_TAIL)?;
+    facts::marker(&bytes, cut, path.file_stem()?.to_str()?).flatten()
 }
 /// Transcripts `<home>/projects/*/<uuid>.jsonl` with metadata only.
 pub fn transcripts(home: &Path) -> Vec<Transcript> {
@@ -1172,15 +1135,43 @@ pub fn account(paths: &Paths, name: &str) -> Result<Enrolled> {
 ///
 /// Identity rules: a live process is attached to the one catalog entry whose
 /// conversation its registry entry (`sessions/<pid>.json` `sessionId`) currently
-/// names. When the same process switched conversations in its terminal, the
-/// entry it left is released to stopped and the entry of the new conversation
-/// takes over the exact attachment, so no process is ever listed twice.
+/// names. When the same process switched to another entry's conversation in its
+/// terminal, the entry it left is released to stopped and that entry takes over
+/// the exact attachment, so no process is ever listed twice.
 pub fn reconcile(
     paths: &Paths,
 ) -> Result<std::collections::BTreeMap<String, (Observation, PathBuf)>> {
     let accounts = enrolled(paths)?;
     let mut discovered = vec![];
-    let mut links = vec![];
+    let probes: std::collections::BTreeMap<_, _> = accounts
+        .iter()
+        .map(|a| (a.name.clone(), probe(&a.home)))
+        .collect();
+    // `/clear`: the recorded process (exact PID and start) now names a conversation
+    // no entry knows and that is no branch (`forkedFrom`, which stays separate).
+    // Linked like a `continued-in` marker, before discovery.
+    let mut known = catalog::list(paths)?;
+    known.retain(|s| s.provider == ProviderId::Claude.as_str());
+    let mut links: Vec<_> = known
+        .iter()
+        .filter_map(|s| {
+            let a = s.attachment.as_ref()?;
+            let home = &accounts.iter().find(|x| x.name == s.account)?.home;
+            let l = probes[&s.account].as_ref().ok()?.iter().find(|l| {
+                (l.pid, l.process_start) == (a.pid, a.process_start) && l.parked_job_id.is_none()
+            })?;
+            let new = !known
+                .iter()
+                .any(|k| catalog::chain(k).contains(&l.session_id))
+                && find_transcript(home, &l.session_id)
+                    .is_none_or(|t| facts::head(&t).forked_from.is_none());
+            new.then(|| catalog::Continuation {
+                account: s.account.clone(),
+                from: s.conversation_id.clone(),
+                to: l.session_id.clone(),
+            })
+        })
+        .collect();
     facts::attach(paths.root.join(crate::layout::TRANSCRIPT_FACTS));
     let mut seen = std::collections::BTreeSet::new();
     for a in &accounts {
@@ -1201,8 +1192,15 @@ pub fn reconcile(
                 });
                 continue;
             }
+            // A shared projects directory lists it in every home: the account whose
+            // registry holds it live owns it.
+            let held = |x: &&Enrolled| {
+                probes[&x.name]
+                    .as_ref()
+                    .is_ok_and(|l| holder(l, &t.session_id).is_some())
+            };
             discovered.push(catalog::Discovered {
-                account: a.name.clone(),
+                account: accounts.iter().find(held).unwrap_or(a).name.clone(),
                 conversation_id: t.session_id,
                 label: t
                     .cwd
@@ -1218,10 +1216,6 @@ pub fn reconcile(
     facts::flush(&seen);
     catalog::link_continuations(paths, ProviderId::Claude, &links)?;
     let sessions = catalog::register_discovered(paths, ProviderId::Claude, &discovered)?;
-    let probes: std::collections::BTreeMap<_, _> = accounts
-        .iter()
-        .map(|a| (a.name.clone(), probe(&a.home)))
-        .collect();
     let mut observations = std::collections::BTreeMap::new();
     let mut attachments = vec![];
     for s in &sessions {

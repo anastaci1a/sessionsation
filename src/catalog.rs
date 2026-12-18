@@ -475,11 +475,10 @@ pub fn register_discovered(
 ) -> Result<Vec<Session>> {
     transaction(paths, |c| {
         for d in discovered {
-            if c.sessions.values().any(|s| {
-                s.provider == provider.as_str()
-                    && (s.conversation_id == d.conversation_id
-                        || s.previous_conversation_ids.contains(&d.conversation_id))
-            }) {
+            if c.sessions
+                .values()
+                .any(|s| s.provider == provider.as_str() && chain(s).contains(&d.conversation_id))
+            {
                 continue;
             }
             let name = unique_name(&d.label, |name| scope::taken_anywhere(c, name));
@@ -560,7 +559,7 @@ pub struct Continuation {
 }
 
 /// The conversations of one entry, oldest first (previous ids, then current).
-fn chain(s: &Session) -> Vec<String> {
+pub(crate) fn chain(s: &Session) -> Vec<String> {
     let mut all = s.previous_conversation_ids.clone();
     all.push(s.conversation_id.clone());
     all
