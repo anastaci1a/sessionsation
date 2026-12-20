@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -147,6 +147,9 @@ struct State {
     /// The open runs and the epoch (SR-1).
     #[serde(default)]
     runs: runs::Runs,
+    /// The last batch of events, saved before its journal append (exactly once after a kill).
+    #[serde(default)]
+    batch: Vec<Event>,
 }
 
 fn journal(paths: &Paths) -> PathBuf {
@@ -180,25 +183,25 @@ fn with_state<R>(
     let _lock = crate::record::lock_exclusive(&paths.root.join(crate::layout::EVENTS_LOCK))?;
     let mut state = load_strict(paths)?;
     let before = serde_json::to_vec(&state)?;
+    // The batch is saved before its append: finish one a kill cut short, never repeat one.
+    let last = append(paths, &mut state, last_seq(paths))?;
+    // Numbered lines the state does not know (a crash before batches): continue after them.
+    state.latest_seq = state.latest_seq.max(last);
+    state.batch.clear();
     state.runs.mint();
     let mut fresh = Vec::new();
     let out = f(&mut state, &mut fresh)?;
-    append(paths, &mut state, fresh)?;
+    number(&mut state, fresh);
     state.schema_version = 1;
     let after = serde_json::to_vec(&state)?;
     if before != after {
         atomic_write(&state_file(paths), &after)?;
     }
+    append(paths, &mut state, last)?;
     Ok(out)
 }
-/// Number the new events, append them, and trim the journal past [`MAX_EVENTS`].
-fn append(paths: &Paths, state: &mut State, mut fresh: Vec<Event>) -> Result<()> {
-    // A crash between the journal append and the state write leaves numbered lines the state
-    // does not know: continue after them, never reuse a number.
-    state.latest_seq = state.latest_seq.max(last_seq(paths));
-    if fresh.is_empty() {
-        return Ok(());
-    }
+/// Number new events into this pass's batch (saved before its journal append).
+fn number(state: &mut State, mut fresh: Vec<Event>) {
     for event in &mut fresh {
         state.latest_seq += 1;
         event.seq = state.latest_seq;
@@ -207,15 +210,17 @@ fn append(paths: &Paths, state: &mut State, mut fresh: Vec<Event>) -> Result<()>
         }
     }
     state.kept += fresh.len();
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(journal(paths))?;
-    file.write_all(jsonl(&fresh)?.as_bytes())?;
+    state.batch.extend(fresh);
+}
+/// Append the saved batch's events after `after` and trim the journal past [`MAX_EVENTS`];
+/// returns the journal's last number.
+fn append(paths: &Paths, state: &mut State, after: u64) -> Result<u64> {
+    let lines = jsonl(state.batch.iter().filter(|e| e.seq > after))?;
+    crate::record::append(&journal(paths), lines.as_bytes())?;
     if state.kept > MAX_EVENTS {
         atomic_write(&journal(paths), trim(paths, state)?.as_bytes())?;
     }
-    Ok(())
+    Ok(state.batch.last().map_or(after, |e| e.seq.max(after)))
 }
 /// The newest [`KEEP`] events as text, after saving the trim's `oldest`/`dropped` (crash-safe).
 fn trim(paths: &Paths, state: &mut State) -> Result<String> {
@@ -235,9 +240,9 @@ fn trim(paths: &Paths, state: &mut State) -> Result<String> {
     atomic_write(&state_file(paths), &serde_json::to_vec(state)?)?;
     jsonl(keep)
 }
-fn jsonl(events: &[Event]) -> Result<String> {
+fn jsonl<'a>(events: impl IntoIterator<Item = &'a Event>) -> Result<String> {
     events
-        .iter()
+        .into_iter()
         .map(|e| Ok(serde_json::to_string(e)? + "\n"))
         .collect()
 }
@@ -426,9 +431,6 @@ fn ingest_file(
     if meta.len() < offset {
         // Emptied or replaced by something else: start over.
         offset = 0;
-    }
-    if meta.len() == offset {
-        return None;
     }
     let mut f = fs::File::open(&file).ok()?;
     f.seek(SeekFrom::Start(offset)).ok()?;
@@ -634,7 +636,7 @@ pub fn observe(paths: &Paths, rounds: &[Turns], obs: Observation) -> Result<(Val
         ingest_homes(paths, state, &homes, fresh);
         fresh.extend(compare(state, rounds, crate::daemon::now()));
         let stale = runs::fold(&mut state.runs, obs, fresh);
-        append(paths, state, std::mem::take(fresh))?;
+        number(state, std::mem::take(fresh));
         Ok((runs::cut(state), stale))
     })
 }
@@ -674,13 +676,11 @@ pub async fn read(paths: &Paths, q: Query<'_>) -> Result<Value> {
         (1..=MAX_LIMIT).contains(&limit),
         "INVALID_ARGUMENT: --limit is 1 to {MAX_LIMIT}"
     );
-    if let Some(kind) = q.kind {
-        ensure!(
-            KINDS.contains(&kind),
-            "INVALID_ARGUMENT: --kind is one of {}",
-            KINDS.join(", ")
-        );
-    }
+    ensure!(
+        q.kind.is_none_or(|k| KINDS.contains(&k)),
+        "INVALID_ARGUMENT: --kind is one of {}",
+        KINDS.join(", ")
+    );
     let deadline = std::time::Instant::now() + Duration::from_secs(q.wait);
     loop {
         let _ = ingest(paths);

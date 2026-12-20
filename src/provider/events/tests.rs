@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 
 fn paths() -> (tempfile::TempDir, Paths) {
     let dir = tempfile::tempdir().unwrap();
@@ -289,6 +290,44 @@ fn a_crash_after_the_journal_append_never_reuses_a_number() {
     record(&paths, ProviderId::Codex, "s", "c", "compacted", json!({})).unwrap();
     let seqs: Vec<u64> = read_all(&paths).unwrap().iter().map(|e| e.seq).collect();
     assert_eq!(seqs, [1, 2]);
+}
+
+#[test]
+fn a_kill_between_the_state_write_and_the_append_neither_repeats_nor_loses_an_event() {
+    let (_d, paths) = paths();
+    let home = paths.root.join("claude-home");
+    fs::create_dir_all(home.join(".sessionsation")).unwrap();
+    let pass = |event: &str| {
+        let line = json!({"hook_event_name":event,"session_id":"conv"});
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(hook_file(&home))
+            .unwrap();
+        writeln!(f, "{}", hook_line(&line, 1_800_000_000_000).unwrap()).unwrap();
+        with_state(&paths, |s, fresh| Ok(ingest_file(&paths, s, &home, fresh))).unwrap();
+    };
+    pass("UserPromptSubmit");
+    pass("Stop");
+    // Killed after the state (with the hook cursor) was saved: the journal lacks the Stop.
+    let text = fs::read_to_string(journal(&paths)).unwrap();
+    fs::write(
+        journal(&paths),
+        text.lines().next().unwrap().to_owned() + "\n",
+    )
+    .unwrap();
+    pass("UserPromptSubmit");
+    let got: Vec<(u64, String)> = read_all(&paths)
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.seq, e.kind))
+        .collect();
+    let want = [
+        (1, "turn_started"),
+        (2, "turn_completed"),
+        (3, "turn_started"),
+    ];
+    assert_eq!(got, want.map(|(s, k)| (s, k.to_owned())));
 }
 
 #[test]
