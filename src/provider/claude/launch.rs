@@ -161,7 +161,8 @@ pub async fn exec_new(
             .ok()
             .flatten();
     }
-    let argv = claude::new_argv_with(&config, &id, &session.name, &settings, mode, &options);
+    let label = session.canonical().unwrap_or_else(|| session.name.clone());
+    let argv = claude::new_argv_with(&config, &id, &label, &settings, mode, &options);
     exec(paths, &account.home, &cwd, &argv, &session)
 }
 
@@ -190,23 +191,20 @@ pub async fn exec_resume(paths: &Paths, id: &str, generation: &str) -> Result<()
         mode,
         (!sandboxed).then_some(account.home.as_path()),
     )?;
+    // Claude's own title is the canonical `<space>:<name>` (bare without a Space).
+    let label = current.canonical().unwrap_or_else(|| current.name.clone());
+    let conversation = &current.conversation_id;
     let mut argv = if fresh {
         claude::new_argv_with(
             &config,
-            &current.conversation_id,
-            &current.name,
+            conversation,
+            &label,
             &settings,
             mode,
-            &claude::StartOptions::default(),
+            &Default::default(),
         )
     } else {
-        claude::resume_argv(
-            &config,
-            &current.conversation_id,
-            &current.name,
-            &settings,
-            mode,
-        )
+        claude::resume_argv(&config, conversation, &label, &settings, mode)
     };
     // Contract 1.49.0: the last recorded model and effort, never the account default.
     argv.extend(claude::resume_model_args(

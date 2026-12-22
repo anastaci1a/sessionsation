@@ -68,7 +68,7 @@
     "module_lines:src/proc": { "value": 278 },
     "module_lines:src/provider/antigravity": { "value": 1522 },
     "module_lines:src/provider/caps": { "value": 0 },
-    "module_lines:src/provider/claude": { "value": 6858 },
+    "module_lines:src/provider/claude": { "value": 6856 },
     "module_lines:src/provider/codex": { "value": 225 },
     "module_lines:src/provider/events": { "value": 1194 },
     "module_lines:src/provider/mod": { "value": 293 },
@@ -106,7 +106,7 @@
     "spawn_sites": { "value": 59 },
     "sqlite_allow_markers": { "value": 0 },
     "sqlite_opens": { "value": 9 },
-    "src_lines": { "value": 87694 },
+    "src_lines": { "value": 87692 },
     "stale_target_literals": { "value": 62 },
     "state_view_allow_markers": { "value": 0 },
     "tmux_allow_markers": { "value": 0 },
@@ -3732,7 +3732,9 @@
     {"counter":"doc_bytes:docs/changelog.md","by":9,"reason":"1.81.4 HERDR listing","step":"1.81.4"},
     {"counter":"src_lines","by":-17,"reason":"1.81.8 /clear in a tracked process continues the same session; continued_in consolidated onto facts::marker","step":"1.81.8"},
     {"counter":"module_lines:src/provider/claude","by":-16,"reason":"1.81.8 /clear in a tracked process continues the same session; continued_in consolidated onto facts::marker","step":"1.81.8"},
-    {"counter":"module_lines:src/catalog","by":-1,"reason":"1.81.8 /clear in a tracked process continues the same session; continued_in consolidated onto facts::marker","step":"1.81.8"}
+    {"counter":"module_lines:src/catalog","by":-1,"reason":"1.81.8 /clear in a tracked process continues the same session; continued_in consolidated onto facts::marker","step":"1.81.8"},
+    {"counter":"src_lines","by":-2,"reason":"1.81.9 Claude's own title is the canonical <space>:<name>","step":"1.81.9"},
+    {"counter":"module_lines:src/provider/claude","by":-2,"reason":"1.81.9 Claude's own title is the canonical <space>:<name>","step":"1.81.9"}
   ],
   "enforced": { "identity": "1.66.0", "ledger": "1.66.1", "oauth": "S0", "provider-ops": "1.65.0", "typing": "1.67.0" },
   "steps": {

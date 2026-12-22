@@ -595,8 +595,20 @@ async fn claude_sessions_launch_track_live_identity_rename_and_resume() {
         "rename persists in the catalog file"
     );
 
-    // Launcher plan resumes in the recorded directory; exec resumes with the label.
-    let generation = s["generation"].as_str().unwrap().to_owned();
+    // Launcher plan resumes in the recorded directory; exec resumes with the canonical
+    // `<space>:<name>` as Claude's own title.
+    let scoped = f.api(&[
+        "session",
+        "set-space",
+        "--session",
+        &id,
+        "--expected-generation",
+        s["generation"].as_str().unwrap(),
+        "--space",
+        "Main",
+    ]);
+    assert_eq!(scoped["canonical"], "Main:relabeled");
+    let generation = scoped["generation"].as_str().unwrap().to_owned();
     let plan = f.api(&[
         "launcher",
         "resume",
@@ -630,7 +642,7 @@ async fn claude_sessions_launch_track_live_identity_rename_and_resume() {
         resume.contains("bypass=\n") && resume.contains("is_sandbox=\n"),
         "{resume}"
     );
-    assert!(resume.contains("name=relabeled"), "{resume}");
+    assert!(resume.contains("name=Main:relabeled\n"), "{resume}");
     assert_eq!(
         std::fs::read_to_string(home.join(".claude.json")).unwrap(),
         "{\"numStartups\": 4}"
