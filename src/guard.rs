@@ -29,6 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// The documentation total: ledgered before the shrink marker, derived from `doc_bytes:*` after it.
+const DOC_TOTAL: &str = "doc_bytes_total";
+
 // ---------------------------------------------------------------- scanner
 
 /// One remaining source line (1-based `no`). `comment` lines (first non-blank
@@ -1000,6 +1003,11 @@ fn ledger_problems(base: &Baseline) -> Vec<String> {
         if e.by == 0 && !is_shrink_marker(e) {
             out.push(format!("{at} has by: 0"));
         }
+        if e.counter == DOC_TOTAL && i > SHRINK_MARKER_INDEX {
+            out.push(format!(
+                "{at}: after the shrink marker {DOC_TOTAL} follows from the {DOC_BYTES}* entries; drop it"
+            ));
+        }
         if e.reason.trim().is_empty() {
             out.push(format!("{at} has no reason"));
         }
@@ -1055,11 +1063,16 @@ fn ledger_problems(base: &Baseline) -> Vec<String> {
             ));
             continue;
         };
+        // After the shrink marker the doc total follows from the per-document entries.
+        let derived = |i: usize, e: &Entry| {
+            name == DOC_TOTAL && i > SHRINK_MARKER_INDEX && e.counter.starts_with(DOC_BYTES)
+        };
         let sum: i64 = base
             .ledger
             .iter()
-            .filter(|e| &e.counter == name)
-            .map(|e| e.by)
+            .enumerate()
+            .filter(|(i, e)| &e.counter == name || derived(*i, e))
+            .map(|(_, e)| e.by)
             .sum();
         if b.value != initial as i64 + sum {
             out.push(format!(
@@ -1616,6 +1629,32 @@ fn ledger_balances() {
     fail_on(ledger_problems(&baseline()));
 }
 
+#[test]
+fn the_doc_total_follows_from_per_document_entries_after_the_shrink_marker() {
+    let doc = |counter: &str, by| Entry {
+        counter: counter.into(),
+        by,
+        reason: "r".into(),
+        step: "s".into(),
+        ..Default::default()
+    };
+    let mut base = baseline();
+    let readme = format!("{DOC_BYTES}README.md");
+    base.ledger.push(doc(&readme, 7));
+    for name in [&readme, DOC_TOTAL] {
+        base.counters.get_mut(name).unwrap().value += 7;
+    }
+    fail_on(ledger_problems(&base));
+    // A total entry of its own after the marker would count the change twice.
+    base.ledger.push(doc(DOC_TOTAL, 7));
+    base.counters.get_mut(DOC_TOTAL).unwrap().value += 7;
+    let problems = ledger_problems(&base);
+    assert!(
+        problems.iter().any(|p| p.contains("drop it")),
+        "{problems:?}"
+    );
+}
+
 /// Enforced: documentation sizes and duplicates stay within their hard caps.
 #[test]
 fn doc_caps_hold() {
@@ -2170,7 +2209,9 @@ fn drift(actual: &BTreeMap<String, Measured>, base: &Baseline) -> (Vec<String>, 
             "considered": considered,
             "step": "TODO",
         });
-        entries.push(format!("    {entry}"));
+        if name != DOC_TOTAL {
+            entries.push(format!("    {entry}"));
+        }
         values.push(format!(
             "    {}: {{ \"value\": {value} }},",
             serde_json::Value::from(name)

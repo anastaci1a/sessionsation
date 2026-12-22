@@ -1230,14 +1230,6 @@
       "program": "shrink"
     },
     {
-      "counter": "doc_bytes_total",
-      "by": 417,
-      "reason": "shrink-S0 paragraph in agents/README.md",
-      "considered": "n/a",
-      "step": "shrink-S0",
-      "program": "shrink"
-    },
-    {
       "counter": "doc_bytes:docs/changelog.md",
       "by": -40,
       "reason": "shrink-S1a: docs of the removed root/layout/shared migrations; 1.68.0 changelog entry",
@@ -1264,14 +1256,6 @@
     {
       "counter": "doc_bytes:docs/operations.md",
       "by": -5807,
-      "reason": "shrink-S1a: docs of the removed root/layout/shared migrations; 1.68.0 changelog entry",
-      "considered": "n/a",
-      "step": "shrink-S1a",
-      "program": "shrink"
-    },
-    {
-      "counter": "doc_bytes_total",
-      "by": -14726,
       "reason": "shrink-S1a: docs of the removed root/layout/shared migrations; 1.68.0 changelog entry",
       "considered": "n/a",
       "step": "shrink-S1a",
@@ -1526,14 +1510,6 @@
       "program": "shrink"
     },
     {
-      "counter": "doc_bytes_total",
-      "by": 36,
-      "reason": "shrink-S1a fixup: changelog note",
-      "considered": "n/a",
-      "step": "shrink-S1a",
-      "program": "shrink"
-    },
-    {
       "counter": "daemon_methods",
       "by": -1,
       "reason": "shrink-S1b: sites of the deleted code",
@@ -1568,14 +1544,6 @@
     {
       "counter": "doc_bytes:docs/operations.md",
       "by": -263,
-      "reason": "shrink-S1b: docs of the removed commands",
-      "considered": "n/a",
-      "step": "shrink-S1b",
-      "program": "shrink"
-    },
-    {
-      "counter": "doc_bytes_total",
-      "by": -4625,
       "reason": "shrink-S1b: docs of the removed commands",
       "considered": "n/a",
       "step": "shrink-S1b",
@@ -2014,14 +1982,6 @@
       "program": "shrink"
     },
     {
-      "counter": "doc_bytes_total",
-      "by": -253,
-      "reason": "review fixes: changelog and cli.md",
-      "considered": "n/a",
-      "step": "shrink-S1c",
-      "program": "shrink"
-    },
-    {
       "counter": "since_revision_literals",
       "by": 1,
       "reason": "review fixes: providers[gemini].auth_command restored as static data (SHRINK 3.5 rule 6)",
@@ -2070,14 +2030,6 @@
       "program": "shrink"
     },
     {
-      "counter": "doc_bytes_total",
-      "by": 50,
-      "reason": "rebase onto 1.67.1: changelog",
-      "considered": "n/a",
-      "step": "shrink-S1c",
-      "program": "shrink"
-    },
-    {
       "counter": "doc_bytes:docs/changelog.md",
       "by": 237,
       "reason": "1.68.1 entry: launch redispatch, recorded worker, worker logs",
@@ -2088,13 +2040,6 @@
       "counter": "doc_bytes:docs/contract.md",
       "by": 391,
       "reason": "1.68.1: launch receipt worker, worker log and one redispatch of a starter-killed launch",
-      "considered": "n/a",
-      "step": "hotfix:1.68.1"
-    },
-    {
-      "counter": "doc_bytes_total",
-      "by": 628,
-      "reason": "1.68.1 changelog and contract text",
       "considered": "n/a",
       "step": "hotfix:1.68.1"
     },
@@ -2154,18 +2099,15 @@
     {"counter":"doc_bytes:docs/changelog.md","by":120,"reason":"1.68.2 entry","considered":"n/a","step":"hotfix:1.68.2"},
     {"counter":"doc_bytes:docs/cli.md","by":14,"reason":"1.68.2 flag","considered":"n/a","step":"hotfix:1.68.2"},
     {"counter":"doc_bytes:docs/contract.md","by":282,"reason":"1.68.2 stop text","considered":"n/a","step":"hotfix:1.68.2"},
-    {"counter":"doc_bytes_total","by":416,"reason":"1.68.2 docs","considered":"n/a","step":"hotfix:1.68.2"},
     {"counter":"src_lines","by":22,"reason":"1.68.3 fresh OAuth reading outranks unconfirmed statusline rises","considered":"pending_rise on the Slot, reused CONFIRM_SECONDS and the window's own source/observed_at","step":"hotfix:1.68.3","agreed_by":{"who":"lead","ref":"p-1125-100656-22276"}},
     {"counter":"cap:src_lines","by":22,"reason":"1.68.3 fresh OAuth reading outranks unconfirmed statusline rises","considered":"pending_rise on the Slot, reused CONFIRM_SECONDS and the window's own source/observed_at","step":"hotfix:1.68.3","agreed_by":{"who":"lead","ref":"p-1125-100656-22276"}},
     {"counter":"doc_bytes:docs/changelog.md","by":13,"reason":"1.68.3 entry, 1.68.2 entry trimmed to fit the cap","considered":"n/a","step":"hotfix:1.68.3"},
-    {"counter":"doc_bytes_total","by":13,"reason":"1.68.3 changelog","considered":"n/a","step":"hotfix:1.68.3"},
     {"counter":"daemon_methods","by":-2,"reason":"shrink-S2: sites of the deleted code","considered":"n/a","step":"shrink-S2","program":"shrink"},
     {"counter":"doc_bytes:docs/architecture.md","by":-250,"reason":"shrink-S2: docs of the removed commands","considered":"n/a","step":"shrink-S2","program":"shrink"},
     {"counter":"doc_bytes:docs/changelog.md","by":-142,"reason":"shrink-S2: docs of the removed commands","considered":"n/a","step":"shrink-S2","program":"shrink"},
     {"counter":"doc_bytes:docs/cli.md","by":-1264,"reason":"shrink-S2: docs of the removed commands","considered":"n/a","step":"shrink-S2","program":"shrink"},
     {"counter":"doc_bytes:docs/contract.md","by":-8195,"reason":"shrink-S2: docs of the removed commands","considered":"n/a","step":"shrink-S2","program":"shrink"},
     {"counter":"doc_bytes:docs/operations.md","by":319,"reason":"shrink-S2: docs of the removed commands","considered":"n/a","step":"shrink-S2","program":"shrink"},
-    {"counter":"doc_bytes_total","by":-9532,"reason":"shrink-S2: docs of the removed commands","considered":"n/a","step":"shrink-S2","program":"shrink"},
     {"counter":"duration_literals","by":-15,"reason":"shrink-S2: sites of the deleted code","considered":"n/a","step":"shrink-S2","program":"shrink"},
     {"counter":"env_scrub_sites","by":-4,"reason":"shrink-S2: sites of the deleted code","considered":"n/a","step":"shrink-S2","program":"shrink"},
     {"counter":"error_code_literals","by":-37,"reason":"shrink-S2: sites of the deleted code","considered":"n/a","step":"shrink-S2","program":"shrink"},
@@ -2200,7 +2142,6 @@
     {"counter":"src_lines","by":1,"reason":"1.69.1 statusline replays near the redeem prior are ignored","considered":"one comparison replaces the old replay test","step":"hotfix:1.69.1","agreed_by":{"who":"lead","ref":"p-1125-100656-22276"}},
     {"counter":"cap:src_lines","by":1,"reason":"1.69.1 statusline replays near the redeem prior are ignored","considered":"one comparison replaces the old replay test","step":"hotfix:1.69.1","agreed_by":{"who":"lead","ref":"p-1125-100656-22276"}},
     {"counter":"doc_bytes:docs/changelog.md","by":80,"reason":"1.69.1 entry","considered":"n/a","step":"hotfix:1.69.1"},
-    {"counter":"doc_bytes_total","by":80,"reason":"1.69.1 changelog","considered":"n/a","step":"hotfix:1.69.1"},
     {"counter":"src_lines","by":306,"reason":"1.69.3 Claude compaction holds input; stop --discard-queued; QUEUED_INPUT at stop admission; queued-after-interrupt receipt reason; a stop job is OPERATION_BUSY, settled once its worker died","considered":"reused hold_active, deliver_held, api cancel (receipt_public), the ledger held query and the stop preflight connection; no new journal or job type","step":"hotfix:1.69.3","agreed_by":{"who":"lead","ref":"p-1125-134637-10699/p-1125-153509-9488"}},
     {"counter":"cap:src_lines","by":306,"reason":"1.69.3 Claude compaction holds input; stop --discard-queued; QUEUED_INPUT at stop admission; queued-after-interrupt receipt reason; a stop job is OPERATION_BUSY, settled once its worker died","considered":"reused hold_active, deliver_held, api cancel (receipt_public), the ledger held query and the stop preflight connection; no new journal or job type","step":"hotfix:1.69.3","agreed_by":{"who":"lead","ref":"p-1125-134637-10699/p-1125-153509-9488"}},
     {"counter":"module_lines:src/api","by":97,"reason":"1.69.3 stop --discard-queued and the QUEUED_INPUT stop preflight","considered":"reused hold_active, deliver_held, api cancel (receipt_public), the ledger held query and the stop preflight connection; no new journal or job type","step":"hotfix:1.69.3","agreed_by":{"who":"lead","ref":"p-1125-134637-10699/p-1125-153509-9488"}},
@@ -2211,7 +2152,6 @@
     {"counter":"doc_bytes:docs/changelog.md","by":116,"reason":"1.69.3 entry","considered":"n/a","step":"hotfix:1.69.3"},
     {"counter":"doc_bytes:docs/contract.md","by":1145,"reason":"1.69.3 hold and stop text","considered":"n/a","step":"hotfix:1.69.3"},
     {"counter":"doc_bytes:docs/cli.md","by":19,"reason":"1.69.3 stop flag","considered":"n/a","step":"hotfix:1.69.3"},
-    {"counter":"doc_bytes_total","by":1280,"reason":"1.69.3 docs","considered":"n/a","step":"hotfix:1.69.3"},
     {"counter":"module_lines:src/main","by":14,"reason":"1.69.3 a failed discarding stop reports what it discarded","considered":"one downcast in the error envelope","step":"hotfix:1.69.3","agreed_by":{"who":"lead","ref":"p-1125-134637-10699/p-1125-153509-9488"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":52,"reason":"1.69.3 entry; nothing may be removed from the changelog","considered":"rewording older entries would lose information","step":"hotfix:1.69.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {
@@ -2272,17 +2212,6 @@
     {
       "counter": "doc_bytes:docs/operations.md",
       "by": 5751,
-      "reason": "1.70.0 restores everything removed in 1.68.0 (S1a, S1b) and 1.69.0 (S2): root, layout/shared migrate, account auth|show|history, doctor, simulate, the hidden legacy commands, automatic switching and auto-start, the session/* control methods, Gemini CLI, hosted Claude, turn/idle notifications and the backend rename",
-      "considered": "operator ruling: reducing lines never removes features or compatibility; the removal hunks are reverted onto 1.69.2 and every later fix is kept (tests stay in their sibling files)",
-      "step": "restore-1.70.0",
-      "agreed_by": {
-        "who": "operator",
-        "ref": "operator-1125-no-removals"
-      }
-    },
-    {
-      "counter": "doc_bytes_total",
-      "by": 28632,
       "reason": "1.70.0 restores everything removed in 1.68.0 (S1a, S1b) and 1.69.0 (S2): root, layout/shared migrate, account auth|show|history, doctor, simulate, the hidden legacy commands, automatic switching and auto-start, the session/* control methods, Gemini CLI, hosted Claude, turn/idle notifications and the backend rename",
       "considered": "operator ruling: reducing lines never removes features or compatibility; the removal hunks are reverted onto 1.69.2 and every later fix is kept (tests stay in their sibling files)",
       "step": "restore-1.70.0",
@@ -2812,14 +2741,12 @@
     {"counter":"cap:src_lines","by":41,"reason":"1.70.1: archive/restore repeats succeed with already_archived / already_active","considered":"minimal: one early return reusing Operation::public; no new job type","step":"hotfix:1.70.1","agreed_by":{"who":"lead","ref":"p-1124-090115-27378/p-1124-090139-8951"}},
     {"counter":"doc_bytes:docs/changelog.md","by":174,"reason":"1.70.1 changelog line","considered":"minimal: one early return reusing Operation::public; no new job type","step":"hotfix:1.70.1","agreed_by":{"who":"lead","ref":"p-1124-090115-27378/p-1124-090139-8951"}},
     {"counter":"doc_bytes:docs/contract.md","by":477,"reason":"1.70.1 contract text for archive/restore repeats","considered":"minimal: one early return reusing Operation::public; no new job type","step":"hotfix:1.70.1","agreed_by":{"who":"lead","ref":"p-1124-090115-27378/p-1124-090139-8951"}},
-    {"counter":"doc_bytes_total","by":651,"reason":"1.70.1 contract text for archive/restore repeats","considered":"minimal: one early return reusing Operation::public; no new job type","step":"hotfix:1.70.1","agreed_by":{"who":"lead","ref":"p-1124-090115-27378/p-1124-090139-8951"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":96,"reason":"1.70.1 changelog line","considered":"minimal: one early return reusing Operation::public; no new job type","step":"hotfix:1.70.1","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":396,"reason":"1.70.1 contract text for archive/restore repeats","considered":"minimal: one early return reusing Operation::public; no new job type","step":"hotfix:1.70.1","agreed_by":{"who":"lead","ref":"p-1124-090115-27378/p-1124-090139-8951"}},
     {"counter":"src_lines","by":13,"reason":"1.70.1 review: repeats answer only settled states (archived/restored/none) with no pending operation","considered":"one settled() helper; in-progress states take the normal path","step":"hotfix:1.70.1","agreed_by":{"who":"lead","ref":"p-1124-090115-27378/p-1124-090139-8951"}},
     {"counter":"cap:src_lines","by":13,"reason":"1.70.1 review: repeats answer only settled states (archived/restored/none) with no pending operation","considered":"one settled() helper; in-progress states take the normal path","step":"hotfix:1.70.1","agreed_by":{"who":"lead","ref":"p-1124-090115-27378/p-1124-090139-8951"}},
     {"counter":"doc_bytes:docs/architecture.md","by":187,"reason":"shrink-C1: record engine note (architecture) and the 1.71.0 changelog line","considered":"n/a","step":"shrink-C1","program":"shrink"},
     {"counter":"doc_bytes:docs/changelog.md","by":53,"reason":"shrink-C1: record engine note (architecture) and the 1.71.0 changelog line","considered":"n/a","step":"shrink-C1","program":"shrink"},
-    {"counter":"doc_bytes_total","by":240,"reason":"shrink-C1: record engine note (architecture) and the 1.71.0 changelog line","considered":"n/a","step":"shrink-C1","program":"shrink"},
     {"counter":"file_cache_statics","by":-2,"reason":"shrink-C1: one record engine and a shared idle-point lifecycle replace per-kind journal code","considered":"n/a","step":"shrink-C1","program":"shrink"},
     {"counter":"json_parse_sites","by":-6,"reason":"shrink-C1: one record engine and a shared idle-point lifecycle replace per-kind journal code","considered":"n/a","step":"shrink-C1","program":"shrink"},
     {"counter":"module_lines:src/messaging/compaction","by":-169,"reason":"shrink-C1: one record engine and a shared idle-point lifecycle replace per-kind journal code","considered":"n/a","step":"shrink-C1","program":"shrink"},
@@ -2842,7 +2769,6 @@
     {"counter":"raw_sleeps","by":1,"reason":"1.71.1: the batched retention pass pauses between batches longer than a waiter's retry interval (3 x ledger RETRY), so a polling admission gets the lock","considered":"no pause (a polling waiter almost never lands in the microsecond gap and would wait for the whole pass); a fair queue lock would change every ledger open","step":"hotfix:1.71.1","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
     {"counter":"module_lines:src/messaging/compaction","by":-3,"reason":"1.71.1: held_ids drops its read lease before the Claude journal scan","considered":"n/a","step":"hotfix:1.71.1","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
     {"counter":"doc_bytes:docs/changelog.md","by":98,"reason":"1.71.1 changelog line","considered":"one short line","step":"hotfix:1.71.1","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
-    {"counter":"doc_bytes_total","by":98,"reason":"1.71.1 changelog line","considered":"one short line","step":"hotfix:1.71.1","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":98,"reason":"1.71.1 changelog line","considered":"one short line; the operator rules out trimming other lines","step":"hotfix:1.71.1","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"src_lines","by":100,"reason":"1.71.2: receipt timing facts (readiness_ms, ledger_wait_ms, ledger_hold_ms, provider_ms), recorded once with the admitting receipt and the provider save","considered":"one Timing struct shared by Codex receipts and Claude journal facts, written by saves that already happen (no extra write or event); accept_timed wraps accept_bound","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
     {"counter":"cap:src_lines","by":100,"reason":"1.71.2: receipt timing facts (readiness_ms, ledger_wait_ms, ledger_hold_ms, provider_ms), recorded once with the admitting receipt and the provider save","considered":"one Timing struct shared by Codex receipts and Claude journal facts, written by saves that already happen (no extra write or event); accept_timed wraps accept_bound","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
@@ -2852,7 +2778,6 @@
     {"counter":"module_lines:src/api","by":13,"reason":"1.71.2: a --discard-queued stop passes a pending same-session stop with no side effect (STOP_DISCARD task-local in messaging_lock)","considered":"a task-local scoped to the discarding stop instead of threading a flag through receipt_public/cancel; taking over the job was not needed (enqueue already returns the pending job)","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-153509-9488"}},
     {"counter":"doc_bytes:docs/changelog.md","by":174,"reason":"1.71.2 changelog line","considered":"one line for both fixes","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
     {"counter":"doc_bytes:docs/contract.md","by":931,"reason":"1.71.2 contract text: send timings and the discarding stop","considered":"one paragraph and one sentence in the owning sections","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
-    {"counter":"doc_bytes_total","by":1105,"reason":"1.71.2 changelog and contract text","considered":"n/a","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-041443-31121"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":174,"reason":"1.71.2 changelog line","considered":"one line; the operator rules out trimming other lines","step":"hotfix:1.71.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":931,"reason":"1.71.2 contract text","considered":"additive text only; the operator rules out trimming","step":"hotfix:1.71.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":21,"reason":"1.71.2 changelog and contract text","considered":"additive text only; the operator rules out trimming","step":"hotfix:1.71.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -2860,7 +2785,6 @@
     {"counter":"cap:src_lines","by":4,"reason":"1.71.2 review: precise wording (not begun stopping; where the timings start and stop), the wait_idle queue guard named, STOP_DISCARD scope entered only when discarding","considered":"comment and branch only","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-153509-9488"}},
     {"counter":"module_lines:src/api","by":-2,"reason":"1.71.2 review: precise wording (not begun stopping; where the timings start and stop), the wait_idle queue guard named, STOP_DISCARD scope entered only when discarding","considered":"n/a","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-153509-9488"}},
     {"counter":"doc_bytes:docs/contract.md","by":197,"reason":"1.71.2 review: precise wording (not begun stopping; where the timings start and stop), the wait_idle queue guard named, STOP_DISCARD scope entered only when discarding","considered":"reviewer-requested precision","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-153509-9488"}},
-    {"counter":"doc_bytes_total","by":197,"reason":"1.71.2 review: precise wording (not begun stopping; where the timings start and stop), the wait_idle queue guard named, STOP_DISCARD scope entered only when discarding","considered":"n/a","step":"hotfix:1.71.2","agreed_by":{"who":"lead","ref":"p-1125-153509-9488"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":197,"reason":"1.71.2 review: precise wording (not begun stopping; where the timings start and stop), the wait_idle queue guard named, STOP_DISCARD scope entered only when discarding","considered":"additive text only; the operator rules out trimming","step":"hotfix:1.71.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":197,"reason":"1.71.2 review: precise wording (not begun stopping; where the timings start and stop), the wait_idle queue guard named, STOP_DISCARD scope entered only when discarding","considered":"additive text only; the operator rules out trimming","step":"hotfix:1.71.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"src_lines","by":70,"reason":"1.71.3: caller_binding on every row (Codex: serving app-server by socket peer credentials plus CODEX_THREAD_ID; native providers: their process) and Codex top-level pid/process_start","considered":"app-server identity taken from the control connection discovery already opens (no daemon.pid parsing, no extra connection); one caller_binding helper for every provider","step":"hotfix:1.71.3","agreed_by":{"who":"lead","ref":"p-1125-190929-10487"}},
@@ -2871,12 +2795,10 @@
     {"counter":"since_contract_literals","by":1,"reason":"1.71.3: capabilities.caller_binding since_contract","considered":"no since marker (every capability block carries one)","step":"hotfix:1.71.3","agreed_by":{"who":"lead","ref":"p-1125-190929-10487"}},
     {"counter":"doc_bytes:docs/changelog.md","by":84,"reason":"1.71.3 changelog line","considered":"one line","step":"hotfix:1.71.3","agreed_by":{"who":"lead","ref":"p-1125-190929-10487"}},
     {"counter":"doc_bytes:docs/contract.md","by":929,"reason":"1.71.3 contract text: caller binding","considered":"one paragraph in the owning rows section","step":"hotfix:1.71.3","agreed_by":{"who":"lead","ref":"p-1125-190929-10487"}},
-    {"counter":"doc_bytes_total","by":1013,"reason":"1.71.3 changelog and contract text","considered":"n/a","step":"hotfix:1.71.3","agreed_by":{"who":"lead","ref":"p-1125-190929-10487"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":84,"reason":"1.71.3 changelog line","considered":"one line; the operator rules out trimming other lines","step":"hotfix:1.71.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":929,"reason":"1.71.3 contract text","considered":"additive text only; the operator rules out trimming","step":"hotfix:1.71.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1013,"reason":"1.71.3 changelog and contract text","considered":"additive text only; the operator rules out trimming","step":"hotfix:1.71.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"doc_bytes:docs/changelog.md","by":63,"reason":"shrink-C2: the 1.72.0 changelog line","considered":"n/a","step":"shrink-C2","program":"shrink"},
-    {"counter":"doc_bytes_total","by":63,"reason":"shrink-C2: the 1.72.0 changelog line","considered":"n/a","step":"shrink-C2","program":"shrink"},
     {"counter":"json_parse_sites","by":-2,"reason":"shrink-C2: shared API dispatch helpers (shared stdin readers, account calls, session and account action dispatch, move options, generic print_json)","considered":"n/a","step":"shrink-C2","program":"shrink"},
     {"counter":"module_lines:src/api","by":-148,"reason":"shrink-C2: shared API dispatch helpers (shared stdin readers, account calls, session and account action dispatch, move options, generic print_json)","considered":"n/a","step":"shrink-C2","program":"shrink"},
     {"counter":"module_lines:src/launch","by":-2,"reason":"shrink-C2: shared API dispatch helpers (shared stdin readers, account calls, session and account action dispatch, move options, generic print_json)","considered":"n/a","step":"shrink-C2","program":"shrink"},
@@ -2896,7 +2818,6 @@
     {"counter":"src_lines","by":-256,"reason":"shrink-C3: clone extraction (shared native-provider account, enrolled and observation helpers, unique session names, transcript line reader, layout locks, no-follow opens, operation phase checks)","considered":"n/a","step":"shrink-C3","program":"shrink"},
     {"counter":"cap:src_lines","by":-256,"reason":"shrink-C3: the cap follows the counter down","considered":"n/a","step":"shrink-C3","program":"shrink"},
     {"counter":"doc_bytes:docs/changelog.md","by":31,"reason":"shrink-C4: the 1.72.0 changelog line names the C3 and C4 consolidations","considered":"n/a","step":"shrink-C4","program":"shrink"},
-    {"counter":"doc_bytes_total","by":31,"reason":"shrink-C4: the 1.72.0 changelog line names the C3 and C4 consolidations","considered":"n/a","step":"shrink-C4","program":"shrink"},
     {"counter":"flock_sites","by":-1,"reason":"shrink-C4: one job engine (shared journal load, admission failure, worker lock, settle and recover rules, lock waits, unarchive and resume helpers, Space-move guards)","considered":"n/a","step":"shrink-C4","program":"shrink"},
     {"counter":"json_parse_sites","by":-5,"reason":"shrink-C4: one job engine (shared journal load, admission failure, worker lock, settle and recover rules, lock waits, unarchive and resume helpers, Space-move guards)","considered":"n/a","step":"shrink-C4","program":"shrink"},
     {"counter":"src_lines","by":-81,"reason":"shrink-C4: one job engine (shared journal load, admission failure, worker lock, settle and recover rules, lock waits, unarchive and resume helpers, Space-move guards)","considered":"n/a","step":"shrink-C4","program":"shrink"},
@@ -2916,7 +2837,6 @@
     {"counter":"doc_bytes:docs/cli.md","by":20,"reason":"1.72.1 session_tmp","considered":"n/a","step":"hotfix:1.72.1"},
     {"counter":"doc_bytes:docs/contract.md","by":619,"reason":"1.72.1 session_tmp","considered":"n/a","step":"hotfix:1.72.1"},
     {"counter":"doc_bytes:docs/operations.md","by":201,"reason":"1.72.1 session_tmp","considered":"n/a","step":"hotfix:1.72.1"},
-    {"counter":"doc_bytes_total","by":1027,"reason":"1.72.1 session_tmp","considered":"n/a","step":"hotfix:1.72.1"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":187,"reason":"1.72.1 session_tmp","considered":"one line; no other line trimmed","step":"hotfix:1.72.1","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":619,"reason":"1.72.1 session_tmp","considered":"one paragraph; no other text trimmed","step":"hotfix:1.72.1","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1027,"reason":"1.72.1 session_tmp","considered":"one changelog line, one contract paragraph, the rollback note","step":"hotfix:1.72.1","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -2926,7 +2846,6 @@
     {"counter":"doc_bytes:docs/changelog.md","by":208,"reason":"1.72.2 codex app-server session_tmp","considered":"n/a","step":"hotfix:1.72.2"},
     {"counter":"doc_bytes:docs/contract.md","by":760,"reason":"1.72.2 codex app-server session_tmp","considered":"n/a","step":"hotfix:1.72.2"},
     {"counter":"doc_bytes:docs/operations.md","by":187,"reason":"1.72.2 codex app-server session_tmp","considered":"n/a","step":"hotfix:1.72.2"},
-    {"counter":"doc_bytes_total","by":1155,"reason":"1.72.2 codex app-server session_tmp","considered":"n/a","step":"hotfix:1.72.2"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":208,"reason":"1.72.2 codex app-server session_tmp","considered":"one line; no other line trimmed","step":"hotfix:1.72.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":760,"reason":"1.72.2 codex app-server session_tmp","considered":"one paragraph; no other text trimmed","step":"hotfix:1.72.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1155,"reason":"1.72.2 codex app-server session_tmp","considered":"one changelog line, one contract paragraph, one operations sentence","step":"hotfix:1.72.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -2942,7 +2861,6 @@
     {"counter":"doc_bytes:docs/changelog.md","by":303,"reason":"1.72.3 account restart-server","considered":"n/a","step":"hotfix:1.72.3"},
     {"counter":"doc_bytes:docs/cli.md","by":52,"reason":"1.72.3 account restart-server","considered":"n/a","step":"hotfix:1.72.3"},
     {"counter":"doc_bytes:docs/contract.md","by":842,"reason":"1.72.3 account restart-server","considered":"n/a","step":"hotfix:1.72.3"},
-    {"counter":"doc_bytes_total","by":1197,"reason":"1.72.3 account restart-server","considered":"n/a","step":"hotfix:1.72.3"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":303,"reason":"1.72.3 account restart-server","considered":"one line; no other line trimmed","step":"hotfix:1.72.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":842,"reason":"1.72.3 account restart-server","considered":"one paragraph and one list item; no other text trimmed","step":"hotfix:1.72.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1197,"reason":"1.72.3 account restart-server","considered":"one changelog line, one contract paragraph, one cli line","step":"hotfix:1.72.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -2954,7 +2872,6 @@
     {"counter":"module_lines:src/messaging/ledger","by":-2,"reason":"shrink-C5: shared send receipt and journal helpers (claude_steer observe/record/close, terminal observers, confirm window, Receipt::set_state, ledger journal, public Binding)","considered":"n/a","step":"shrink-C5","program":"shrink"},
     {"counter":"module_lines:src/messaging/model_change","by":-3,"reason":"shrink-C5: shared send receipt and journal helpers (claude_steer observe/record/close, terminal observers, confirm window, Receipt::set_state, ledger journal, public Binding)","considered":"n/a","step":"shrink-C5","program":"shrink"},
     {"counter":"doc_bytes:docs/changelog.md","by":75,"reason":"shrink-C5: the 1.73.0 changelog line","considered":"n/a","step":"shrink-C5","program":"shrink"},
-    {"counter":"doc_bytes_total","by":75,"reason":"shrink-C5: the 1.73.0 changelog line","considered":"n/a","step":"shrink-C5","program":"shrink"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":75,"reason":"shrink-C5: the 1.73.0 changelog line","considered":"one line; the operator rules out trimming other lines","step":"shrink-C5","program":"shrink","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":75,"reason":"shrink-C5: the 1.73.0 changelog line","considered":"one line; the operator rules out trimming other lines","step":"shrink-C5","program":"shrink","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"src_lines","by":96,"reason":"1.73.1 a provably dead uncertain launch settles and frees its name","considered":"launch +45 (provably_dead and its settle in reconcile_status, the admit settle loop, the uncertain-holder message, the final-phase guard in settle_run_failure), proc +42 (carries_session /proc scan with a fail-closed status Uid check), catalog +9 (reservation_holders); reuses proc::identity, background::worker_stopped and SESSION_ENV; one shared worker-lock helper replaces two inline lock paths","step":"hotfix:1.73.1","agreed_by":{"who":"lead","ref":"p-1127-195943-launch-name"}},
@@ -2965,7 +2882,6 @@
     {"counter":"worker_lock_sites","by":-1,"reason":"1.73.1 a provably dead uncertain launch settles and frees its name","considered":"n/a","step":"hotfix:1.73.1","agreed_by":{"who":"lead","ref":"p-1127-195943-launch-name"}},
     {"counter":"doc_bytes:docs/changelog.md","by":455,"reason":"1.73.1 a provably dead uncertain launch settles and frees its name","considered":"n/a","step":"hotfix:1.73.1"},
     {"counter":"doc_bytes:docs/contract.md","by":1185,"reason":"1.73.1 a provably dead uncertain launch settles and frees its name","considered":"n/a","step":"hotfix:1.73.1"},
-    {"counter":"doc_bytes_total","by":1640,"reason":"1.73.1 a provably dead uncertain launch settles and frees its name","considered":"n/a","step":"hotfix:1.73.1"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":455,"reason":"1.73.1 a provably dead uncertain launch settles and frees its name","considered":"one line; no other line trimmed","step":"hotfix:1.73.1","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":1185,"reason":"1.73.1 a provably dead uncertain launch settles and frees its name","considered":"one paragraph; no other text trimmed","step":"hotfix:1.73.1","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1640,"reason":"1.73.1 a provably dead uncertain launch settles and frees its name","considered":"one changelog line, one contract paragraph","step":"hotfix:1.73.1","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -2976,7 +2892,6 @@
     {"counter":"doc_bytes:docs/changelog.md","by":178,"reason":"1.73.2 headless, hosted, attach and the Codex stdio app-server get session_tmp","considered":"n/a","step":"hotfix:1.73.2"},
     {"counter":"doc_bytes:docs/contract.md","by":792,"reason":"1.73.2 headless, hosted, attach and the Codex stdio app-server get session_tmp","considered":"n/a","step":"hotfix:1.73.2"},
     {"counter":"doc_bytes:docs/operations.md","by":110,"reason":"1.73.2 headless, hosted, attach and the Codex stdio app-server get session_tmp","considered":"n/a","step":"hotfix:1.73.2"},
-    {"counter":"doc_bytes_total","by":1080,"reason":"1.73.2 headless, hosted, attach and the Codex stdio app-server get session_tmp","considered":"n/a","step":"hotfix:1.73.2"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":178,"reason":"1.73.2 headless, hosted, attach and the Codex stdio app-server get session_tmp","considered":"one line; no other line trimmed","step":"hotfix:1.73.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":792,"reason":"1.73.2 headless, hosted, attach and the Codex stdio app-server get session_tmp","considered":"one paragraph; no other text trimmed","step":"hotfix:1.73.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1080,"reason":"1.73.2 headless, hosted, attach and the Codex stdio app-server get session_tmp","considered":"one changelog line, one contract paragraph, one operations sentence","step":"hotfix:1.73.2","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -2985,7 +2900,6 @@
     {"counter":"module_lines:src/api","by":4,"reason":"1.73.3 a queued conversation operation whose worker never started is started once, then failed","considered":"n/a","step":"hotfix:1.73.3","agreed_by":{"who":"lead","ref":"p-1127-153904-7884"}},
     {"counter":"doc_bytes:docs/changelog.md","by":293,"reason":"1.73.3 a queued conversation operation whose worker never started is started once, then failed","considered":"n/a","step":"hotfix:1.73.3"},
     {"counter":"doc_bytes:docs/contract.md","by":1185,"reason":"1.73.3 a queued conversation operation whose worker never started is started once, then failed","considered":"n/a","step":"hotfix:1.73.3"},
-    {"counter":"doc_bytes_total","by":1478,"reason":"1.73.3 a queued conversation operation whose worker never started is started once, then failed","considered":"n/a","step":"hotfix:1.73.3"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":293,"reason":"1.73.3 a queued conversation operation whose worker never started is started once, then failed","considered":"one line; no other line trimmed","step":"hotfix:1.73.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":1185,"reason":"1.73.3 a queued conversation operation whose worker never started is started once, then failed","considered":"one paragraph extended; no other text trimmed","step":"hotfix:1.73.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1478,"reason":"1.73.3 a queued conversation operation whose worker never started is started once, then failed","considered":"one changelog line, one contract paragraph","step":"hotfix:1.73.3","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -2996,7 +2910,6 @@
     {"counter":"stale_target_literals","by":1,"reason":"1.73.4 a stop whose target only lost a dead process answers already_stopped","considered":"the Codex-arm fallback narrowed to STALE_TARGET errors only (review); detached_stop reuses resolve's refusal instead of a new literal","step":"hotfix:1.73.4","agreed_by":{"who":"lead","ref":"p-1127-152559-27588"}},
     {"counter":"doc_bytes:docs/changelog.md","by":204,"reason":"1.73.4 a stop whose target only lost a dead process answers already_stopped","considered":"n/a","step":"hotfix:1.73.4"},
     {"counter":"doc_bytes:docs/contract.md","by":507,"reason":"1.73.4 a stop whose target only lost a dead process answers already_stopped","considered":"n/a","step":"hotfix:1.73.4"},
-    {"counter":"doc_bytes_total","by":711,"reason":"1.73.4 a stop whose target only lost a dead process answers already_stopped","considered":"n/a","step":"hotfix:1.73.4"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":204,"reason":"1.73.4 a stop whose target only lost a dead process answers already_stopped","considered":"one line; no other line trimmed","step":"hotfix:1.73.4","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":507,"reason":"1.73.4 a stop whose target only lost a dead process answers already_stopped","considered":"one sentence; no other text trimmed","step":"hotfix:1.73.4","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":711,"reason":"1.73.4 a stop whose target only lost a dead process answers already_stopped","considered":"one changelog line, one contract sentence","step":"hotfix:1.73.4","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3005,7 +2918,6 @@
     {"counter":"module_lines:src/api","by":15,"reason":"1.73.5 api switch moves a saved Codex session to another Codex account","considered":"n/a","step":"hotfix:1.73.5","agreed_by":{"who":"lead","ref":"p-1127-195943-codex-switch"}},
     {"counter":"doc_bytes:docs/changelog.md","by":266,"reason":"1.73.5 api switch moves a saved Codex session to another Codex account","considered":"n/a","step":"hotfix:1.73.5"},
     {"counter":"doc_bytes:docs/contract.md","by":154,"reason":"1.73.5 api switch moves a saved Codex session to another Codex account","considered":"n/a","step":"hotfix:1.73.5"},
-    {"counter":"doc_bytes_total","by":420,"reason":"1.73.5 api switch moves a saved Codex session to another Codex account","considered":"n/a","step":"hotfix:1.73.5"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":266,"reason":"1.73.5 api switch moves a saved Codex session to another Codex account","considered":"one line; no other line trimmed","step":"hotfix:1.73.5","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":154,"reason":"1.73.5 api switch moves a saved Codex session to another Codex account","considered":"one sentence; no other text trimmed","step":"hotfix:1.73.5","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":420,"reason":"1.73.5 api switch moves a saved Codex session to another Codex account","considered":"one changelog line, one contract sentence","step":"hotfix:1.73.5","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3017,7 +2929,6 @@
     {"counter":"module_lines:src/provider/claude","by":7,"reason":"1.73.6 every usage row carries meter.upstream_identity (fingerprint of the provider upstream account id)","considered":"n/a","step":"hotfix:1.73.6","agreed_by":{"who":"lead","ref":"p-1127-223715-upstream-identity"}},
     {"counter":"doc_bytes:docs/changelog.md","by":272,"reason":"1.73.6 every usage row carries meter.upstream_identity (fingerprint of the provider upstream account id)","considered":"n/a","step":"hotfix:1.73.6"},
     {"counter":"doc_bytes:docs/contract.md","by":1099,"reason":"1.73.6 every usage row carries meter.upstream_identity (fingerprint of the provider upstream account id)","considered":"n/a","step":"hotfix:1.73.6"},
-    {"counter":"doc_bytes_total","by":1371,"reason":"1.73.6 every usage row carries meter.upstream_identity (fingerprint of the provider upstream account id)","considered":"n/a","step":"hotfix:1.73.6"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":272,"reason":"1.73.6 every usage row carries meter.upstream_identity (fingerprint of the provider upstream account id)","considered":"one line; no other line trimmed","step":"hotfix:1.73.6","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":1099,"reason":"1.73.6 every usage row carries meter.upstream_identity (fingerprint of the provider upstream account id)","considered":"one paragraph (per-provider equality, the workspace fallback, the cache and state --cached age); no other text trimmed","step":"hotfix:1.73.6","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1371,"reason":"1.73.6 every usage row carries meter.upstream_identity (fingerprint of the provider upstream account id)","considered":"one changelog line, one contract paragraph","step":"hotfix:1.73.6","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3027,7 +2938,6 @@
     {"counter":"module_lines:src/catalog","by":6,"reason":"1.73.7 an archive whose target only lost a dead process archives at the current generation","considered":"n/a","step":"hotfix:1.73.7","agreed_by":{"who":"lead","ref":"p-1127-232010-17499"}},
     {"counter":"doc_bytes:docs/changelog.md","by":241,"reason":"1.73.7 an archive whose target only lost a dead process archives at the current generation","considered":"n/a","step":"hotfix:1.73.7"},
     {"counter":"doc_bytes:docs/contract.md","by":342,"reason":"1.73.7 an archive whose target only lost a dead process archives at the current generation","considered":"n/a","step":"hotfix:1.73.7"},
-    {"counter":"doc_bytes_total","by":583,"reason":"1.73.7 an archive whose target only lost a dead process archives at the current generation","considered":"n/a","step":"hotfix:1.73.7"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":241,"reason":"1.73.7 an archive whose target only lost a dead process archives at the current generation","considered":"one line; no other line trimmed","step":"hotfix:1.73.7","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":342,"reason":"1.73.7 an archive whose target only lost a dead process archives at the current generation","considered":"one sentence; no other text trimmed","step":"hotfix:1.73.7","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":583,"reason":"1.73.7 an archive whose target only lost a dead process archives at the current generation","considered":"one changelog line, one contract sentence","step":"hotfix:1.73.7","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3036,7 +2946,6 @@
     {"counter":"module_lines:src/api","by":2,"reason":"1.73.8 a delete-session whose target only lost a dead process deletes at the current generation","considered":"n/a","step":"hotfix:1.73.8","agreed_by":{"who":"lead","ref":"p-1127-234732-delete-detach"}},
     {"counter":"doc_bytes:docs/changelog.md","by":250,"reason":"1.73.8 a delete-session whose target only lost a dead process deletes at the current generation","considered":"n/a","step":"hotfix:1.73.8"},
     {"counter":"doc_bytes:docs/contract.md","by":140,"reason":"1.73.8 a delete-session whose target only lost a dead process deletes at the current generation","considered":"n/a","step":"hotfix:1.73.8"},
-    {"counter":"doc_bytes_total","by":390,"reason":"1.73.8 a delete-session whose target only lost a dead process deletes at the current generation","considered":"n/a","step":"hotfix:1.73.8"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":250,"reason":"1.73.8 a delete-session whose target only lost a dead process deletes at the current generation","considered":"one line; no other line trimmed","step":"hotfix:1.73.8","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":140,"reason":"1.73.8 a delete-session whose target only lost a dead process deletes at the current generation","considered":"one sentence; no other text trimmed","step":"hotfix:1.73.8","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":390,"reason":"1.73.8 a delete-session whose target only lost a dead process deletes at the current generation","considered":"one changelog line, one contract sentence","step":"hotfix:1.73.8","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3045,7 +2954,6 @@
     {"counter":"module_lines:src/api","by":-3,"reason":"1.73.9 saved-session switch conflicts answer like running ones; upstream_identity reads outside the cache lock","considered":"n/a","step":"hotfix:1.73.9"},
     {"counter":"doc_bytes:docs/changelog.md","by":380,"reason":"1.73.9 saved-session switch conflicts answer like running ones; upstream_identity reads outside the cache lock","considered":"n/a","step":"hotfix:1.73.9"},
     {"counter":"doc_bytes:docs/contract.md","by":206,"reason":"1.73.9 saved-session switch conflicts answer like running ones; upstream_identity reads outside the cache lock","considered":"n/a","step":"hotfix:1.73.9"},
-    {"counter":"doc_bytes_total","by":586,"reason":"1.73.9 saved-session switch conflicts answer like running ones; upstream_identity reads outside the cache lock","considered":"n/a","step":"hotfix:1.73.9"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":380,"reason":"1.73.9 saved-session switch conflicts answer like running ones; upstream_identity reads outside the cache lock","considered":"one line; no other line trimmed","step":"hotfix:1.73.9","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":206,"reason":"1.73.9 saved-session switch conflicts answer like running ones; upstream_identity reads outside the cache lock","considered":"one sentence; no other text trimmed","step":"hotfix:1.73.9","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":586,"reason":"1.73.9 saved-session switch conflicts answer like running ones; upstream_identity reads outside the cache lock","considered":"one changelog line, one contract sentence","step":"hotfix:1.73.9","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3058,7 +2966,6 @@
     {"counter":"since_contract_literals","by":1,"reason":"1.73.10 usage meters report their last read failure (29488)","considered":"capabilities.usage_meter.last_read_error names its contract like its upstream_identity sibling","step":"hotfix:1.73.10","agreed_by":{"who":"lead","ref":"p-1127-230127-29488"}},
     {"counter":"doc_bytes:docs/changelog.md","by":368,"reason":"1.73.10 an expired approval settles as declined; usage meters report their last read failure","considered":"n/a","step":"hotfix:1.73.10"},
     {"counter":"doc_bytes:docs/contract.md","by":902,"reason":"1.73.10 an expired approval settles as declined; usage meters report their last read failure","considered":"n/a","step":"hotfix:1.73.10"},
-    {"counter":"doc_bytes_total","by":1270,"reason":"1.73.10 an expired approval settles as declined; usage meters report their last read failure","considered":"n/a","step":"hotfix:1.73.10"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":368,"reason":"1.73.10 an expired approval settles as declined; usage meters report their last read failure","considered":"one line; no other line trimmed","step":"hotfix:1.73.10","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":902,"reason":"1.73.10 an expired approval settles as declined; usage meters report their last read failure","considered":"one sentence and one paragraph; no other text trimmed","step":"hotfix:1.73.10","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1270,"reason":"1.73.10 an expired approval settles as declined; usage meters report their last read failure","considered":"one changelog line, one contract sentence and one paragraph","step":"hotfix:1.73.10","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3069,7 +2976,6 @@
     {"counter":"since_contract_literals","by":1,"reason":"1.73.11 Codex and Antigravity sessions publish session_started and session_ended (helm, 25068)","considered":"capabilities.session_events.process_boundaries names its contract like its siblings","step":"hotfix:1.73.11","agreed_by":{"who":"lead","ref":"p-1129-180850-25068"}},
     {"counter":"doc_bytes:docs/changelog.md","by":345,"reason":"1.73.11 Codex and Antigravity sessions publish session_started and session_ended (helm, 25068)","considered":"n/a","step":"hotfix:1.73.11"},
     {"counter":"doc_bytes:docs/contract.md","by":2298,"reason":"1.73.11 Codex and Antigravity sessions publish session_started and session_ended (helm, 25068)","considered":"n/a","step":"hotfix:1.73.11"},
-    {"counter":"doc_bytes_total","by":2643,"reason":"1.73.11 Codex and Antigravity sessions publish session_started and session_ended (helm, 25068)","considered":"n/a","step":"hotfix:1.73.11"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":345,"reason":"1.73.11 Codex and Antigravity sessions publish session_started and session_ended (helm, 25068)","considered":"one line; no other line trimmed","step":"hotfix:1.73.11","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":2298,"reason":"1.73.11 Codex and Antigravity sessions publish session_started and session_ended (helm, 25068)","considered":"two paragraphs (the boundary rules and their explicit bounds for consumers charging time), two table cells and one scoped sentence; no other text trimmed","step":"hotfix:1.73.11","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":2643,"reason":"1.73.11 Codex and Antigravity sessions publish session_started and session_ended (helm, 25068)","considered":"one changelog line, two contract paragraphs, two table cells and one scoped sentence","step":"hotfix:1.73.11","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3079,7 +2985,6 @@
     {"counter":"error_code_literals","by":-1,"reason":"1.73.12 lifecycle refusals name the queued job that blocks them and how to answer it; pending_operations lists the question; a stop question without a worker stays pending and is answerable (stop blocker)","considered":"n/a","step":"hotfix:1.73.12"},
     {"counter":"doc_bytes:docs/changelog.md","by":840,"reason":"1.73.12 lifecycle refusals name the queued job that blocks them and how to answer it; pending_operations lists the question; a stop question without a worker stays pending and is answerable (stop blocker)","considered":"n/a","step":"hotfix:1.73.12"},
     {"counter":"doc_bytes:docs/contract.md","by":1483,"reason":"1.73.12 lifecycle refusals name the queued job that blocks them and how to answer it; pending_operations lists the question; a stop question without a worker stays pending and is answerable (stop blocker)","considered":"n/a","step":"hotfix:1.73.12"},
-    {"counter":"doc_bytes_total","by":2323,"reason":"1.73.12 lifecycle refusals name the queued job that blocks them and how to answer it; pending_operations lists the question; a stop question without a worker stays pending and is answerable (stop blocker)","considered":"n/a","step":"hotfix:1.73.12"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":840,"reason":"1.73.12 lifecycle refusals name the queued job that blocks them and how to answer it; pending_operations lists the question; a stop question without a worker stays pending and is answerable (stop blocker)","considered":"one line; no other line trimmed","step":"hotfix:1.73.12","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":1483,"reason":"1.73.12 lifecycle refusals name the queued job that blocks them and how to answer it; pending_operations lists the question; a stop question without a worker stays pending and is answerable (stop blocker)","considered":"sentences beside the existing pending_operations, repeat-stop, expiry and api cancel text; no other text trimmed","step":"hotfix:1.73.12","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":2323,"reason":"1.73.12 lifecycle refusals name the queued job that blocks them and how to answer it; pending_operations lists the question; a stop question without a worker stays pending and is answerable (stop blocker)","considered":"one changelog line and short contract sentences beside the existing text","step":"hotfix:1.73.12","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3141,7 +3046,6 @@
     {"counter":"module_lines:src/api","by":2,"reason":"1.73.13 no handoff job stays queued without a worker: a repeat joins and starts one none ever took, the supervisor sweep starts it once then fails it, a job whose worker is gone is listed and named alike with api recover ID, and cancel-operation settles a job no worker runs","considered":"pending_operations keeps its one json! row and takes resolve and unresolved from Job::blocker; the supervisor tick calls sweep_jobs where it called jobs","step":"hotfix:1.73.13","agreed_by":{"who":"lead","ref":"p-1201-085730-lead-archive"}},
     {"counter":"doc_bytes:docs/changelog.md","by":596,"reason":"1.73.13 no handoff job stays queued without a worker: a repeat joins and starts one none ever took, the supervisor sweep starts it once then fails it, a job whose worker is gone is listed and named alike with api recover ID, and cancel-operation settles a job no worker runs","considered":"n/a","step":"hotfix:1.73.13"},
     {"counter":"doc_bytes:docs/contract.md","by":754,"reason":"1.73.13 no handoff job stays queued without a worker: a repeat joins and starts one none ever took, the supervisor sweep starts it once then fails it, a job whose worker is gone is listed and named alike with api recover ID, and cancel-operation settles a job no worker runs","considered":"n/a","step":"hotfix:1.73.13"},
-    {"counter":"doc_bytes_total","by":1350,"reason":"1.73.13 no handoff job stays queued without a worker: a repeat joins and starts one none ever took, the supervisor sweep starts it once then fails it, a job whose worker is gone is listed and named alike with api recover ID, and cancel-operation settles a job no worker runs","considered":"n/a","step":"hotfix:1.73.13"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":596,"reason":"1.73.13 no handoff job stays queued without a worker: a repeat joins and starts one none ever took, the supervisor sweep starts it once then fails it, a job whose worker is gone is listed and named alike with api recover ID, and cancel-operation settles a job no worker runs","considered":"one line; no other line trimmed","step":"hotfix:1.73.13","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":754,"reason":"1.73.13 no handoff job stays queued without a worker: a repeat joins and starts one none ever took, the supervisor sweep starts it once then fails it, a job whose worker is gone is listed and named alike with api recover ID, and cancel-operation settles a job no worker runs","considered":"sentences beside the existing pending_operations and api cancel-operation text; no other text trimmed","step":"hotfix:1.73.13","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":1350,"reason":"1.73.13 no handoff job stays queued without a worker: a repeat joins and starts one none ever took, the supervisor sweep starts it once then fails it, a job whose worker is gone is listed and named alike with api recover ID, and cancel-operation settles a job no worker runs","considered":"one changelog line and short contract sentences beside the existing text","step":"hotfix:1.73.13","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3150,7 +3054,6 @@
     {"counter":"flock_sites","by":-1,"reason":"1.73.13 review: one late start per conversation per sweep (a pane for a job without a conversation id) (the newest, within 120 s and before a stop's expires_at, also for the repeat join), the sweep reads first and only tries queue.lock when a job lost its worker, a queued job's worker retries its lock about 1 s, a request beside a job recover must undo is refused (documented), a saved switch's join-only request keeps SESSION_STATE_UNVERIFIED, and a refused cancel or no writes nothing","considered":"n/a","step":"hotfix:1.73.13"},
     {"counter":"doc_bytes:docs/changelog.md","by":209,"reason":"1.73.13 review: one late start per conversation per sweep (a pane for a job without a conversation id) (the newest, within 120 s and before a stop's expires_at, also for the repeat join), the sweep reads first and only tries queue.lock when a job lost its worker, a queued job's worker retries its lock about 1 s, a request beside a job recover must undo is refused (documented), a saved switch's join-only request keeps SESSION_STATE_UNVERIFIED, and a refused cancel or no writes nothing","considered":"n/a","step":"hotfix:1.73.13"},
     {"counter":"doc_bytes:docs/contract.md","by":768,"reason":"1.73.13 review: one late start per conversation per sweep (a pane for a job without a conversation id) (the newest, within 120 s and before a stop's expires_at, also for the repeat join), the sweep reads first and only tries queue.lock when a job lost its worker, a queued job's worker retries its lock about 1 s, a request beside a job recover must undo is refused (documented), a saved switch's join-only request keeps SESSION_STATE_UNVERIFIED, and a refused cancel or no writes nothing","considered":"n/a","step":"hotfix:1.73.13"},
-    {"counter":"doc_bytes_total","by":977,"reason":"1.73.13 review: one late start per conversation per sweep (a pane for a job without a conversation id) (the newest, within 120 s and before a stop's expires_at, also for the repeat join), the sweep reads first and only tries queue.lock when a job lost its worker, a queued job's worker retries its lock about 1 s, a request beside a job recover must undo is refused (documented), a saved switch's join-only request keeps SESSION_STATE_UNVERIFIED, and a refused cancel or no writes nothing","considered":"n/a","step":"hotfix:1.73.13"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":209,"reason":"1.73.13 review: one late start per conversation per sweep (a pane for a job without a conversation id) (the newest, within 120 s and before a stop's expires_at, also for the repeat join), the sweep reads first and only tries queue.lock when a job lost its worker, a queued job's worker retries its lock about 1 s, a request beside a job recover must undo is refused (documented), a saved switch's join-only request keeps SESSION_STATE_UNVERIFIED, and a refused cancel or no writes nothing","considered":"the same 1.73.13 line, extended; no other line trimmed","step":"hotfix:1.73.13","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":768,"reason":"1.73.13 review: one late start per conversation per sweep (a pane for a job without a...","considered":"the 1.73.13 sentences rewritten in place (unresolved meaning, cancel and respond, the...","step":"hotfix:1.73.13","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":977,"reason":"1.73.13 review: one late start per conversation per sweep (a pane for a job without a conversation id) (the newest, within 120 s and before a stop's expires_at, also for the repeat join), the sweep reads first and only tries queue.lock when a job lost its worker, a queued job's worker retries its lock about 1 s, a request beside a job recover must undo is refused (documented), a saved switch's join-only request keeps SESSION_STATE_UNVERIFIED, and a refused cancel or no writes nothing","considered":"the changelog line and contract sentences above","step":"hotfix:1.73.13","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
@@ -3161,7 +3064,6 @@
     {"counter":"json_parse_sites","by":-2,"reason":"shrink-P2-S6r: relocation::saved_location reads through record::load and rebind parses the destination once (published)","considered":"n/a","step":"shrink-P2-S6r","program":"shrink"},
     {"counter":"save_fns","by":-1,"reason":"shrink-P2-S6r: save_resume_directory is a re-export of relocation::save_location","considered":"n/a","step":"shrink-P2-S6r","program":"shrink"},
     {"counter":"doc_bytes:docs/changelog.md","by":123,"reason":"shrink-P2-R74: the 1.74.0 contract bump for the pass-2 consolidation bundle (T0, C6, S4a, S2, S1a, S6r); one changelog line","considered":"n/a","step":"shrink-P2-R74","program":"shrink"},
-    {"counter":"doc_bytes_total","by":123,"reason":"shrink-P2-R74: the 1.74.0 contract bump for the pass-2 consolidation bundle (T0, C6, S4a, S2, S1a, S6r); one changelog line","considered":"n/a","step":"shrink-P2-R74","program":"shrink"},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":123,"reason":"shrink-P2-R74: the 1.74.0 contract bump for the pass-2 consolidation bundle (T0, C6, S4a, S2, S1a, S6r); one changelog line","considered":"one changelog line for the release; no other line trimmed","step":"shrink-P2-R74","program":"shrink","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"cap:doc_bytes_total","by":123,"reason":"shrink-P2-R74: the 1.74.0 contract bump for the pass-2 consolidation bundle (T0, C6, S4a, S2, S1a, S6r); one changelog line","considered":"the changelog line above","step":"shrink-P2-R74","program":"shrink","agreed_by":{"who":"operator","ref":"operator-1125-no-removals"}},
     {"counter":"src_lines","by":470,"reason":"SR-1 (contract 1.75.0, events-only scope sr1-ship-0320): run_started/run_ended/run_gap...","considered":"reused proc::identity::boot_id, api::boot_clock, paths::atomic_write,...","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}},
@@ -3175,7 +3077,6 @@
     {"counter":"since_contract_literals","by":1,"reason":"SR-1: capabilities.session_events.runs.since_contract 1.75.0","considered":"the runs entry is new in 1.75.0 and needs its own since_contract like every capability entry","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}},
     {"counter":"doc_bytes:docs/contract.md","by":3356,"reason":"SR-1: session runs and cut paragraphs; the process boundaries paragraph notes the 1.75.0 source and mapping","considered":"n/a","step":"SR-1"},
     {"counter":"doc_bytes:docs/changelog.md","by":659,"reason":"SR-1: the 1.75.0 line with the 1.73.11 consumer notes (reboot, switch back, upgrade, writable root)","considered":"n/a","step":"SR-1"},
-    {"counter":"doc_bytes_total","by":4015,"reason":"SR-1: contract and changelog above","considered":"n/a","step":"SR-1"},
     {"counter":"cap:doc_bytes:docs/contract.md","by":3356,"reason":"SR-1: session runs and cut","considered":"the run table, runs.jsonl, retention and --runs text of the first build was not written; the 1.73.11 paragraphs are kept (their events are unchanged)","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":659,"reason":"SR-1: the 1.75.0 line with the 1.73.11 consumer notes","considered":"one changelog line; no other line trimmed","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}},
     {"counter":"cap:doc_bytes_total","by":4015,"reason":"SR-1: contract and changelog above","considered":"the superseded first-build text above","step":"SR-1","agreed_by":{"who":"lead","ref":"p-1203-014626-23119"}},
@@ -3188,7 +3089,6 @@
     {"counter":"error_code_literals","by":1,"reason":"launch admission: LAUNCH_EXPIRED, one constant for the gates and the admit-by refusal","considered":"reusing LAUNCH_ALREADY_DISPATCHED or REQUEST_ID_CONFLICT would hide why nothing started; LAUNCH_PENDING cut with resolve_pending","step":"admission-1.76.0","agreed_by":{"who":"lead","ref":"admission-growth-1425"}},
     {"counter":"doc_bytes:docs/contract.md","by":1542,"reason":"launch admission: the admission paragraph (commit, orphans, replay, expiry, admit-by, owner, rollout) and resolve reporting catalog sessions only","considered":"n/a","step":"admission-1.76.0"},
     {"counter":"doc_bytes:docs/changelog.md","by":406,"reason":"launch admission: the 1.76.0 line","considered":"n/a","step":"admission-1.76.0"},
-    {"counter":"doc_bytes_total","by":1948,"reason":"launch admission: contract and changelog above","considered":"n/a","step":"admission-1.76.0"},
     {"counter":"cap:doc_bytes:docs/contract.md","by":1542,"reason":"launch admission: the admission paragraph and the resolve scope sentence","considered":"the superseded 60 s redo sentence replaced; the LAUNCH_PENDING text cut with resolve_pending","step":"admission-1.76.0","agreed_by":{"who":"lead","ref":"admission-growth-1425"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":406,"reason":"launch admission: the 1.76.0 line","considered":"one changelog line; no other line trimmed","step":"admission-1.76.0","agreed_by":{"who":"lead","ref":"admission-growth-1425"}},
     {"counter":"cap:doc_bytes_total","by":1948,"reason":"launch admission: contract and changelog above","considered":"see the contract entry","step":"admission-1.76.0","agreed_by":{"who":"lead","ref":"admission-growth-1425"}},
@@ -3196,11 +3096,9 @@
     {"counter":"cap:src_lines","by":20,"reason":"codex stop of an unloaded idle conversation: the cap follows the counter","considered":"reused process_started_at and MetadataExt::mtime instead of new time helpers; no consolidation of the wait_idle phase blocks in a hotfix","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
     {"counter":"error_code_literals","by":1,"reason":"SOURCE_UNLOADED_UNSETTLED: a stop of an unloaded source whose history is unfinished or open fails fast instead of waiting 10 min","considered":"reusing NATIVE_THREAD_STATE_CHANGED, rejected: the thread state is stable, the history is what is unsettled","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
     {"counter":"doc_bytes:docs/contract.md","by":148,"reason":"codex stop of an unloaded idle conversation: when waiting_for_provider_ready ends","considered":"n/a","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
-    {"counter":"doc_bytes_total","by":148,"reason":"codex stop of an unloaded idle conversation: contract above","considered":"n/a","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":148,"reason":"codex stop of an unloaded idle conversation: when waiting_for_provider_ready ends","considered":"the background-terminal sentence of the same paragraph shortened","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
     {"counter":"cap:doc_bytes_total","by":148,"reason":"codex stop of an unloaded idle conversation: contract above","considered":"see the contract entry","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
     {"counter":"doc_bytes:docs/changelog.md","by":174,"reason":"codex stop of an unloaded idle conversation: the 1.76.1 line","considered":"n/a","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
-    {"counter":"doc_bytes_total","by":174,"reason":"codex stop of an unloaded idle conversation: changelog above","considered":"n/a","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":174,"reason":"codex stop of an unloaded idle conversation: the 1.76.1 line","considered":"one changelog line; no other line trimmed","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
     {"counter":"cap:doc_bytes_total","by":174,"reason":"codex stop of an unloaded idle conversation: changelog above","considered":"see the changelog entry","step":"hotfix:codex-stop-notloaded","agreed_by":{"who":"lead","ref":"stop-notloaded-hotfix"}},
     {"counter":"src_lines","by":21,"reason":"codex stop of a loaded idle source: unloaded_after_load returns Option (None: maybe at startup) so stop_source asks only whether an unloaded source settled and wait_idle alone fails fast; admission waits (bounded) for a settled job's exiting worker; external::public_kind names a settled stop blocker (the reduced journal entry keeps kind)","considered":"releasing the worker lock before its snapshot refresh, rejected: the 1.45.1 cached read and dead-worker settling rely on it; public_kind replaces the blocker's inline table","step":"hotfix:codex-stop-unsettled","agreed_by":{"who":"lead","ref":"stop-unsettled-hotfix"}},
@@ -3208,7 +3106,6 @@
     {"counter":"raw_sleeps","by":1,"reason":"admission polls a settled job's worker lock until it exits, bounded by timing::budget","considered":"a blocking lock with a timeout, rejected: the lock helpers have none and the reader would then hold the lock","step":"hotfix:codex-stop-unsettled","agreed_by":{"who":"lead","ref":"stop-unsettled-hotfix"}},
     {"counter":"duration_literals","by":2,"reason":"the admission wait: a 5 s budget and a 50 ms poll, both through timing","considered":"no shared admission-wait constant exists to reuse","step":"hotfix:codex-stop-unsettled","agreed_by":{"who":"lead","ref":"stop-unsettled-hotfix"}},
     {"counter":"doc_bytes:docs/changelog.md","by":201,"reason":"codex stop of a loaded idle source: the 1.76.2 line","considered":"n/a","step":"hotfix:codex-stop-unsettled","agreed_by":{"who":"lead","ref":"stop-unsettled-hotfix"}},
-    {"counter":"doc_bytes_total","by":201,"reason":"codex stop of a loaded idle source: changelog above","considered":"n/a","step":"hotfix:codex-stop-unsettled","agreed_by":{"who":"lead","ref":"stop-unsettled-hotfix"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":201,"reason":"codex stop of a loaded idle source: the 1.76.2 line","considered":"one changelog line; no other line trimmed","step":"hotfix:codex-stop-unsettled","agreed_by":{"who":"lead","ref":"stop-unsettled-hotfix"}},
     {"counter":"cap:doc_bytes_total","by":201,"reason":"codex stop of a loaded idle source: changelog above","considered":"see the changelog entry","step":"hotfix:codex-stop-unsettled","agreed_by":{"who":"lead","ref":"stop-unsettled-hotfix"}},
     {
@@ -3246,13 +3143,6 @@
         "who": "lead",
         "ref": "custody-slim-cuts-2350"
       }
-    },
-    {
-      "counter": "doc_bytes_total",
-      "by": 3649,
-      "reason": "contract 1.77.0: the Agent custody section and the 1.77.0 changelog line",
-      "considered": "n/a",
-      "step": "custody-1.77.0"
     },
     {
       "counter": "cap:doc_bytes_total",
@@ -3468,13 +3358,6 @@
       }
     },
     {
-      "counter": "doc_bytes_total",
-      "by": 43,
-      "reason": "contract 1.77.0: the CI paragraph now names the YAML policy",
-      "considered": "n/a",
-      "step": "custody-1.77.0"
-    },
-    {
       "counter": "cap:doc_bytes_total",
       "by": 43,
       "reason": "contract 1.77.0: the CI paragraph now names the YAML policy",
@@ -3533,13 +3416,6 @@
       }
     },
     {
-      "counter": "doc_bytes_total",
-      "by": 76,
-      "reason": "contract 1.77.0: the CI paragraph names the restricted syntax",
-      "considered": "n/a",
-      "step": "custody-1.77.0"
-    },
-    {
       "counter": "cap:doc_bytes_total",
       "by": 76,
       "reason": "contract 1.77.0: the CI paragraph names the restricted syntax",
@@ -3591,13 +3467,6 @@
       }
     },
     {
-      "counter": "doc_bytes_total",
-      "by": 304,
-      "reason": "custody 14: freeze-13 review (agent::workflow: empty permissions, exact action pins, fail-closed schema, tag boundary over every workflow, cache inputs refused; the six clone substrings dropped)",
-      "considered": "n/a",
-      "step": "custody-1.77.0"
-    },
-    {
       "counter": "cap:doc_bytes_total",
       "by": 304,
       "reason": "custody 14: freeze-13 review (agent::workflow: empty permissions, exact action pins, fail-closed schema, tag boundary over every workflow, cache inputs refused; the six clone substrings dropped)",
@@ -3647,13 +3516,6 @@
         "who": "lead",
         "ref": "custody-ci-repo-0825"
       }
-    },
-    {
-      "counter": "doc_bytes_total",
-      "by": -266,
-      "reason": "custody 15: agent CI in an isolated repository (compose the candidate tree with the pinned workflow as .github, deploy-key push, public-API receipt re-checked every call); the tag boundary, glob, action allowlist, schema and cache rules removed",
-      "considered": "n/a",
-      "step": "custody-1.77.0"
     },
     {
       "counter": "cap:doc_bytes_total",
@@ -3721,13 +3583,6 @@
       }
     },
     {
-      "counter": "doc_bytes_total",
-      "by": 299,
-      "reason": "custody 16: raw-byte composition verified entry by entry, attempt-bound job pages, publication scope (candidate history descends from main at the pin), receipt documented as execution provenance only",
-      "considered": "the contract states the provenance-only ruling in one paragraph",
-      "step": "custody-1.77.0"
-    },
-    {
       "counter": "cap:doc_bytes_total",
       "by": 299,
       "reason": "custody 16: raw-byte composition verified entry by entry, attempt-bound job pages, publication scope (candidate history descends from main at the pin), receipt documented as execution provenance only",
@@ -3762,7 +3617,6 @@
     },
     {"counter":"doc_bytes:docs/changelog.md","by":159,"reason":"settled not pending: the 1.77.1 line","considered":"n/a","step":"hotfix:settled-not-pending","agreed_by":{"who":"lead","ref":"retire-c-1200"}},
     {"counter":"cap:doc_bytes:docs/changelog.md","by":159,"reason":"settled not pending: the 1.77.1 line (cap follows)","considered":"one changelog line; no other line trimmed","step":"hotfix:settled-not-pending","agreed_by":{"who":"lead","ref":"retire-c-1200"}},
-    {"counter":"doc_bytes_total","by":159,"reason":"settled not pending: changelog above","considered":"n/a","step":"hotfix:settled-not-pending","agreed_by":{"who":"lead","ref":"retire-c-1200"}},
     {"counter":"cap:doc_bytes_total","by":159,"reason":"settled not pending: changelog above (cap follows)","considered":"one changelog line; no other line trimmed","step":"hotfix:settled-not-pending","agreed_by":{"who":"lead","ref":"retire-c-1200"}},
     {"counter":"module_lines:src/api","by":11,"reason":"pending_operations: a handoff job is listed from the jobs read alone (Pending.handoff), a settled blocker never; read_snapshot drops a settled non-stalled row, so 1.77.0 snapshots read clean","considered":"n/a","step":"hotfix:settled-not-pending","agreed_by":{"who":"lead","ref":"retire-c-1200"}},
     {"counter":"src_lines","by":16,"reason":"pending_operations: a handoff job is listed from the jobs read alone (Pending.handoff), a settled blocker never; read_snapshot drops a settled non-stalled row, so 1.77.0 snapshots read clean","considered":"n/a","step":"hotfix:settled-not-pending","agreed_by":{"who":"lead","ref":"retire-c-1200"}},
@@ -3771,7 +3625,6 @@
     {"counter":"cap:doc_bytes:docs/changelog.md","by":167,"reason":"changelog: the 1.78.0 line (cap follows)","considered":"contract text for a new public surface; no other paragraph superseded","step":"retire-1.78.0","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"doc_bytes:docs/contract.md","by":1448,"reason":"contract: retirement stops and generation reaping (1.78.0)","considered":"n/a","step":"retire-1.78.0","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":1448,"reason":"contract: retirement stops and generation reaping (1.78.0) (cap follows)","considered":"contract text for a new public surface; no other paragraph superseded","step":"retire-1.78.0","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
-    {"counter":"doc_bytes_total","by":1615,"reason":"contract and changelog above","considered":"n/a","step":"retire-1.78.0","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"cap:doc_bytes_total","by":1615,"reason":"contract and changelog above (cap follows)","considered":"contract text for a new public surface; no other paragraph superseded","step":"retire-1.78.0","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"duration_literals","by":2,"reason":"the reap bound (10 s through timing::budget) and its 50 ms poll (timing::scaled)","considered":"no existing reap or stop bound fits a cgroup populated wait","step":"retire-1.78.0","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"error_code_literals","by":8,"reason":"STOP_SUCCESSION_MISMATCH, STOP_REAP_TIMEOUT, REAP_REPOPULATED, REAP_UNPROVEN, PRE_1_78_LAUNCH, SHARED_SERVER, NO_CGROUP2 (public reap and succession codes)","considered":"reusing STOP_TIMEOUT or STALE_TARGET would hide which proof is missing","step":"retire-1.78.0","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
@@ -3785,7 +3638,6 @@
     {"counter":"cap:src_lines","by":532,"reason":"retirement stops and generation reaping (1.78.0): external/reap.rs (cgroup leaf per launch, bound kill, proof before rmdir, replay table), external/retire.rs (index, records, rules 1-6, amendments a and b), the api stop admission split, three stop paths and exec sites (cap follows)","considered":"no feature removed; the reap is one shared step reused by the three stop paths and already_stopped; records reuse record::store; the stale rule folded into child-first","step":"retire-1.78.0","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"doc_bytes:docs/contract.md","by":159,"reason":"contract: retirement stops and generation reaping (1.78.0)","considered":"n/a","step":"retire-1.78.0-review","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":159,"reason":"contract: retirement stops and generation reaping (1.78.0) (cap follows)","considered":"contract text for a new public surface; no other paragraph superseded","step":"retire-1.78.0-review","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
-    {"counter":"doc_bytes_total","by":159,"reason":"contract and changelog above","considered":"n/a","step":"retire-1.78.0-review","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"cap:doc_bytes_total","by":159,"reason":"contract and changelog above (cap follows)","considered":"contract text for a new public surface; no other paragraph superseded","step":"retire-1.78.0-review","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"error_code_literals","by":1,"reason":"GENERATION_UNRECORDED (a launch whose record cannot be written fails); STOP_SUCCESSION_MISMATCH, STOP_REAP_TIMEOUT, REAP_REPOPULATED, REAP_UNPROVEN, PRE_1_78_LAUNCH, SHARED_SERVER, NO_CGROUP2 (public reap and succession codes)","considered":"reusing STOP_TIMEOUT or STALE_TARGET would hide which proof is missing","step":"retire-1.78.0-review","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"module_lines:src/api","by":9,"reason":"api stop: retirement admission and dispatch scope, stop lookup, reap in three stop paths, capability","considered":"n/a","step":"retire-1.78.0-review","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
@@ -3794,7 +3646,6 @@
     {"counter":"cap:src_lines","by":81,"reason":"review CHANGES (exclusive predecessor claims under one succession lock, owner-claimed...","considered":"no feature removed; the reap is one shared step reused by the three stop paths and...","step":"retire-1.78.0-review","agreed_by":{"who":"lead","ref":"sess-retire-build-1325"}},
     {"counter":"doc_bytes:docs/contract.md","by":315,"reason":"contract: retirement stops and generation reaping (1.78.0)","considered":"n/a","step":"retire-1.78.0-final","agreed_by":{"who":"lead","ref":"sess-retire-build-c-1520"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":315,"reason":"contract: retirement stops and generation reaping (1.78.0) (cap follows)","considered":"contract text for a new public surface; no other paragraph superseded","step":"retire-1.78.0-final","agreed_by":{"who":"lead","ref":"sess-retire-build-c-1520"}},
-    {"counter":"doc_bytes_total","by":315,"reason":"contract and changelog above","considered":"n/a","step":"retire-1.78.0-final","agreed_by":{"who":"lead","ref":"sess-retire-build-c-1520"}},
     {"counter":"cap:doc_bytes_total","by":315,"reason":"contract and changelog above (cap follows)","considered":"contract text for a new public surface; no other paragraph superseded","step":"retire-1.78.0-final","agreed_by":{"who":"lead","ref":"sess-retire-build-c-1520"}},
     {"counter":"error_code_literals","by":2,"reason":"STOP_OUTCOME_UNCERTAIN, REAP_UNBOUND; STOP_SUCCESSION_MISMATCH, STOP_REAP_TIMEOUT, REAP_REPOPULATED, REAP_UNPROVEN, PRE_1_78_LAUNCH, SHARED_SERVER, NO_CGROUP2 (public reap and succession codes)","considered":"reusing STOP_TIMEOUT or STALE_TARGET would hide which proof is missing","step":"retire-1.78.0-final","agreed_by":{"who":"lead","ref":"sess-retire-build-c-1520"}},
     {"counter":"module_lines:src/api","by":10,"reason":"api stop: retirement admission and dispatch scope, stop lookup, reap in three stop paths, capability","considered":"n/a","step":"retire-1.78.0-final","agreed_by":{"who":"lead","ref":"sess-retire-build-c-1520"}},
@@ -3811,11 +3662,9 @@
     {"counter":"cap:doc_bytes:docs/changelog.md","by":87,"reason":"1.79.0 docs (cap follows)","considered":"shortened","step":"1.79.0","agreed_by":{"who":"lead","ref":"custody-h7-run-as-1209"}},
     {"counter":"doc_bytes:docs/contract.md","by":30,"reason":"1.79.0 docs","considered":"n/a","step":"1.79.0","agreed_by":{"who":"lead","ref":"custody-h7-run-as-1209"}},
     {"counter":"cap:doc_bytes:docs/contract.md","by":30,"reason":"1.79.0 docs (cap follows)","considered":"shortened","step":"1.79.0","agreed_by":{"who":"lead","ref":"custody-h7-run-as-1209"}},
-    {"counter":"doc_bytes_total","by":117,"reason":"1.79.0 docs","considered":"n/a","step":"1.79.0","agreed_by":{"who":"lead","ref":"custody-h7-run-as-1209"}},
     {"counter":"cap:doc_bytes_total","by":117,"reason":"1.79.0 docs (cap follows)","considered":"shortened","step":"1.79.0","agreed_by":{"who":"lead","ref":"custody-h7-run-as-1209"}},
     {"counter":"doc_bytes:docs/changelog.md","by":-14,"reason":"2.0.0 agent custody text rewritten for the generic sandbox","considered":"cut text (and old changelog detail) until below the baseline","step":"2.0.0","agreed_by":{"who":"lead","ref":"p-1210-121409-3918"}},
     {"counter":"doc_bytes:docs/contract.md","by":-153,"reason":"2.0.0 agent custody text rewritten for the generic sandbox","considered":"cut text (and old changelog detail) until below the baseline","step":"2.0.0","agreed_by":{"who":"lead","ref":"p-1210-121409-3918"}},
-    {"counter":"doc_bytes_total","by":-167,"reason":"2.0.0 agent custody text rewritten for the generic sandbox","considered":"cut text (and old changelog detail) until below the baseline","step":"2.0.0","agreed_by":{"who":"lead","ref":"p-1210-121409-3918"}},
     {"counter":"error_code_literals","by":-4,"reason":"RUN_AS_* tag errors, TAGGED_HOME_CONFINED, ACCOUNT_NAME_COLLISION and APPEND_* removed; SANDBOX_UNPREPARED, RUNNER_TIMEOUT, RUNNER_RATE_LIMITED added","considered":"RUN_AS_UNSUPPORTED kept by request","step":"2.0.0","agreed_by":{"who":"lead","ref":"p-1210-121409-3918"}},
     {"counter":"flock_sites","by":-1,"reason":"api append and its table removed","considered":"append was optional; the request design uses none","step":"2.0.0","agreed_by":{"who":"lead","ref":"p-1210-121409-3918"}},
     {"counter":"fs2_imports","by":-1,"reason":"api append and its table removed","considered":"append was optional; the request design uses none","step":"2.0.0","agreed_by":{"who":"lead","ref":"p-1210-121409-3918"}},
@@ -3836,10 +3685,8 @@
     {"counter":"module_lines:src/provider/claude","by":12,"reason":"security review fixes: mirror allowlist, pre-rename mode","considered":"smallest change; Codex sandbox leftovers and tests trimmed to offset","step":"2.0.0","agreed_by":{"who":"lead","ref":"p-1210-121409-3918"}},
     {"counter":"src_lines","by":83,"reason":"security review fixes: sandbox record, mirror allowlist and backoff, runner hardening","considered":"smallest change; Codex sandbox leftovers and tests trimmed to offset","step":"2.0.0","agreed_by":{"who":"lead","ref":"p-1210-121409-3918"}},
     {"counter":"doc_bytes:docs/changelog.md","by":-22,"reason":"1.80.1 pivot fix","considered":"trimmed older changelog words","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
-    {"counter":"doc_bytes_total","by":-22,"reason":"1.80.1 pivot fix","considered":"trimmed older changelog words","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
     {"counter":"src_lines","by":4,"reason":"1.80.1 pivot fix","considered":"one umount2 call","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
     {"counter":"doc_bytes:docs/changelog.md","by":-34,"reason":"1.80.2 launch fixes (trust argv, /tmp, allowlist snapshot)","considered":"trimmed older changelog words","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
-    {"counter":"doc_bytes_total","by":-34,"reason":"1.80.2 launch fixes (trust argv, /tmp, allowlist snapshot)","considered":"trimmed older changelog words","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
     {"counter":"module_lines:src/daemon","by":-2,"reason":"1.80.2 launch fixes (trust argv, /tmp, allowlist snapshot)","considered":"reused copy_tree and peer::replace; one grant routine","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
     {"counter":"module_lines:src/provider/claude","by":-27,"reason":"1.80.2 launch fixes (trust argv, /tmp, allowlist snapshot)","considered":"reused copy_tree and peer::replace; one grant routine","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
     {"counter":"rename_sites","by":-1,"reason":"1.80.2 launch fixes (trust argv, /tmp, allowlist snapshot)","considered":"reused copy_tree and peer::replace; one grant routine","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
@@ -3847,7 +3694,6 @@
     {"counter":"src_lines","by":8,"reason":"1.80.2 launch fixes (trust argv, /tmp, allowlist snapshot)","considered":"reused copy_tree and peer::replace; one grant routine","step":"2.0.0-fix","agreed_by":{"who":"lead","ref":"p-1211-062115-19454"}},
     {"counter":"doc_bytes:docs/changelog.md","by":51,"reason":"1.80.3","step":"2.0.0-fix"},
     {"counter":"doc_bytes:docs/contract.md","by":125,"reason":"1.80.3","step":"2.0.0-fix"},
-    {"counter":"doc_bytes_total","by":176,"reason":"1.80.3","step":"2.0.0-fix"},
     {"counter":"duration_literals","by":-6,"reason":"1.80.3","step":"2.0.0-fix"},
     {"counter":"flock_sites","by":-2,"reason":"1.80.3","step":"2.0.0-fix"},
     {"counter":"herdr_cli_callers","by":-4,"reason":"1.80.3","step":"2.0.0-fix"},
@@ -3869,7 +3715,6 @@
     {"counter":"src_lines","by":-1,"reason":"1.80.3","considered":"lemmas: confine, wait_exit, stop_process, idle_shell, Attachment::ended, error_type!, questions_of, read_object, resumed/admitted, claimed","step":"2.0.0-fix"},
     {"counter":"doc_bytes:docs/changelog.md","by":17,"reason":"operator-approved removal","step":"1.81.0-standalone","considered":"1.80.1-3 merged into one line to fit the cap"},
     {"counter":"doc_bytes:docs/contract.md","by":-1162,"reason":"operator-approved removal","step":"1.81.0-standalone"},
-    {"counter":"doc_bytes_total","by":-1145,"reason":"operator-approved removal","step":"1.81.0-standalone"},
     {"counter":"error_code_literals","by":-12,"reason":"operator-approved removal","step":"1.81.0-standalone"},
     {"counter":"json_parse_sites","by":-1,"reason":"operator-approved removal","step":"1.81.0-standalone"},
     {"counter":"module_lines:src/api","by":-8,"reason":"operator-approved removal","step":"1.81.0-standalone"},
@@ -3877,18 +3722,14 @@
     {"counter":"spawn_sites","by":-3,"reason":"operator-approved removal","step":"1.81.0-standalone"},
     {"counter":"src_lines","by":-771,"reason":"operator-approved removal","step":"1.81.0-standalone","considered":"api exec, the root runner, the CI gate, the workflow scanner and sandbox-exec --session removed whole"},
     {"counter":"doc_bytes:docs/changelog.md","by":-4,"reason":"1.81.1 sandboxed hooks fix","step":"1.81.1"},
-    {"counter":"doc_bytes_total","by":-4,"reason":"1.81.1 sandboxed hooks fix","step":"1.81.1"},
     {"counter":"src_lines","by":22,"reason":"1.81.2 running sandboxed sessions report activity and active_since (LEAD top blocker: Helm fails closed)","considered":"no new Observation field (30 sites): scan takes a reader; the row carries id and conversation","step":"1.81.2","agreed_by":{"who":"lead","ref":"p-1215-120107-6182"}},
     {"counter":"doc_bytes:docs/changelog.md","by":-4,"reason":"1.81.2 sandboxed activity","step":"1.81.2"},
-    {"counter":"doc_bytes_total","by":-4,"reason":"1.81.2 sandboxed activity","step":"1.81.2"},
     {"counter":"src_lines","by":-2,"reason":"1.81.3 typed input reaches a sandboxed pane HERDR does not list; the 1.81.2 sandbox read is lazy","step":"1.81.3"},
     {"counter":"doc_bytes:docs/changelog.md","by":-3,"reason":"1.81.3 sandboxed typing","step":"1.81.3"},
-    {"counter":"doc_bytes_total","by":-3,"reason":"1.81.3 sandboxed typing","step":"1.81.3"},
     {"counter":"herdr_cli_callers","by":1,"reason":"1.81.4 running sandboxed sessions are reported to HERDR (sidebar, agent list; operator-acked p-1213-030827-10632)","considered":"through terminal::call like typing.rs; no existing HERDR helper reports or releases an agent","step":"1.81.4"},
     {"counter":"src_lines","by":51,"reason":"1.81.4 running sandboxed sessions are reported to HERDR (sidebar, agent list; operator-acked p-1213-030827-10632)","considered":"one snapshot-driven step in the existing monitor, change-only reports; no new module or Observation field","step":"1.81.4","agreed_by":{"who":"lead","ref":"p-1213-030827-10632"}},
     {"counter":"module_lines:src/api","by":51,"reason":"1.81.4 running sandboxed sessions are reported to HERDR (sidebar, agent list; operator-acked p-1213-030827-10632)","considered":"beside snapshot_monitor, which owns the pass and the snapshot read","step":"1.81.4","agreed_by":{"who":"lead","ref":"p-1213-030827-10632"}},
-    {"counter":"doc_bytes:docs/changelog.md","by":9,"reason":"1.81.4 HERDR listing","step":"1.81.4"},
-    {"counter":"doc_bytes_total","by":9,"reason":"1.81.4 HERDR listing","step":"1.81.4"}
+    {"counter":"doc_bytes:docs/changelog.md","by":9,"reason":"1.81.4 HERDR listing","step":"1.81.4"}
   ],
   "enforced": { "identity": "1.66.0", "ledger": "1.66.1", "oauth": "S0", "provider-ops": "1.65.0", "typing": "1.67.0" },
   "steps": {
