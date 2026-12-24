@@ -16,11 +16,11 @@
     "doc_bytes:agents/README.md": { "value": 10289 },
     "doc_bytes:docs/README.md": { "value": 891 },
     "doc_bytes:docs/architecture.md": { "value": 7740 },
-    "doc_bytes:docs/changelog.md": { "value": 22699 },
+    "doc_bytes:docs/changelog.md": { "value": 22700 },
     "doc_bytes:docs/cli.md": { "value": 19151 },
     "doc_bytes:docs/contract.md": { "value": 259544 },
     "doc_bytes:docs/operations.md": { "value": 23928 },
-    "doc_bytes_total": { "value": 346786 },
+    "doc_bytes_total": { "value": 346787 },
     "doc_duplicate_paragraphs": { "value": 0 },
     "duration_literals": { "value": 186 },
     "env_scrub_sites": { "value": 42 },
@@ -106,7 +106,7 @@
     "spawn_sites": { "value": 59 },
     "sqlite_allow_markers": { "value": 0 },
     "sqlite_opens": { "value": 9 },
-    "src_lines": { "value": 87692 },
+    "src_lines": { "value": 87690 },
     "stale_target_literals": { "value": 62 },
     "state_view_allow_markers": { "value": 0 },
     "tmux_allow_markers": { "value": 0 },
@@ -3734,7 +3734,9 @@
     {"counter":"module_lines:src/provider/claude","by":-16,"reason":"1.81.8 /clear in a tracked process continues the same session; continued_in consolidated onto facts::marker","step":"1.81.8"},
     {"counter":"module_lines:src/catalog","by":-1,"reason":"1.81.8 /clear in a tracked process continues the same session; continued_in consolidated onto facts::marker","step":"1.81.8"},
     {"counter":"src_lines","by":-2,"reason":"1.81.9 Claude's own title is the canonical <space>:<name>","step":"1.81.9"},
-    {"counter":"module_lines:src/provider/claude","by":-2,"reason":"1.81.9 Claude's own title is the canonical <space>:<name>","step":"1.81.9"}
+    {"counter":"module_lines:src/provider/claude","by":-2,"reason":"1.81.9 Claude's own title is the canonical <space>:<name>","step":"1.81.9"},
+    {"counter":"src_lines","by":-2,"reason":"1.81.10 the daemon finishes the admission of a launcher killed mid-admission; one arm and a shared try_lock","step":"1.81.10"},
+    {"counter":"doc_bytes:docs/changelog.md","by":1,"reason":"1.81.10 changelog range 1.81.0-10","step":"1.81.10"}
   ],
   "enforced": { "identity": "1.66.0", "ledger": "1.66.1", "oauth": "S0", "provider-ops": "1.65.0", "typing": "1.67.0" },
   "steps": {

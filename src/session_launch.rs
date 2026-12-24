@@ -42,7 +42,7 @@ pub const MAX_DEADLINE: i64 = 1800;
 pub const MAX_WAIT: u64 = 1800;
 const MAX_BRIEF_ATTEMPTS: u32 = 5;
 const RETRY_SECONDS: i64 = 5;
-/// A record still `admitted` with no launch receipt after this long was never admitted.
+/// A one-pass launch's admit-by, from its record's creation.
 const ADMIT_GRACE_SECONDS: i64 = 120;
 pub const CLAUDE_INITIAL_MAX: usize = 32768;
 pub const CLAUDE_HELD_MAX: usize = 8192;
@@ -566,16 +566,18 @@ pub async fn tick(paths: &Paths) {
     }
 }
 
+/// `path` locked exclusively, unless another holder has it now.
+fn try_lock(path: &Path) -> Option<fs::File> {
+    let lock = lock_file(path).ok()?;
+    lock.try_lock_exclusive().ok().map(|()| lock)
+}
 async fn advance(paths: &Paths, id: &str) {
-    let Ok(lock_path) = Record::file(paths, id).map(|f| f.with_extension("advance.lock")) else {
+    let Ok(file) = Record::file(paths, id) else {
         return;
     };
-    let Ok(lock) = lock_file(&lock_path) else {
+    let Some(_advancing) = try_lock(&file.with_extension("advance.lock")) else {
         return;
     };
-    if lock.try_lock_exclusive().is_err() {
-        return;
-    }
     let Ok(r) = Record::read(paths, id) else {
         return;
     };
@@ -614,22 +616,18 @@ async fn advance(paths: &Paths, id: &str) {
         return end(paths, id, "failed", reason, None);
     }
     match r.phase.as_str() {
-        "admitted" if now - r.created_at <= ADMIT_GRACE_SECONDS => drop(promote(paths, id)),
+        // 1.81.10: no receipt and a free admission lock: the launcher died (its caller's time
+        // limit), so its admission is finished here as a retry would. `admit` sees, under its
+        // lock, any commit that came first, and refuses from its admit-by on.
         "admitted" => {
-            // No receipt this long after admission: `admit` refuses from its admit-by on, and
-            // under its lock any commit that came first is seen.
-            let Ok(_lock) = launch::lock(paths) else {
-                return;
-            };
-            if promote(paths, id).is_ok_and(|r| r.phase == "admitted") {
-                end(
-                    paths,
-                    id,
-                    "failed",
-                    "launch_failed",
-                    Some("the launch was never admitted".into()),
-                );
+            if let Some(_admitting) = try_lock(&Record::dir(paths).join("admission.lock"))
+                && promote(paths, id).is_ok_and(|x| x.phase == "admitted")
+                && let Err(e) = launch::admit(paths, r.request.clone(), bounds(&r)).await
+                && !launch::location(paths, id).is_ok_and(|f| f.exists())
+            {
+                return end(paths, id, "failed", "launch_failed", Some(format!("{e:#}")));
             }
+            drop(promote(paths, id));
         }
         "launching" => follow_launch(paths, &r),
         // Contract 1.63.0: the provider exited before the brief was sent; nothing is typed

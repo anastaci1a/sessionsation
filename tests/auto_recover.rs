@@ -96,12 +96,22 @@ impl Setup {
             ..Default::default()
         };
         sessionsation::store::save_config(&paths, &config).unwrap();
-        // The test drives every pass itself: the supervisor's own loop is off.
+        let bin = tmp.path().join("fake-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let herdr = bin.join("herdr");
+        std::fs::write(&herdr, include_str!("support/fake-herdr.sh")).unwrap();
+        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let herdr_state = tmp.path().join("herdr-state");
+        // The test drives every pass itself: the supervisor's own loop is off. It sees the
+        // same fake HERDR as the commands.
         let daemon = Process(
             Command::new(binary())
                 .arg("--data-dir")
                 .arg(&paths.root)
                 .args(["daemon", "serve"])
+                .env("PATH", &path)
+                .env("FAKE_HERDR_DIR", &herdr_state)
                 .env("SESSIONSATION_AUTO_RECOVER_SECONDS", "0")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -120,13 +130,6 @@ impl Setup {
             p
         })
         .unwrap();
-        let bin = tmp.path().join("fake-bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let herdr = bin.join("herdr");
-        std::fs::write(&herdr, include_str!("support/fake-herdr.sh")).unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-        let herdr_state = tmp.path().join("herdr-state");
         let t = Self {
             _tmp: tmp,
             paths,
@@ -387,7 +390,7 @@ fn cleanup(t: &Setup, id: &str) {
 async fn enabling_works_on_a_stopped_session_and_disable_is_always_allowed() {
     let t = Setup::new().await;
     let caps = t.api(&["capabilities"]);
-    assert_eq!(caps["contract_version"], "1.81.9");
+    assert_eq!(caps["contract_version"], "1.81.10");
     for p in caps["providers"].as_array().unwrap() {
         assert_eq!(p["new_account_name_max"], 30);
         assert_eq!(p["account_display_name_max"], 64);
@@ -1329,6 +1332,14 @@ async fn claude_stop_with_disable_auto_start_disables_it_and_without_the_flag_ke
 /// receipt was written is admitted again by the repeated request, not failed "never admitted".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repeated_session_launch_readmits_an_admitted_record_without_a_receipt() {
+    readmission(true).await;
+}
+/// 1.81.10: with no repeat (the caller's time limit killed the launcher), the daemon does it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_readmits_an_admitted_record_whose_launcher_died() {
+    readmission(false).await;
+}
+async fn readmission(repeat: bool) {
     let t = Setup::new().await;
     let socket_dir = t.paths.root.parent().unwrap().join("host");
     std::fs::create_dir_all(&socket_dir).unwrap();
@@ -1392,9 +1403,13 @@ async fn a_repeated_session_launch_readmits_an_admitted_record_without_a_receipt
     r["detail"] = Value::Null;
     std::fs::write(&record, serde_json::to_vec(&r).unwrap()).unwrap();
     std::fs::remove_file(&receipt).unwrap();
-    let again = launch();
-    assert_eq!(again["result"]["existing"], true, "{again}");
-    assert!(receipt.is_file(), "the repeated request admitted again");
+    if repeat {
+        let again = launch();
+        assert_eq!(again["result"]["existing"], true, "{again}");
+        assert!(receipt.is_file(), "the repeated request admitted again");
+    } else {
+        wait_for("the daemon's admission", || receipt.is_file());
+    }
     let phase = t.api(&["launch", "status", "--request-id", &id])["phase"].clone();
     assert!(phase.is_string(), "{phase}");
     let rec: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();

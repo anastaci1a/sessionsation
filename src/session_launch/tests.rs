@@ -279,7 +279,7 @@ async fn a_deadline_during_a_send_is_delivery_unknown_not_unsent() {
 }
 
 #[tokio::test]
-async fn an_admitted_record_waits_for_the_launch_ack_window() {
+async fn an_admitted_record_waits_for_a_live_launcher() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
     let (id, _) = sending(&paths, 300);
@@ -287,10 +287,12 @@ async fn an_admitted_record_waits_for_the_launch_ack_window() {
     r.phase = "admitted".into();
     r.created_at = crate::daemon::now() - 60;
     save(&paths, &r).unwrap();
+    // A live launcher holds the admission lock: its admission is left to it.
+    let launcher = crate::record::lock_exclusive(&Record::dir(&paths).join("admission.lock"));
     advance(&paths, &id).await;
     assert_eq!(read(&paths, &id).unwrap().phase, "admitted");
-    r.created_at = crate::daemon::now() - ADMIT_GRACE_SECONDS - 1;
-    save(&paths, &r).unwrap();
+    // 1.81.10: it died; the admission is finished here and its refusal is the answer.
+    drop(launcher);
     advance(&paths, &id).await;
     let mut r = read(&paths, &id).unwrap();
     assert_eq!(
