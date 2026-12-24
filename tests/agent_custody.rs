@@ -1629,3 +1629,202 @@ fn provider_hooks_run_locally_in_a_sandbox_not_through_the_broker() {
         "the status line wrote its record in the session home"
     );
 }
+
+// ---------------------- 1.81.12: archive and restore of a sandboxed session's own home
+
+/// The entries of one conversation in a session home (and a decoy of another conversation).
+fn conversation_files(
+    f: &Fixture,
+    s: &sessionsation::catalog::Session,
+    put: &dyn Fn(&str, String),
+) -> Vec<String> {
+    let c = &s.conversation_id;
+    let rels = [
+        format!("projects/-x/{c}.jsonl"),
+        format!("projects/-x/{c}/subagents/a.jsonl"),
+        format!("file-history/{c}/h1"),
+        format!("session-env/{c}/env"),
+        format!("todos/{c}-agent-1.json"),
+    ];
+    for r in &rels {
+        put(r, format!("bytes of {r}\n"));
+    }
+    put("projects/-x/other.jsonl", "another conversation\n".into());
+    give(f);
+    rels.to_vec()
+}
+/// Run one conversation job through its worker and return the finished operation.
+fn finished(f: &Fixture, command: &str, s: &sessionsation::catalog::Session) -> serde_json::Value {
+    let (g, rid) = (s.generation(), uuid::Uuid::new_v4().to_string());
+    let args = [
+        command,
+        "--request-id",
+        &rid,
+        "--confirm",
+        &s.id,
+        "--session",
+        &s.id,
+        "--expected-generation",
+        &g,
+    ];
+    assert_eq!(api(f, &args)["id"], rid.as_str());
+    for _ in 0..600 {
+        let ops = api(f, &["operations"]);
+        let op = ops
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == rid.as_str())
+            .cloned();
+        if let Some(op) = op.filter(|o| matches!(o["phase"].as_str(), Some("complete" | "failed")))
+        {
+            return op;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("{command} did not finish");
+}
+fn manifest_of(f: &Fixture, id: &str) -> serde_json::Value {
+    let p = f
+        .paths
+        .root
+        .join(sessionsation::layout::ARCHIVED_SESSIONS)
+        .join(id)
+        .join("native.json");
+    serde_json::from_slice(&fs::read(p).unwrap()).unwrap()
+}
+
+#[test]
+fn archive_moves_a_sandboxed_sessions_files_out_of_its_home_and_restore_returns_them() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let (s, put) = sandboxed_session(&f);
+    let rels = conversation_files(&f, &s, &put);
+    let home = f.home.join("sessions").join(&s.id);
+    let before: Vec<Vec<u8>> = rels
+        .iter()
+        .map(|r| fs::read(home.join(r)).unwrap())
+        .collect();
+    let done = finished(&f, "archive", &s);
+    assert_eq!(done["phase"], "complete", "{done}");
+    for r in &rels {
+        assert!(!home.join(r).exists(), "{r} is still in the session home");
+    }
+    assert!(
+        home.join("projects/-x/other.jsonl").exists(),
+        "another conversation stays"
+    );
+    let m = manifest_of(&f, &s.id);
+    assert_eq!(m["state"], "archived", "{m}");
+    assert_ne!(m["nothing_to_archive"], true, "{m}");
+    assert_eq!(m["confined"].as_array().unwrap().len(), 5, "{m}");
+    // Restore: byte-identical, owned by the agent, the stored blob gone.
+    let current = sessionsation::catalog::find(&f.paths, &s.id).unwrap();
+    let back = finished(&f, "restore-session", &current);
+    assert_eq!(back["phase"], "complete", "{back}");
+    for (r, bytes) in rels.iter().zip(&before) {
+        assert_eq!(&fs::read(home.join(r)).unwrap(), bytes, "{r}");
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::uid(&fs::metadata(home.join(r)).unwrap()),
+            AGENT_UID
+        );
+    }
+    assert_eq!(manifest_of(&f, &s.id)["state"], "restored");
+}
+
+#[test]
+fn an_old_nothing_to_archive_manifest_of_a_sandboxed_session_is_finished_once() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let (s, put) = sandboxed_session(&f);
+    let rels = conversation_files(&f, &s, &put);
+    let home = f.home.join("sessions").join(&s.id);
+    // What release 1.81.11 left: archived, nothing to archive, the files still in the home.
+    let slot = f
+        .paths
+        .root
+        .join(sessionsation::layout::ARCHIVED_SESSIONS)
+        .join(&s.id);
+    fs::create_dir_all(&slot).unwrap();
+    let old = json!({"version":1,"session":s,"provider":"claude","home":f.home.join("claude/work"),
+        "state":"archived","archived_at":1,"bundle":uuid::Uuid::new_v4().to_string(),
+        "conversation_ids":[s.conversation_id],"entries":[],"nothing_to_archive":true});
+    fs::write(slot.join("native.json"), old.to_string()).unwrap();
+    // The operator's control file: `hold` migrates nothing, the session's id migrates it.
+    let control = slot.parent().unwrap().join("confined-migration");
+    fs::write(&control, "hold\n").unwrap();
+    sessionsation::external::archiving::start_stalled(&f.paths).unwrap();
+    assert!(
+        rels.iter().all(|r| home.join(r).exists()),
+        "held, yet migrated"
+    );
+    fs::write(&control, format!("{}\n", s.id)).unwrap();
+    sessionsation::external::archiving::start_stalled(&f.paths).unwrap();
+    for r in &rels {
+        assert!(!home.join(r).exists(), "{r} is still in the session home");
+    }
+    let m = manifest_of(&f, &s.id);
+    assert_eq!(
+        (m["state"].clone(), m["entries"].as_array().unwrap().len()),
+        (json!("archived"), 1),
+        "{m}"
+    );
+    assert_ne!(m["nothing_to_archive"], true, "{m}");
+    let blob = slot
+        .join("native")
+        .join(m["bundle"].as_str().unwrap())
+        .join("confined.pack");
+    assert!(blob.is_file());
+    // Once: the next sweep leaves it alone.
+    let again = fs::read(slot.join("native.json")).unwrap();
+    sessionsation::external::archiving::start_stalled(&f.paths).unwrap();
+    assert_eq!(fs::read(slot.join("native.json")).unwrap(), again);
+}
+
+#[test]
+fn a_pack_that_fails_leaves_every_file_in_the_session_home() {
+    if !as_root() {
+        return;
+    }
+    let f = fixture();
+    let (s, put) = sandboxed_session(&f);
+    let rels = conversation_files(&f, &s, &put);
+    let home = f.home.join("sessions").join(&s.id);
+    // A link inside an entry: the agent's pack refuses it, so nothing may be removed.
+    let link = home.join(format!("projects/-x/{}/subagents/l", s.conversation_id));
+    std::os::unix::fs::symlink("/etc/hostname", &link).unwrap();
+    std::os::unix::fs::lchown(&link, Some(AGENT_UID), Some(100)).unwrap();
+    let read = || -> Vec<Vec<u8>> {
+        rels.iter()
+            .map(|r| fs::read(home.join(r)).unwrap())
+            .collect()
+    };
+    let before = read();
+    let done = finished(&f, "archive", &s);
+    assert_eq!(done["phase"], "failed", "{done}");
+    assert_eq!(read(), before, "a failed archive removed files");
+    assert!(link.is_symlink());
+    // The migration of an old record: the same refusal; files and record are unchanged.
+    let slot = f
+        .paths
+        .root
+        .join(sessionsation::layout::ARCHIVED_SESSIONS)
+        .join(&s.id);
+    fs::create_dir_all(&slot).unwrap();
+    let old = json!({"version":1,"session":s,"provider":"claude","home":f.home.join("claude/work"),
+        "state":"archived","archived_at":1,"bundle":uuid::Uuid::new_v4().to_string(),
+        "conversation_ids":[s.conversation_id],"entries":[],"nothing_to_archive":true});
+    fs::write(slot.join("native.json"), old.to_string()).unwrap();
+    assert!(sessionsation::external::archiving::start_stalled(&f.paths).is_err());
+    assert_eq!(read(), before, "a failed migration removed files");
+    assert_eq!(
+        fs::read(slot.join("native.json")).unwrap(),
+        old.to_string().into_bytes()
+    );
+    // Skipped until the supervisor restarts: the next sweep neither retries nor fails.
+    assert!(sessionsation::external::archiving::start_stalled(&f.paths).is_ok());
+}

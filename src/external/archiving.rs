@@ -416,7 +416,9 @@ fn locked(paths: &Paths, id: &str) -> Option<(File, Operation)> {
 /// past the 10 s start grace and with its `.lock` free, gets one more worker (`respawned_at`
 /// saved first, so a crash loop cannot repeat it); still unrecorded after that, it fails.
 pub fn start_stalled(paths: &Paths) -> Result<()> {
-    start_stalled_with(paths, launch)
+    start_stalled_with(paths, launch)?;
+    // Contract 1.81.12: one sandboxed archive left in its session home is finished per sweep.
+    native::finish_confined(paths).inspect_err(|e| eprintln!("confined archive sweep: {e:#}"))
 }
 fn start_stalled_with(
     paths: &Paths,

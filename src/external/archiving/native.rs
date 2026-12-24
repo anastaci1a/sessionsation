@@ -18,6 +18,7 @@
 //! `<root>/deletions/native-<op>/` with a `plan.json` journal, removes the
 //! catalog entry and its merged aliases, then removes the staged files.
 use super::*;
+use crate::agent::ConfinedHome;
 use crate::provider::{
     ProviderId, antigravity, claude, gemini, native,
     ops::{self, ArchiveLayout},
@@ -51,8 +52,13 @@ pub(super) struct Manifest {
     /// only hides the catalog entry, and restore only shows it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     nothing_to_archive: bool,
+    /// Contract 1.81.12: a sandboxed session's entries, relative to its own home, held in the
+    /// one `confined.pack` blob (the single entry); `Some([])`: its home was checked, none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confined: Option<Vec<String>>,
 }
 const MANIFEST: &str = "native.json";
+const CONFINED_BLOB: &str = "confined.pack";
 impl Manifest {
     fn new(session: Session, p: ProviderId, home: PathBuf, state: &str, o: &Operation) -> Self {
         Self {
@@ -66,6 +72,7 @@ impl Manifest {
             bundle: o.id.clone(),
             entries: vec![],
             nothing_to_archive: false,
+            confined: None,
         }
     }
 }
@@ -510,6 +517,163 @@ fn bundle_dir(paths: &Paths, m: &Manifest) -> Result<PathBuf> {
     prepared_dir(slot(paths, &m.session.id)?.join("native").join(&m.bundle))
 }
 
+// ------------------------------------------------- sandboxed sessions' homes
+
+/// Contract 1.81.12: a sandboxed session's own home (`CLAUDE_CONFIG_DIR`), where its files live
+/// and where root never opens a path in process: every access below is an agent-io op.
+fn confined_of(paths: &Paths, s: &Session) -> Result<Option<ConfinedHome>> {
+    let confined = crate::agent::sandboxed(paths, s);
+    confined
+        .then(|| crate::provider::resolve::session_home(paths, &s.id))
+        .transpose()
+}
+/// The exact-id entries `collect` finds for Claude, as the agent lists them in the session home.
+fn confined_entries(c: &ConfinedHome, ids: &[String]) -> Result<Vec<String>> {
+    let needles: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut out = BTreeSet::new();
+    for (dir, depth) in [
+        ("projects", 2),
+        ("file-history", 1),
+        ("session-env", 1),
+        ("todos", 1),
+    ] {
+        for rel in c.list(dir, depth, &needles)? {
+            let parts: Vec<&str> = rel.split('/').collect();
+            let exact = ids.iter().any(|id| match parts[..] {
+                ["projects", _, n] => n == id || n == format!("{id}.jsonl"),
+                ["todos", n] => n.starts_with(&format!("{id}-agent-")) && n.ends_with(".json"),
+                ["file-history" | "session-env", n] => n == id,
+                _ => false,
+            });
+            if exact {
+                out.insert(rel);
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+fn has_transcript(rels: &[String], conversation: &str) -> bool {
+    let name = format!("/{conversation}.jsonl");
+    rels.iter()
+        .any(|r| r.starts_with("projects/") && r.ends_with(&name))
+}
+/// Pack the entries into the bundle as one stored blob (`entries` is that blob, its digest the
+/// sha256 of the stream); nothing is removed from the home yet.
+fn stash(c: &ConfinedHome, m: &mut Manifest, dir: &Path) -> Result<()> {
+    let rels = m.confined.clone().unwrap_or_default();
+    if rels.is_empty() {
+        return Ok(());
+    }
+    let stream = c.pack(&rels)?;
+    let blob = dir.join(CONFINED_BLOB);
+    let _ = fs::remove_file(&blob); // the stale blob of an interrupted try (our own bundle)
+    let mut file = crate::layout::create_private(&blob)?;
+    std::io::Write::write_all(&mut file, &stream)?;
+    file.sync_all()?;
+    let (bytes, digest) = sha256_of(&stream[..])?;
+    let original = m.home.join(CONFINED_BLOB);
+    let stored = CONFINED_BLOB.into();
+    m.entries = vec![Entry {
+        original,
+        stored,
+        dir: false,
+        bytes,
+        digest,
+    }];
+    Ok(())
+}
+/// Remove the stored entries from the session home once the saved blob verifies (idempotent).
+fn release(c: &ConfinedHome, m: &Manifest, dir: &Path) -> Result<()> {
+    let rels = m.confined.as_deref().unwrap_or_default();
+    let Some(e) = m.entries.first().filter(|_| !rels.is_empty()) else {
+        return Ok(());
+    };
+    ensure!(
+        digest(&dir.join(&e.stored))? == e.digest,
+        "HISTORY_COPY_MISMATCH"
+    );
+    c.remove(rels)
+}
+/// `p` with the entry prefix `from` replaced by `to`.
+fn rebase(p: &str, from: &str, to: &str) -> Option<String> {
+    let rest = p.strip_prefix(from)?;
+    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
+}
+
+/// Contract 1.81.12 (migration): an archive made before this release left a sandboxed session's
+/// files in its own home and recorded `nothing_to_archive`. Once per call (the daemon's periodic
+/// `start_stalled` sweep, so one manifest per tick), the first such manifest whose session home
+/// still holds entries is finished: packed and stored, the manifest saved as `archiving`, then
+/// the entries removed and the manifest `archived`; a crash between resumes from the saved
+/// state. A checked home with none is recorded (`Some([])`), so it is never listed again.
+/// An operator's `confined-migration` file beside the slots limits it to the session it names
+/// (`hold` names none), so a first migrated archive can be checked before the rest go.
+pub(super) fn finish_confined(paths: &Paths) -> Result<()> {
+    // A manifest that fails waits for the next supervisor start; the rest of the queue goes on.
+    static FAILED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    let only = fs::read_to_string(root(paths)?.join("confined-migration")).ok();
+    for listed in all(paths)? {
+        let due = |m: &Manifest| {
+            let fresh = m.state == "archived" && m.nothing_to_archive && m.confined.is_none();
+            let resume =
+                m.state == "archiving" && m.confined.as_ref().is_some_and(|r| !r.is_empty());
+            (fresh && m.entries.is_empty() || resume)
+                && native::of(&m.provider)
+                    .is_some_and(|p| ops::facts(p).archive == ArchiveLayout::ClaudeProjects)
+        };
+        let id = &listed.session.id;
+        if !due(&listed)
+            || only.as_deref().is_some_and(|o| o.trim() != id)
+            || !crate::agent::sandboxed(paths, &listed.session)
+            || FAILED.lock().is_ok_and(|f| f.contains(id))
+        {
+            continue;
+        }
+        match finish_one(paths, id, due) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => {
+                FAILED.lock().map(|mut f| f.insert(id.clone())).ok();
+                return Err(e.context(format!("{id}: skipped until the supervisor restarts")));
+            }
+        }
+    }
+    Ok(())
+}
+/// One manifest of [`finish_confined`] under its account lock; true when it did agent work.
+fn finish_one(paths: &Paths, id: &str, due: impl Fn(&Manifest) -> bool) -> Result<bool> {
+    let Some(m) = load(paths, id)? else {
+        return Ok(false);
+    };
+    let provider = native::of(&m.provider).context(ops::UNSUPPORTED)?;
+    let Ok(_lock) = crate::accounts::operation_lock(paths, provider, &m.session.account) else {
+        return Ok(false); // a worker or launch of the account runs; the next tick
+    };
+    let mut m = load(paths, id)?.filter(due).context("INVALID_ARCHIVE")?;
+    let home = home_of(paths, provider, &m.session.account)?;
+    if ensure_quiet(paths, provider, Some(&home), &m.conversation_ids).is_err() {
+        return Ok(false);
+    }
+    let c = crate::provider::resolve::session_home(paths, id)?;
+    let dir = bundle_dir(paths, &m)?;
+    if m.state == "archived" {
+        let rels = confined_entries(&c, &m.conversation_ids)?;
+        m.nothing_to_archive = !has_transcript(&rels, &m.session.conversation_id);
+        m.confined = Some(rels);
+        if m.confined.as_deref().is_some_and(<[String]>::is_empty) {
+            save(paths, &m)?;
+            return Ok(true);
+        }
+        stash(&c, &mut m, &dir)?;
+        m.state = "archiving".into();
+        save(paths, &m)?;
+    }
+    release(&c, &m, &dir)?;
+    m.state = "archived".into();
+    save(paths, &m)?;
+    Ok(true)
+}
+
 // ------------------------------------------------------------------- jobs
 
 pub(super) async fn run(paths: &Paths, o: &mut Operation) -> Result<()> {
@@ -537,17 +701,26 @@ fn archive(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
         "Checking that no process or hosted worker runs this conversation.",
     )?;
     ensure_quiet(paths, provider, Some(&home), &ids)?;
-    let files = collect(provider, &home, &ids)?;
+    // Contract 1.81.12: a sandboxed session's files are in its own home, found as the agent.
+    let confined = confined_of(paths, &s)?;
+    let (files, rels) = match &confined {
+        Some(c) => (vec![], confined_entries(c, &ids)?),
+        None => (collect(provider, &home, &ids)?, vec![]),
+    };
     // Contract 1.63.0: a session that never had a conversation has nothing to move; it is
     // archived (hidden) all the same. Files without the transcript stay refused, except
     // for Claude (1.66.2): a session stopped before its first turn has side files
     // (`session-env`) but no transcript; those are moved and restored like any entry.
-    let transcript = native::find_transcript(provider, &home, &s.conversation_id).is_some();
+    let transcript = confined.as_ref().map_or_else(
+        || native::find_transcript(provider, &home, &s.conversation_id).is_some(),
+        |_| has_transcript(&rels, &s.conversation_id),
+    );
     let side_files_only = ops::facts(provider).archive == ArchiveLayout::ClaudeProjects;
-    let nothing = !transcript && (files.is_empty() || side_files_only);
+    let nothing = !transcript && (files.is_empty() && rels.is_empty() || side_files_only);
     ensure!(transcript || nothing, "HISTORY_NOT_FOUND");
     let mut m = Manifest::new(s.clone(), provider, home.clone(), "archiving", o);
     m.nothing_to_archive = nothing;
+    m.confined = confined.as_ref().map(|_| rels);
     for (i, p) in files.iter().enumerate() {
         let (dir, bytes, digest) = snapshot(p)?;
         let (original, stored) = (p.clone(), i.to_string());
@@ -560,6 +733,9 @@ fn archive(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
         });
     }
     let dir = bundle_dir(paths, &m)?;
+    if let Some(c) = &confined {
+        stash(c, &mut m, &dir)?;
+    }
     // The manifest names both locations before anything moves.
     save(paths, &m)?;
     phase(
@@ -572,7 +748,10 @@ fn archive(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
     if ops::facts(provider).archive == ArchiveLayout::AgyIndex && !m.nothing_to_archive {
         detach_agy_rows(&home, &dir, &ids)?;
     }
-    for e in &m.entries {
+    if let Some(c) = &confined {
+        release(c, &m, &dir)?;
+    }
+    for e in m.entries.iter().filter(|_| confined.is_none()) {
         not_open(&e.original)?;
         move_entry(&e.original, &dir.join(&e.stored), &e.digest)?;
     }
@@ -621,7 +800,41 @@ fn restore(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
         .iter()
         .map(|e| restore_target(&m, &s, &home, &e.original))
         .collect::<Result<_>>()?;
-    for (e, target) in m.entries.iter().zip(&targets) {
+    // Contract 1.81.12: a sandboxed session's entries are one stored blob unpacked into its own
+    // home, each entry re-keyed like `targets` (old entry path, current entry path).
+    let rels = m.confined.clone().unwrap_or_default();
+    let confined = (!rels.is_empty())
+        .then(|| crate::provider::resolve::session_home(paths, &s.id))
+        .transpose()?;
+    let moves: Vec<(String, String)> = rels
+        .iter()
+        .map(|rel| {
+            let t = restore_target(&m, &s, &home, &m.home.join(rel))?;
+            // raw-path: `t` is `home` or `m.home` joined with the entry path (restore_target)
+            let now = t.strip_prefix(&home).or_else(|_| t.strip_prefix(&m.home))?;
+            Ok((rel.clone(), now.to_string_lossy().into_owned()))
+        })
+        .collect::<Result<_>>()?;
+    let blob = m.entries.first().map(|e| dir.join(&e.stored));
+    if let (Some(blob), Some(e)) = (&blob, m.entries.first().filter(|_| confined.is_some())) {
+        // Blob gone: the unpack completed before a crash (the blob goes last).
+        let kept = fs::symlink_metadata(blob).is_ok();
+        ensure!(
+            if kept {
+                digest(blob)? == e.digest
+            } else {
+                m.state == "restoring"
+            },
+            "ARCHIVE_CORRUPT: {} is missing or changed",
+            e.stored
+        );
+    }
+    for (e, target) in m
+        .entries
+        .iter()
+        .zip(&targets)
+        .filter(|_| confined.is_none())
+    {
         ensure!(
             crate::alias::starts_with(&e.original, &m.home),
             "INVALID_HISTORY_PATH"
@@ -649,10 +862,34 @@ fn restore(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
         "restoring_history",
         "Moving the conversation's files back to their original account-home paths.",
     )?;
-    for (e, target) in m.entries.iter().zip(&targets) {
+    for (e, target) in m
+        .entries
+        .iter()
+        .zip(&targets)
+        .filter(|_| confined.is_none())
+    {
         let stored = dir.join(&e.stored);
         if fs::symlink_metadata(&stored).is_ok() {
             move_entry(&stored, target, &e.digest)?;
+        }
+    }
+    if let (Some(c), Some(blob), Some(e)) = (&confined, &blob, m.entries.first()) {
+        if fs::symlink_metadata(blob).is_ok() {
+            let bytes = crate::layout::read_capped(blob, crate::agent::io::BULK_CAP + 1)?;
+            ensure!(sha256_of(&bytes[..])?.1 == e.digest, "ARCHIVE_CHANGED");
+            let rekey = |p: &str| {
+                let hit = moves.iter().find_map(|(from, to)| rebase(p, from, to));
+                hit.context("INVALID_ARCHIVE_BLOB")
+            };
+            let stream = crate::agent::io::rewrite(&bytes, rekey)?;
+            let now: Vec<String> = moves.iter().map(|(_, to)| to.clone()).collect();
+            // A crash after the unpack left the entries in place: identical is done, else a conflict.
+            match c.pack(&now) {
+                Ok(have) if have == stream => {}
+                Ok(_) => bail!("RESTORE_CONFLICT: the entries exist again with other content"),
+                Err(_) => c.unpack(&stream)?,
+            }
+            fs::remove_file(blob)?;
         }
     }
     if ops::facts(provider).archive == ArchiveLayout::AgyIndex && !m.nothing_to_archive {

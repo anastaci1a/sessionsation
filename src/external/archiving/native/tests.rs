@@ -35,6 +35,7 @@ fn restore_remaps_the_project_key_and_reads_the_manifest_through_the_alias() {
         conversation_ids: vec![archived.conversation_id.clone()],
         entries: vec![],
         nothing_to_archive: false,
+        confined: None,
     };
     let transcript = old_home
         .join("projects")
@@ -105,6 +106,7 @@ fn only_settled_states_answer_a_repeat() {
             conversation_ids: vec![s.conversation_id.clone()],
             entries: vec![],
             nothing_to_archive: false,
+            confined: None,
         };
         save(&paths, &m).unwrap();
         assert_eq!(settled(&paths, &s).unwrap(), want, "{state}");
