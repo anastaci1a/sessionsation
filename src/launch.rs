@@ -574,7 +574,11 @@ async fn validate(paths: &Paths, r: &Request, label: Option<&str>) -> Result<()>
     })?;
     let account = AccountRef::parse(&r.account_id)?;
     crate::accounts::ensure_available(paths, account.provider, &account.name)?;
-    let state = daemon::call(paths, "status", json!({})).await?;
+    // Contract 1.81.13: the flags alone (a supervisor before 1.81.13 answers the full status).
+    let state = match daemon::call(paths, "account/flags", json!({})).await {
+        Ok(flags) => flags,
+        Err(_) => daemon::call(paths, "status", json!({})).await?,
+    };
     ensure!(
         state["accounts"]
             .as_array()

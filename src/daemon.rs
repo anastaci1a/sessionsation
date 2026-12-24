@@ -526,14 +526,21 @@ pub async fn serve(paths: Paths) -> Result<()> {
                     return;
                 };
                 let mut written = None;
-                let answer = if value["method"] == "status" {
+                let method = value["method"].as_str().unwrap_or_default().to_owned();
+                let answer = if matches!(method.as_str(), "status" | "account/flags") {
                     let id = value["id"].clone();
                     let Ok(at) = inputs.wait_for(Option::is_some).await.map(|i| i.clone()) else {
                         return;
                     };
                     tokio::task::spawn_blocking(move || {
                         let (state, config, version) = &**at.as_ref().unwrap();
-                        response(&id, "status", Ok(status(&paths, state, config, version)))
+                        // Contract 1.81.13: launch admission's account flags, without status's reads.
+                        let flags = |a: &crate::model::Account| json!({"name":a.name,"provider":a.provider,"enabled":a.enabled,"auth_required":a.auth_required});
+                        let result = match method.as_str() {
+                            "status" => status(&paths, state, config, version),
+                            _ => json!({"accounts": state.ordered().into_iter().map(flags).collect::<Vec<_>>()}),
+                        };
+                        response(&id, &method, Ok(result))
                     })
                     .await
                     .ok()

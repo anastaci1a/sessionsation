@@ -313,6 +313,17 @@ async fn status_and_other_requests_answer_while_a_slow_meter_read_runs() {
         asked.elapsed()
     );
     assert_eq!(status["accounts"].as_array().unwrap().len(), 1, "{status}");
+    // Contract 1.81.13: launch admission's flags are status's own, without its per-account reads.
+    let flags = daemon::call(&f.paths, "account/flags", json!({}))
+        .await
+        .unwrap();
+    let pick = |v: &serde_json::Value| -> Vec<serde_json::Value> {
+        let keys = ["name", "provider", "enabled", "auth_required"];
+        let rows = v["accounts"].as_array().unwrap().iter();
+        rows.map(|a| keys.iter().map(|k| a[*k].clone()).collect())
+            .collect()
+    };
+    assert_eq!(pick(&flags), pick(&status), "{flags}");
     // The account is marked busy while the read runs: another read says so at once.
     let asked = Instant::now();
     let second = daemon::call(&f.paths, "account/usage_read", json!({"name":"first"}))
