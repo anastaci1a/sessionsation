@@ -1,4 +1,40 @@
 #[test]
+fn rebuildable_and_process_bound_files_are_replaced_without_fsync() {
+    // Contract 1.81.11: `volatile_write`, `attest.json` and the state snapshots skip the two
+    // fsyncs of `atomic_write` (each rewrite stalled on btrfs' log commit); all else keeps them.
+    let root = tempfile::tempdir().unwrap();
+    let synced = || super::SYNCS.get();
+    let file = root.path().join("a/b.json");
+    let before = synced();
+    super::volatile_write(&file, b"1").unwrap();
+    super::volatile_write(&file, b"2").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"2");
+    assert_eq!(synced(), before);
+    super::atomic_write(&file, b"3").unwrap();
+    assert_eq!(synced(), before + 1);
+    let paths = crate::paths::Paths {
+        root: root.path().join("state"),
+        runtime: root.path().join("runtime"),
+    };
+    let pid = std::process::id();
+    let entry = crate::agent::Attest {
+        pid,
+        start: crate::proc::identity::start_time(pid).unwrap(),
+        kind: crate::agent::SESSION_KIND.into(),
+        ..Default::default()
+    };
+    let before = synced();
+    crate::agent::attest(&paths, entry.clone()).unwrap();
+    crate::agent::unattest(&paths, pid, entry.start);
+    assert_eq!(synced(), before, "attest.json is fsynced");
+    crate::agent::attest(&paths, entry.clone()).unwrap();
+    assert_eq!(crate::agent::attested(&paths), [entry]);
+    let snapshot = serde_json::json!({"observed_at": 1, "sessions": []});
+    crate::api::write_snapshot(&paths, crate::api::ArchiveFilter::Active, &snapshot);
+    assert_eq!(synced(), before, "a state snapshot is fsynced");
+}
+
+#[test]
 fn stale_atomic_write_temps_are_swept_and_nothing_else() {
     let root = tempfile::tempdir().unwrap();
     let dir = root

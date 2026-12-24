@@ -6,6 +6,7 @@ use std::{path::Path, time::Duration};
 use tokio::net::UnixStream;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
+pub const TIMEOUT: Duration = Duration::from_secs(3);
 pub struct Control {
     socket: WebSocketStream<UnixStream>,
     sequence: u64,
@@ -146,8 +147,7 @@ impl Control {
     }
 
     pub async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.request_timeout(method, params, Duration::from_secs(3))
-            .await
+        self.request_timeout(method, params, TIMEOUT).await
     }
 
     pub async fn request_timeout(

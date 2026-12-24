@@ -258,7 +258,7 @@ impl Rpc {
             None => None,
         }
     }
-    /// The helper still serves: its owned child has not exited, or (attached) it answers an RPC.
+    /// The helper still serves: its child lives, or (attached) it answers an RPC in one control timeout (1.81.11).
     pub async fn is_running(&self) -> bool {
         match &self.child {
             Some(child) => child
@@ -266,10 +266,11 @@ impl Rpc {
                 .await
                 .try_wait()
                 .is_ok_and(|status| status.is_none()),
-            None => self
-                .request("thread/loaded/list", json!({"limit":1}))
-                .await
-                .is_ok(),
+            None => {
+                let ask = self.request("thread/loaded/list", json!({"limit":1}));
+                let answer = tokio::time::timeout(crate::control::TIMEOUT, ask).await;
+                answer.is_ok_and(|r| r.is_ok())
+            }
         }
     }
 }

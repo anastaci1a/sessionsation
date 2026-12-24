@@ -683,16 +683,24 @@ pub async fn read(paths: &Paths, q: Query<'_>) -> Result<Value> {
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(q.wait);
     loop {
-        let _ = ingest(paths);
-        let (state, all) = with_state(paths, |s, _| {
-            let all = if s.latest_seq > q.after {
-                read_all(paths)?
-            } else {
-                vec![]
-            };
-            Ok((s.clone(), all))
-        })?;
+        // Contract 1.81.11: no exclusive lock (it stalled behind a writer's fsync), no ingest while
+        // the supervisor's monitor runs. State first, then the journal; a batch saved ahead of its append is the state's.
+        // (Probing the socket, never daemon.lock: a supervisor starting then must win that lock.)
+        let up = std::os::unix::net::UnixStream::connect(paths.control()).is_ok();
+        let _ = (!up).then(|| ingest(paths));
+        let state = match load(paths) {
+            s if !s.runs.epoch.is_empty() => s,
+            _ => with_state(paths, |s, _| Ok(s.clone()))?, // no epoch yet (or a corrupt state): minted under the lock
+        };
         let latest = state.latest_seq;
+        let mut all = if latest > q.after {
+            read_all(paths)?
+        } else {
+            vec![]
+        };
+        let last = all.last().map_or(0, |e| e.seq);
+        all.retain(|e| e.seq <= latest);
+        all.extend(state.batch.iter().filter(|e| e.seq > last).cloned());
         let gap = state.oldest_seq > 0 && q.after + 1 < state.oldest_seq && latest > q.after;
         let mut events = vec![];
         let mut cursor = q.after;

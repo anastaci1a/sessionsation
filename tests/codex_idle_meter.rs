@@ -290,3 +290,41 @@ async fn the_supervisor_keeps_the_cached_state_fresh_with_no_full_state_caller()
     }
     drop(daemon);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_and_other_requests_answer_while_a_slow_meter_read_runs() {
+    // Contract 1.81.11: the on-demand read runs as a task; the request loop (and `status`,
+    // answered from the loop's published state) never waits on the provider.
+    let f = Fixture::new(3600, "0").await;
+    f.add("first").await;
+    f.until_short("first", 23.0).await;
+    fs::write(f.home("first").join("fake-rl-delay"), "4").unwrap();
+    let paths = f.paths.clone();
+    let started = Instant::now();
+    let read = tokio::spawn(async move {
+        daemon::call(&paths, "account/usage_read", json!({"name":"first"})).await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let asked = Instant::now();
+    let status = daemon::call(&f.paths, "status", json!({})).await.unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "status waited {:?} behind the slow read",
+        asked.elapsed()
+    );
+    assert_eq!(status["accounts"].as_array().unwrap().len(), 1, "{status}");
+    // The account is marked busy while the read runs: another read says so at once.
+    let asked = Instant::now();
+    let second = daemon::call(&f.paths, "account/usage_read", json!({"name":"first"}))
+        .await
+        .unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(2), "{second}");
+    assert_eq!(second["attempted"], false, "{second}");
+    assert!(second["reason"].as_str().unwrap().contains("still running"));
+    // The first read answers with today's shape once the provider does.
+    let first = read.await.unwrap().unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(3), "{first}");
+    assert_eq!(first["attempted"], true, "{first}");
+    assert_eq!(first["ok"], true, "{first}");
+    assert!(first["reason"].is_null(), "{first}");
+}

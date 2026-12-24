@@ -4561,7 +4561,15 @@ async fn hooks_install_idempotently_keep_user_hooks_and_events_come_out_in_one_s
         json!({"hook_event_name":"SubagentStart","session_id":conversation,"agent_id":"a1","agent_type":"Explore"}),
     );
     hook(json!({"hook_event_name":"PostCompact","session_id":conversation,"trigger":"manual"}));
-    let all = f.api(&["events", "--after", "0"]);
+    // Contract 1.81.11: with the supervisor up, its monitor ingests the hook lines (a reader no longer does).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let all = loop {
+        let all = f.api(&["events", "--after", "0"]);
+        if all["events"].as_array().unwrap().len() >= 4 || Instant::now() > deadline {
+            break all;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let events: Vec<&Value> = all["events"]
         .as_array()
         .unwrap()

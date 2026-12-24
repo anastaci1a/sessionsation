@@ -156,7 +156,7 @@ impl Gap {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Runs {
-    epoch: String,
+    pub(super) epoch: String,
     pub(super) epoch_at: i64,
     pub(super) oldest_at: i64,
     pub(super) dropped_through: u64,

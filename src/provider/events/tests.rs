@@ -372,4 +372,58 @@ fn a_new_runtime_is_a_baseline_and_agy_transitions_are_turns() {
     assert_eq!(compare(&mut s, &[agy("ended", 2)], 4).len(), 1);
 }
 
+#[test]
+fn a_reader_never_waits_for_the_writers_lock_nor_passes_the_journal() {
+    // Contract 1.81.11: `read` takes no exclusive lock (it stalled behind the writer's fsync),
+    // and a state saved ahead of its journal append still yields every event it counts.
+    let (_d, paths) = paths();
+    for i in 0..2 {
+        record(
+            &paths,
+            ProviderId::Codex,
+            "s1",
+            "c1",
+            "compacted",
+            json!({"i":i}),
+        )
+        .unwrap();
+    }
+    // A kill between the state save and the append: the journal lacks the last event.
+    let text = fs::read_to_string(journal(&paths)).unwrap();
+    fs::write(
+        journal(&paths),
+        text.lines().next().unwrap().to_owned() + "\n",
+    )
+    .unwrap();
+    let held = crate::record::lock_exclusive(&paths.root.join(crate::layout::EVENTS_LOCK)).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let at = paths.clone();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let q = Query {
+            after: 0,
+            wait: 0,
+            session: None,
+            kind: None,
+            limit: None,
+        };
+        let _ = tx.send(runtime.block_on(read(&at, q)));
+    });
+    let read = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the reader waited for the exclusive events lock")
+        .unwrap();
+    drop(held);
+    let seqs: Vec<u64> = read["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, [1, 2], "{read}");
+    assert_eq!(read["cursor"], 2, "{read}");
+}
+
 mod runs_tests;

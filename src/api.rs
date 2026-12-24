@@ -24,8 +24,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 81;
-pub const CONTRACT_PATCH: u32 = 10;
-pub const CONTRACT_VERSION: &str = "1.81.10";
+pub const CONTRACT_PATCH: u32 = 11;
+pub const CONTRACT_VERSION: &str = "1.81.11";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -2650,9 +2650,10 @@ fn snapshot_file(paths: &Paths, filter: ArchiveFilter) -> std::path::PathBuf {
     layout::state_snapshot(&paths.root, name)
 }
 /// Every full `state` leaves its result for `state --cached` (atomic replace;
-/// best effort, never the catalog).
-fn write_snapshot(paths: &Paths, filter: ArchiveFilter, value: &Value) {
-    let _ = crate::record::store(&snapshot_file(paths, filter), value);
+/// best effort, never the catalog; 1.81.11: not fsynced, it is rebuilt on demand).
+pub(crate) fn write_snapshot(paths: &Paths, filter: ArchiveFilter, value: &Value) {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let _ = crate::paths::volatile_write(&snapshot_file(paths, filter), &bytes);
 }
 /// The last full result of `filter`, when one was written and still parses.
 fn read_snapshot(paths: &Paths, filter: ArchiveFilter) -> Option<Value> {

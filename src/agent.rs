@@ -558,7 +558,8 @@ fn attest_path(paths: &Paths) -> PathBuf {
     paths.root.join("agent").join("attest.json")
 }
 fn attest_edit(paths: &Paths, edit: impl FnOnce(&mut Vec<Attest>)) -> Result<()> {
-    crate::record::edit(&attest_path(paths), |all: &mut Vec<Attest>| {
+    let volatile = crate::paths::volatile_write; // 1.81.11: entries live only with their process
+    crate::record::edit(&attest_path(paths), volatile, |all: &mut Vec<Attest>| {
         all.retain(|a| crate::proc::identity::same(a.pid, a.start));
         edit(all);
         Ok(())

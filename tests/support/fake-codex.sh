@@ -65,6 +65,8 @@ while IFS= read -r line; do
       if [ -f "$CODEX_HOME/fake-short-resets-at" ]; then reset=$(cat "$CODEX_HOME/fake-short-resets-at"); fi
       if [ -f "$CODEX_HOME/fake-reset-done" ]; then short=0; long=0; fi
       if [ -f "$CODEX_HOME/fake-short" ]; then short=$(cat "$CODEX_HOME/fake-short"); fi
+      # A slow rate-limits read (seconds), for tests of a request loop that must not wait on it.
+      if [ -f "$CODEX_HOME/fake-rl-delay" ]; then sleep "$(cat "$CODEX_HOME/fake-rl-delay")"; fi
       if [ -f "$CODEX_HOME/fake-reset-available" ]; then
         n=$(cat "$CODEX_HOME/fake-reset-available"); list=null
         # With fake-reset-listed, one credit row per available credit (contract 1.65.0).

@@ -106,6 +106,7 @@ pub fn up(paths: &Paths, table: &Table, name: &str) -> Result<String> {
     rules_ok()?;
     let k = crate::record::edit(
         &allocations(paths),
+        crate::paths::atomic_write,
         |all: &mut BTreeMap<String, (u16, i64)>| {
             all.remove(name);
             let k = (0..16384u16)

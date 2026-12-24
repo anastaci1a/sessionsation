@@ -390,7 +390,7 @@ fn cleanup(t: &Setup, id: &str) {
 async fn enabling_works_on_a_stopped_session_and_disable_is_always_allowed() {
     let t = Setup::new().await;
     let caps = t.api(&["capabilities"]);
-    assert_eq!(caps["contract_version"], "1.81.10");
+    assert_eq!(caps["contract_version"], "1.81.11");
     for p in caps["providers"].as_array().unwrap() {
         assert_eq!(p["new_account_name_max"], 30);
         assert_eq!(p["account_display_name_max"], 64);
@@ -1334,7 +1334,7 @@ async fn claude_stop_with_disable_auto_start_disables_it_and_without_the_flag_ke
 async fn a_repeated_session_launch_readmits_an_admitted_record_without_a_receipt() {
     readmission(true).await;
 }
-/// 1.81.10: with no repeat (the caller's time limit killed the launcher), the daemon does it.
+/// 1.81.11: with no repeat (the caller's time limit killed the launcher), the daemon does it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_daemon_readmits_an_admitted_record_whose_launcher_died() {
     readmission(false).await;

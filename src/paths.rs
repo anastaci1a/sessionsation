@@ -207,15 +207,31 @@ pub fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace_file(path, bytes, true)
+}
+/// Contract 1.81.11: [`atomic_write`] without its fsyncs (a crash may lose the newest write), only
+/// for data rebuilt on demand or valid only while its processes live (snapshots, `attest.json`).
+pub fn volatile_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace_file(path, bytes, false)
+}
+#[cfg(test)]
+thread_local!(pub(crate) static SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+fn replace_file(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     let parent = path.parent().context("missing parent")?;
     private_dir(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))?;
     tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
+    if durable {
+        tmp.as_file().sync_all()?;
+        #[cfg(test)]
+        SYNCS.with(|n| n.set(n.get() + 1));
+    }
     tmp.persist(path).map_err(|e| e.error)?;
-    fs::File::open(parent)?.sync_all()?;
+    if durable {
+        fs::File::open(parent)?.sync_all()?;
+    }
     Ok(())
 }
 /// `try_lock_exclusive`, retried for at most ~50 ms on contention. A lock whose owner is

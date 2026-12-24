@@ -202,16 +202,17 @@ pub fn append(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
         .open(path)?;
     Ok(f.write_all(bytes)?)
 }
-/// Read-modify-write a JSON file under its `.lock` (missing or unreadable reads as default);
-/// nothing is stored when `edit` fails.
-pub fn edit<T, R>(path: &std::path::Path, edit: impl FnOnce(&mut T) -> Result<R>) -> Result<R>
-where
-    T: Serialize + DeserializeOwned + Default,
-{
+/// Read-modify-write JSON under its `.lock` (missing/unreadable: default; a failed `edit` stores
+/// nothing), written by `write` (`paths::atomic_write`, or `volatile_write`).
+pub fn edit<T: Serialize + DeserializeOwned + Default, R>(
+    path: &std::path::Path,
+    write: fn(&std::path::Path, &[u8]) -> Result<()>,
+    edit: impl FnOnce(&mut T) -> Result<R>,
+) -> Result<R> {
     let _lock = lock_exclusive(&path.with_extension("lock"))?;
     let mut value = load(path).unwrap_or_default();
     let out = edit(&mut value)?;
-    store(path, &value)?;
+    write(path, &serde_json::to_vec(&value)?)?;
     Ok(out)
 }
 /// Replace a pretty JSON file atomically.

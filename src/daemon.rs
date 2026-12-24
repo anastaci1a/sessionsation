@@ -22,7 +22,7 @@ use std::{
 use tokio::{
     io::{AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
 };
 
 pub use crate::timing::now;
@@ -32,6 +32,24 @@ struct Request {
     reply: oneshot::Sender<Value>,
     delivered: oneshot::Receiver<()>,
 }
+/// Contract 1.81.11: what `status` is computed from, published by the request loop after every
+/// iteration (the socket task answers `status` from the newest, never queued behind the loop).
+type StatusInputs = Option<std::sync::Arc<(State, Config, String)>>;
+/// The wire answer of one request.
+fn response(id: &Value, method: &str, result: Result<Value>) -> Value {
+    let handoff = method.starts_with("session/") as usize;
+    let code = ["REQUEST_FAILED", "NATIVE_HANDOFF_UNVERIFIED"][handoff];
+    match result {
+        Ok(result) => json!({"id":id,"result":result}),
+        Err(error) => json!({"id":id,"error":{"code":code,"message":error.to_string()}}),
+    }
+}
+/// Publish what `status` reads; before every reply too, so a caller's next `status` sees its change.
+fn publish(tx: &watch::Sender<StatusInputs>, s: &State, c: &Config, v: &str) {
+    let inputs = (s.clone(), c.clone(), v.to_owned());
+    tx.send_replace(Some(std::sync::Arc::new(inputs)));
+}
+#[derive(Default)]
 struct Poll {
     name: String,
     identity: Option<String>,
@@ -39,6 +57,8 @@ struct Poll {
     unauthenticated: bool,
     /// Why no reading came back (`None` when one did, or the account is unauthenticated).
     failure: Option<String>,
+    /// An on-demand read (`account/usage_read`, contract 1.81.11): the request id and reply.
+    reply: Option<(Value, oneshot::Sender<Value>)>,
 }
 
 /// Contract 1.62.1: an on-demand Codex meter read is skipped while the cached reading is
@@ -368,6 +388,7 @@ async fn poll(name: String, rpc: Rpc, home: std::path::PathBuf) -> Poll {
         usage,
         unauthenticated,
         failure,
+        ..Default::default()
     }
 }
 
@@ -483,6 +504,8 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let listener = UnixListener::bind(&socket)?;
     std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     let (requests_tx, mut requests) = mpsc::channel::<Request>(64);
+    let (status_tx, status_rx) = watch::channel(StatusInputs::None);
+    let status_paths = paths.clone();
     let accept_task = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             // Same-user Unix socket only. Parent directory and socket are private too.
@@ -493,6 +516,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 continue;
             }
             let tx = requests_tx.clone();
+            let (mut inputs, paths) = (status_rx.clone(), status_paths.clone());
             tokio::spawn(async move {
                 let (read, mut write) = stream.split();
                 let mut reader = BufReader::new(read);
@@ -501,26 +525,41 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 else {
                     return;
                 };
-                let (reply, rx) = oneshot::channel();
-                let (written, delivered) = oneshot::channel();
-                if tx
-                    .send(Request {
+                let mut written = None;
+                let answer = if value["method"] == "status" {
+                    let id = value["id"].clone();
+                    let Ok(at) = inputs.wait_for(Option::is_some).await.map(|i| i.clone()) else {
+                        return;
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        let (state, config, version) = &**at.as_ref().unwrap();
+                        response(&id, "status", Ok(status(&paths, state, config, version)))
+                    })
+                    .await
+                    .ok()
+                } else {
+                    let (reply, rx) = oneshot::channel();
+                    let (sent, delivered) = oneshot::channel();
+                    written = Some(sent);
+                    let request = Request {
                         value,
                         reply,
                         delivered,
-                    })
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                if let Ok(v) = rx.await {
-                    if let Ok(mut bytes) = serde_json::to_vec(&v) {
-                        bytes.push(b'\n');
-                        let _ = write.write_all(&bytes).await;
+                    };
+                    if tx.send(request).await.is_err() {
+                        return;
                     }
+                    rx.await.ok()
+                };
+                if let Some(v) = answer
+                    && let Ok(mut bytes) = serde_json::to_vec(&v)
+                {
+                    bytes.push(b'\n');
+                    let _ = write.write_all(&bytes).await;
                 }
-                let _ = written.send(());
+                if let Some(sent) = written {
+                    let _ = sent.send(());
+                }
             });
         }
     });
@@ -593,9 +632,9 @@ pub async fn serve(paths: Paths) -> Result<()> {
             Some(request) = requests.recv() => {
                 let method = request.value["method"].as_str().unwrap_or("");
                 let params = &request.value["params"];
+                let mut deferred = None; // 1.81.11: a meter read runs as a task, `polls` applies it
                 let result: Result<Value> = async {
                     match method {
-                        "status" => Ok(status(&paths,&state,&config,&version)),
                         "account/history" => {
                             let key = key_of(&state,params)?; let name = key.as_str();
                             let account = state.accounts.get(name).context("unknown account")?;
@@ -666,20 +705,10 @@ pub async fn serve(paths: Paths) -> Result<()> {
                                         }
                                     }
                                 }
-                                let rpc = helpers[&name].clone(); let home = paths.account(&name)?;
-                                let polled = tokio::time::timeout(Duration::from_secs(40), poll(name.clone(),rpc,home)).await;
-                                match polled {
-                                    Ok(result) => {
-                                        let failure = result.failure.clone();
-                                        let stored = apply_poll(&mut state,&mut store,result)?;
-                                        Ok(json!({"attempted":true,"ok":stored,"reason":failure}))
-                                    }
-                                    Err(_) => {
-                                        let reason = "the rate-limits read timed out";
-                                        set_meter_note(&name, Some(reason.into()));
-                                        Ok(json!({"attempted":true,"ok":false,"reason":reason}))
-                                    }
-                                }
+                                let home = paths.account(&name)?;
+                                pending.insert(name.clone());
+                                deferred = Some((name.clone(),helpers[&name].clone(),home));
+                                Ok(Value::Null)
                             }
                         }
                         "config/get" => Ok(serde_json::to_value(&config)?),
@@ -1126,8 +1155,18 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 if result.is_ok() && !state.normalize_order().is_empty() {
                     let _ = store.save(&state, now(), "account.order_assigned", "");
                 }
-                let response = match result {Ok(result) => json!({"id":request.value["id"],"result":result}),Err(error) => json!({"id":request.value["id"],"error":{"code":if method.starts_with("session/") {"NATIVE_HANDOFF_UNVERIFIED"} else {"REQUEST_FAILED"},"message":error.to_string()}})};
-                let _ = request.reply.send(response);
+                if let Some((name, rpc, home)) = deferred {
+                    let (tx, id, reply) = (poll_tx.clone(), request.value["id"].clone(), request.reply);
+                    tokio::spawn(async move {
+                        let timed_out = Poll{name:name.clone(),failure:Some("the rate-limits read timed out".into()),..Default::default()};
+                        let mut result = tokio::time::timeout(Duration::from_secs(40),poll(name,rpc,home)).await.unwrap_or(timed_out);
+                        result.reply = Some((id,reply));
+                        let _ = tx.send(result).await;
+                    });
+                } else {
+                    publish(&status_tx,&state,&config,&version);
+                    let _ = request.reply.send(response(&request.value["id"],method,result));
+                }
                 if stopping {
                     // Let the socket task write the acknowledgement before this
                     // process tears down its runtime (especially with zero helpers).
@@ -1135,9 +1174,14 @@ pub async fn serve(paths: Paths) -> Result<()> {
                     break;
                 }
             }
-            Some(result) = polls.recv() => {
+            Some(mut result) = polls.recv() => {
                 pending.remove(&result.name);
-                apply_poll(&mut state,&mut store,result)?;
+                let (reply, failure) = (result.reply.take(), result.failure.clone());
+                let applied = apply_poll(&mut state,&mut store,result);
+                match reply {
+                    Some((id, reply)) => { publish(&status_tx,&state,&config,&version); let _ = reply.send(response(&id,"account/usage_read",applied.map(|stored| json!({"attempted":true,"ok":stored,"reason":failure})))); }
+                    None => { applied?; }
+                }
             }
             Some(result) = claude_polls.recv() => {
                 pending.remove(&result.name);
@@ -1233,6 +1277,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 }
             }
         }
+        publish(&status_tx, &state, &config, &version);
     }
     version_probe.abort();
     automatic_task.abort();
