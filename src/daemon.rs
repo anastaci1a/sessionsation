@@ -506,7 +506,15 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let (requests_tx, mut requests) = mpsc::channel::<Request>(64);
     let (status_tx, status_rx) = watch::channel(StatusInputs::None);
     let status_paths = paths.clone();
-    let accept_task = tokio::spawn(async move {
+    // Contract 1.81.14: the socket has its own thread and runtime, so a connection never queues
+    // behind a worker blocked in a synchronous call (agent-io, fsync) elsewhere in the supervisor.
+    let listener = listener.into_std()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    std::thread::spawn(move || {
+        runtime.block_on(async move {
+        let Ok(listener) = UnixListener::from_std(listener) else { return };
         while let Ok((mut stream, _)) = listener.accept().await {
             // Same-user Unix socket only. Parent directory and socket are private too.
             if !stream
@@ -569,6 +577,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
                 }
             });
         }
+    })
     });
     // A restart (cutover) must not leave `state --cached` on the previous process's
     // last snapshot: write a fresh one as soon as the socket serves requests.
@@ -1297,7 +1306,6 @@ pub async fn serve(paths: Paths) -> Result<()> {
     events_task.abort();
     snapshot_task.abort();
     history_task.abort();
-    accept_task.abort();
     for (_, helper) in helpers {
         helper.stop_idle().await.ok();
     }

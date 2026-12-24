@@ -740,7 +740,9 @@ pub async fn monitor(paths: Paths) {
         return;
     }
     loop {
-        let _ = ingest(&paths);
+        // 1.81.14: off the workers (agent-io drains, fsync): other tasks never wait behind it.
+        let p = paths.clone();
+        let _ = tokio::task::spawn_blocking(move || ingest(&p)).await;
         tokio::time::sleep(crate::timing::secs(every)).await;
     }
 }
