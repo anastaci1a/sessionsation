@@ -13,6 +13,11 @@
     clippy::disallowed_methods,
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
+#[path = "support/golden_seed.rs"]
+mod golden_seed;
+#[path = "support/harness.rs"]
+mod harness;
+use golden_seed::recording;
 use sessionsation::paths::Paths;
 use std::{
     path::{Path, PathBuf},
@@ -28,14 +33,6 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/journal-kinds")
         .join(name)
-}
-fn recording() -> bool {
-    let record = std::env::var_os("SESSIONSATION_GOLDEN_RECORD").is_some_and(|v| v == "1");
-    assert!(
-        !(record && std::env::var_os("CI").is_some()),
-        "SESSIONSATION_GOLDEN_RECORD is set under CI: goldens are recorded by hand only"
-    );
-    record
 }
 
 struct Root {

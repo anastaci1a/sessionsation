@@ -8,49 +8,17 @@ use serde_json::{Value, json};
 use sessionsation::paths::Paths;
 use std::{
     fs,
-    path::Path,
     process::{Command, Stdio},
 };
 #[path = "support/harness.rs"]
 mod harness;
 use harness::{Process, binary, install, wait_daemon};
+#[path = "support/meter.rs"]
+mod meter;
+use meter::api;
 
 const ACCESS: &str = "sk-ant-oat01-FIXTURE-CLI-ACCESS";
 const ORG: &str = "6f1f3d5e-8a52-4b7e-9c1d-2e3f4a5b6c7d";
-
-fn api(root: &Path, args: &[&str]) -> (bool, Value) {
-    let out = Command::new(binary())
-        .arg("--data-dir")
-        .arg(root)
-        .arg("api")
-        .args(args)
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let all = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        !all.contains("FIXTURE"),
-        "a token reached the output: {all}"
-    );
-    if out.status.success() {
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        (true, v["result"].clone())
-    } else {
-        let text = String::from_utf8_lossy(&out.stderr);
-        let line = text
-            .lines()
-            .rev()
-            .find(|l| l.starts_with('{'))
-            .unwrap_or("");
-        let v: Value = serde_json::from_str(line).unwrap_or_else(|_| panic!("{text}"));
-        (false, v["error"].clone())
-    }
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_limits_and_reset_credit_through_the_cli() {

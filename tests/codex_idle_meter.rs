@@ -19,6 +19,9 @@ use std::{
 #[path = "support/harness.rs"]
 mod harness;
 use harness::{Process, binary, install, wait_daemon};
+#[path = "support/meter.rs"]
+mod meter;
+use meter::row;
 
 fn ok(root: &Path, args: &[&str]) -> Value {
     let out = Command::new(binary())
@@ -118,14 +121,6 @@ impl Fixture {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
-}
-fn row<'a>(usage: &'a Value, id: &str) -> &'a Value {
-    usage["accounts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["account_id"] == id)
-        .unwrap_or_else(|| panic!("no {id} in {usage}"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
