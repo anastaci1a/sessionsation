@@ -412,6 +412,30 @@ pub fn session_writable(
 pub fn spool(paths: &Paths) -> PathBuf {
     paths.runtime.join("agent").join("spool")
 }
+/// Contract 1.81.15: a session's spool goes (with its hook receiver) once no recorded process of
+/// it lives; an unreadable `attest.json` counts as alive.
+pub fn drop_spool(paths: &Paths, session: &str) {
+    let mine = |a: &Attest| a.session.as_deref() == Some(session);
+    let live = attested_all(paths).map_or(true, |all| all.iter().any(mine));
+    let dir = spool(paths).join(session);
+    if !live {
+        let _ = RECEIVERS
+            .lock()
+            // raw-path: both come from the one spool path
+            .map(|mut r| r.retain(|p, _| !p.starts_with(&dir)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+/// Contract 1.81.15 (supervisor sweep): the spool of every ended session older than a launch takes.
+pub fn sweep_spool(paths: &Paths) {
+    let entries = std::fs::read_dir(spool(paths));
+    for e in entries.into_iter().flatten().flatten() {
+        let age = e.metadata().and_then(|m| m.modified()).ok();
+        if age.is_some_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 600)) {
+            drop_spool(paths, &e.file_name().to_string_lossy());
+        }
+    }
+}
 /// A root-owned real directory for the agent group (0750), made if missing.
 pub(crate) fn share_dir(dir: &Path, gid: u32) -> Result<()> {
     if let Err(e) = std::fs::create_dir(dir) {

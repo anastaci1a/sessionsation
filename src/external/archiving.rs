@@ -417,8 +417,9 @@ fn locked(paths: &Paths, id: &str) -> Option<(File, Operation)> {
 /// saved first, so a crash loop cannot repeat it); still unrecorded after that, it fails.
 pub fn start_stalled(paths: &Paths) -> Result<()> {
     start_stalled_with(paths, launch)?;
-    // Contract 1.81.12: one sandboxed archive left in its session home is finished per sweep.
-    native::finish_confined(paths).inspect_err(|e| eprintln!("confined archive sweep: {e:#}"))
+    // Contract 1.81.15: ended sessions lose their spool; one archived home is swept per call.
+    crate::agent::sweep_spool(paths);
+    native::sweep(paths).inspect_err(|e| eprintln!("confined archive sweep: {e:#}"))
 }
 fn start_stalled_with(
     paths: &Paths,

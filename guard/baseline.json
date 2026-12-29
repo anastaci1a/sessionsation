@@ -106,7 +106,7 @@
     "spawn_sites": { "value": 59 },
     "sqlite_allow_markers": { "value": 0 },
     "sqlite_opens": { "value": 9 },
-    "src_lines": { "value": 88290 },
+    "src_lines": { "value": 88382 },
     "stale_target_literals": { "value": 62 },
     "state_view_allow_markers": { "value": 0 },
     "tmux_allow_markers": { "value": 0 },
@@ -3750,7 +3750,8 @@
     {"counter":"module_lines:src/launch","by":4,"reason":"1.81.13 launch admission reads account flags from the published snapshot (account/flags), not the full status (p-1220-120403-24146)","considered":"the old status call kept as the fallback","step":"1.81.13","agreed_by":{"who":"lead","ref":"sessionsation-1-81-13-agreed-1224"}},
     {"counter":"src_lines","by":10,"reason":"1.81.14 the control socket gets its own thread and runtime; the events ingest runs with spawn_blocking (p-1220-120403-24146)","considered":"isolating the socket instead of moving every monitor tick off the workers","step":"1.81.14","agreed_by":{"who":"lead","ref":"lead-msg-20261224T150525Z"}},
     {"counter":"module_lines:src/daemon","by":8,"reason":"1.81.14 the control socket gets its own thread and runtime; the events ingest runs with spawn_blocking (p-1220-120403-24146)","considered":"the existing accept loop moved, not rewritten","step":"1.81.14","agreed_by":{"who":"lead","ref":"lead-msg-20261224T150525Z"}},
-    {"counter":"module_lines:src/provider/events","by":2,"reason":"1.81.14 the control socket gets its own thread and runtime; the events ingest runs with spawn_blocking (p-1220-120403-24146)","considered":"one spawn_blocking in the monitor loop","step":"1.81.14","agreed_by":{"who":"lead","ref":"lead-msg-20261224T150525Z"}}
+    {"counter":"module_lines:src/provider/events","by":2,"reason":"1.81.14 the control socket gets its own thread and runtime; the events ingest runs with spawn_blocking (p-1220-120403-24146)","considered":"one spawn_blocking in the monitor loop","step":"1.81.14","agreed_by":{"who":"lead","ref":"lead-msg-20261224T150525Z"}},
+    {"counter":"src_lines","by":92,"reason":"1.81.15 a sandboxed archive keeps history, .claude.json and the model record and removes named regenerable entries; old archives are swept into a second blob; delete clears the session home; ended sessions lose their spool (p-1225-150131-1559, p-1228-191515-15808)","considered":"one stash/release path for both blobs; one survey for archive and sweep; the sweep replaces the 1.81.12 migration; the listing reuses agent-io list instead of a new op","step":"1.81.15","agreed_by":{"who":"lead","ref":"sessionsation-1-81-15-agreed-1228"}}
   ],
   "enforced": { "identity": "1.66.0", "ledger": "1.66.1", "oauth": "S0", "provider-ops": "1.65.0", "typing": "1.67.0" },
   "steps": {

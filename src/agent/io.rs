@@ -48,8 +48,8 @@ pub enum Op {
     /// Create missing `dir/` entries and empty files (NUL-separated on stdin).
     Ensure,
     /// Contract 1.81.12: entries (files and directories) at most N levels below the path whose
-    /// name starts with one of the needles (stdin: the digit N, then NUL-separated needles); a
-    /// match is not entered, a missing path is no match.
+    /// name starts with one of the needles (stdin: the digit N, then NUL-separated needles; none:
+    /// every name, 1.81.15); a match is not entered, a missing path is no match.
     List,
     /// The pack stream ([`records`]) of the entries named on stdin (NUL-separated).
     Pack,
@@ -261,13 +261,14 @@ fn read_bounded(fd: OwnedFd, cap: u64, deadline: Instant) -> Result<Vec<u8>> {
 
 impl ConfinedHome {
     /// Contract 1.81.12: `dir/<rel>` of every entry up to `depth` levels below `dir` whose name
-    /// starts with a needle (a missing `dir` has none).
+    /// starts with a needle (every entry without needles; a missing `dir` has none).
     pub(crate) fn list(&self, dir: &str, depth: u8, needles: &[&str]) -> Result<Vec<String>> {
         let input = format!("{depth}{}", needles.join("\0"));
         let found = call(self, Op::List, dir, DEFAULT_CAP, Some(input.as_bytes()))?;
         let found = String::from_utf8_lossy(&found);
         let names = found.split('\0').filter(|n| !n.is_empty());
-        Ok(names.map(|n| format!("{dir}/{n}")).collect())
+        let slash = if dir.is_empty() { "" } else { "/" };
+        Ok(names.map(|n| format!("{dir}{slash}{n}")).collect())
     }
     /// A bulk op on the home itself: `input` in, at most [`BULK_CAP`] bytes out.
     fn bulk(&self, op: Op, input: &[u8]) -> Result<Vec<u8>> {
@@ -513,9 +514,10 @@ pub fn child(op: &str, path: &Path, cap: u64) -> Result<()> {
                 };
                 for entry in entries.flatten() {
                     let (p, name) = (entry.path(), entry.file_name());
-                    if needles
-                        .iter()
-                        .any(|n| name.to_string_lossy().starts_with(n))
+                    if needles.is_empty()
+                        || needles
+                            .iter()
+                            .any(|n| name.to_string_lossy().starts_with(n))
                     {
                         // raw-path: `p` was built by joining entries onto `path` (one spelling)
                         out.write_all(p.strip_prefix(path)?.as_os_str().as_encoded_bytes())?;

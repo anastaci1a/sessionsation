@@ -36,6 +36,9 @@ fn restore_remaps_the_project_key_and_reads_the_manifest_through_the_alias() {
         entries: vec![],
         nothing_to_archive: false,
         confined: None,
+        kept: None,
+        swept: false,
+        unlisted: vec![],
     };
     let transcript = old_home
         .join("projects")
@@ -107,6 +110,9 @@ fn only_settled_states_answer_a_repeat() {
             entries: vec![],
             nothing_to_archive: false,
             confined: None,
+            kept: None,
+            swept: false,
+            unlisted: vec![],
         };
         save(&paths, &m).unwrap();
         assert_eq!(settled(&paths, &s).unwrap(), want, "{state}");

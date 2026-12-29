@@ -114,7 +114,10 @@ fn populated(leaf: &Path) -> Option<bool> {
 /// object, `closed` (proof journaled, then the leaf removed), `failed` (`reason`) or
 /// `unconfined`. A replay after a crash reads the journaled proof first.
 pub(crate) async fn reap(paths: &Paths, session: &str, bound: Option<(u32, u64)>) -> Value {
-    reap_at(&root(), paths, session, bound).await
+    let reaped = reap_at(&root(), paths, session, bound).await;
+    crate::agent::drain_hooks(paths); // its last hook lines reach the journal before the pipe goes
+    crate::agent::drop_spool(paths, session); // Contract 1.81.15: the ended session's spool
+    reaped
 }
 async fn reap_at(root: &Path, paths: &Paths, session: &str, bound: Option<(u32, u64)>) -> Value {
     let Some(bound) = bound else {

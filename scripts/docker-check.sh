@@ -33,8 +33,9 @@ fi
 echo "docker-check: Hull check against $base passed" >&2
 registry=
 [ -z "${CHECK_REGISTRY:-}" ] || registry="-v $CHECK_REGISTRY:/usr/local/cargo/registry"
+# SYS_RESOURCE: the hook-pipe test hangs once root's pipe pages pass the kernel soft limit.
 # shellcheck disable=SC2086
-exec docker run --rm -v "$root:/work" -w /work -e CARGO_TARGET_DIR=/target \
+exec docker run --rm --cap-add SYS_RESOURCE -v "$root:/work" -w /work -e CARGO_TARGET_DIR=/target \
     -e RUST_TEST_THREADS -e TOKIO_WORKER_THREADS -e SESSIONSATION_TEST_TIME_SCALE \
     -e SESSIONSATION_NO_NEXTEST -e NEXTEST_TEST_THREADS -e SESSIONSATION_RELEASE_STEP \
     -v "$target:/target" $registry --tmpfs /tmp:rw,exec,size="${CHECK_TMPFS:-6g}" \
