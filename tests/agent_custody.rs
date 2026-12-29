@@ -1384,19 +1384,26 @@ fn api(f: &Fixture, args: &[&str]) -> serde_json::Value {
     }
 }
 /// A sandboxed session of the account `work` and a writer of files into its own home.
-fn sandboxed_session(f: &Fixture) -> (sessionsation::catalog::Session, impl Fn(&str, String)) {
+fn sandboxed_session(
+    f: &Fixture,
+) -> (
+    sessionsation::catalog::Session,
+    PathBuf,
+    impl Fn(&str, String),
+) {
     register(f, &[account("work", &f.home)]);
     let s = launched(f, "work", "s");
     sandboxed_launch(f, &s.id, &[]);
     let home = f.home.join("sessions").join(&s.id);
+    let at = home.clone();
     let put = move |rel: &str, text: String| {
-        fs::create_dir_all(home.join(rel).parent().unwrap()).unwrap();
-        fs::write(home.join(rel), text).unwrap();
+        fs::create_dir_all(at.join(rel).parent().unwrap()).unwrap();
+        fs::write(at.join(rel), text).unwrap();
     };
     put(".keep", String::new());
     fs::create_dir_all(f.home.join("claude/work")).unwrap();
     give(f);
-    (s, put)
+    (s, home, put)
 }
 
 #[test]
@@ -1405,7 +1412,7 @@ fn a_sandboxed_session_runs_stops_and_archives_by_its_attested_sandbox() {
         return;
     }
     let f = fixture();
-    let (s, put) = sandboxed_session(&f);
+    let (s, _, put) = sandboxed_session(&f);
     let seen = || {
         let o = &sessionsation::provider::native::reconcile(&f.paths).unwrap()[&s.id].0;
         (o.availability, o.pid)
@@ -1474,7 +1481,7 @@ async fn one_pass_readiness_of_a_sandboxed_launch_reads_its_own_home() {
         return;
     }
     let f = fixture();
-    let (s, put) = sandboxed_session(&f);
+    let (s, _, put) = sandboxed_session(&f);
     let (id, conv) = (uuid::Uuid::new_v4().to_string(), &s.conversation_id);
     let receipt = f.paths.root.join(sessionsation::layout::LAUNCHES);
     let receipt = fs::read(receipt.join(format!("{}.json", s.id))).unwrap();
@@ -1574,7 +1581,7 @@ fn another_agent_process_neither_runs_the_session_nor_is_what_stop_kills() {
         return;
     }
     let f = fixture();
-    let (s, put) = sandboxed_session(&f);
+    let (s, _, put) = sandboxed_session(&f);
     put(
         &format!("projects/-x/{}.jsonl", s.conversation_id),
         line(json!({"type":"user"})),
@@ -1657,16 +1664,19 @@ fn conversation_files(
     rels.to_vec()
 }
 /// Run one conversation job through its worker and return the finished operation.
-fn finished(f: &Fixture, command: &str, s: &sessionsation::catalog::Session) -> serde_json::Value {
-    let (g, rid) = (s.generation(), uuid::Uuid::new_v4().to_string());
+fn finished(f: &Fixture, command: &str, id: &str) -> serde_json::Value {
+    let g = sessionsation::catalog::find(&f.paths, id)
+        .unwrap()
+        .generation();
+    let rid = uuid::Uuid::new_v4().to_string();
     let args = [
         command,
         "--request-id",
         &rid,
         "--confirm",
-        &s.id,
+        id,
         "--session",
-        &s.id,
+        id,
         "--expected-generation",
         &g,
     ];
@@ -1718,7 +1728,7 @@ const REGEN: [&str; 12] = [
     ".sessionsation/usage.lock",
     ".sessionsation/.tmp9",
 ];
-/// Never touched by archive or sweep (`odd.txt` is on no list and is reported).
+/// Never touched by archive (`odd.txt` is on no list and is reported).
 const STAYS: [&str; 5] = [
     "sessions/k.key",
     "settings.json",
@@ -1756,9 +1766,6 @@ fn bundle_of(f: &Fixture, id: &str) -> PathBuf {
 fn save_manifest(f: &Fixture, id: &str, m: &serde_json::Value) {
     fs::write(slot_of(f, id).join("native.json"), m.to_string()).unwrap();
 }
-fn sweep(f: &Fixture) -> anyhow::Result<()> {
-    sessionsation::external::archiving::start_stalled(&f.paths)
-}
 fn top(home: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(home)
         .unwrap()
@@ -1774,14 +1781,13 @@ fn archive_moves_a_sandboxed_sessions_files_out_of_its_home_and_restore_returns_
         return;
     }
     let f = fixture();
-    let (s, put) = sandboxed_session(&f);
+    let (s, home, put) = sandboxed_session(&f);
     let rels = conversation_files(&f, &s, &put);
-    let home = f.home.join("sessions").join(&s.id);
     seed_state(&f, &home, &put);
     let kept: Vec<&str> = rels.iter().map(String::as_str).chain(KEPT).collect();
     let before = bytes_of(&home, &kept);
     let stays = bytes_of(&home, &STAYS);
-    let done = finished(&f, "archive", &s);
+    let done = finished(&f, "archive", &s.id);
     assert_eq!(done["phase"], "complete", "{done}");
     for r in kept.iter().chain(&REGEN) {
         assert!(!home.join(r).exists(), "{r} is still in the session home");
@@ -1806,7 +1812,6 @@ fn archive_moves_a_sandboxed_sessions_files_out_of_its_home_and_restore_returns_
     assert_eq!(m["state"], "archived", "{m}");
     assert_ne!(m["nothing_to_archive"], true, "{m}");
     assert_eq!(m["confined"].as_array().unwrap().len(), 8, "{m}");
-    assert_eq!(m["swept"], true, "{m}");
     let mut unlisted: Vec<_> = m["unlisted"].as_array().unwrap().iter().collect();
     unlisted.sort_by_key(|v| v.as_str().unwrap());
     assert_eq!(unlisted, [".credentials.json", ".keep", "odd.txt"], "{m}");
@@ -1815,8 +1820,7 @@ fn archive_moves_a_sandboxed_sessions_files_out_of_its_home_and_restore_returns_
     assert_eq!(mode_of(&blob), 0o600);
     assert_eq!(mode_of(blob.parent().unwrap()), 0o700);
     // Restore: byte-identical, owned by the agent, the stored blob gone.
-    let current = sessionsation::catalog::find(&f.paths, &s.id).unwrap();
-    let back = finished(&f, "restore-session", &current);
+    let back = finished(&f, "restore-session", &s.id);
     assert_eq!(back["phase"], "complete", "{back}");
     assert_eq!(bytes_of(&home, &kept), before);
     for r in &kept {
@@ -1826,108 +1830,61 @@ fn archive_moves_a_sandboxed_sessions_files_out_of_its_home_and_restore_returns_
     assert_eq!(manifest_of(&f, &s.id)["state"], "restored");
 }
 
-/// An archive of 1.81.12-14: transcripts packed, state left in the home, no `swept`.
-fn old_archive(f: &Fixture) -> (sessionsation::catalog::Session, PathBuf, Vec<String>) {
-    let (s, put) = sandboxed_session(f);
+/// An archive as the 1.81.15 sweep left it: transcripts in `confined.pack`, `kept` state in
+/// `state.pack` (hand-packed), and a `swept` field the manifest still carries but nothing reads.
+fn sweep_shape_archive(f: &Fixture) -> (sessionsation::catalog::Session, PathBuf, Vec<String>) {
+    let (s, home, put) = sandboxed_session(f);
     let rels = conversation_files(f, &s, &put);
-    let home = f.home.join("sessions").join(&s.id);
-    assert_eq!(finished(f, "archive", &s)["phase"], "complete");
+    assert_eq!(finished(f, "archive", &s.id)["phase"], "complete");
+    let mut stream = vec![];
+    for r in KEPT {
+        let body = format!("bytes of {r}\n");
+        stream.push(b'f');
+        stream.extend((r.len() as u32).to_le_bytes());
+        stream.extend(r.as_bytes());
+        stream.extend(0o600u32.to_le_bytes());
+        stream.extend((body.len() as u64).to_le_bytes());
+        stream.extend(body.as_bytes());
+    }
+    let blob = bundle_of(f, &s.id).join("state.pack");
+    fs::write(&blob, &stream).unwrap();
+    fs::set_permissions(&blob, fs::Permissions::from_mode(0o600)).unwrap();
     let mut m = manifest_of(f, &s.id);
-    m.as_object_mut().unwrap().remove("swept");
+    m["kept"] = json!(KEPT);
+    m["swept"] = json!(true);
+    let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&stream));
+    let original = m["home"].as_str().unwrap().to_owned() + "/state.pack";
+    m["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"original": original,
+        "stored": "state.pack", "dir": false, "bytes": stream.len(), "digest": digest}));
     save_manifest(f, &s.id, &m);
-    seed_state(f, &home, &put);
     (s, home, rels)
 }
 
 #[test]
-fn the_sweep_packs_an_old_archives_state_once_and_restore_returns_it() {
+fn restore_returns_the_confined_and_state_blobs_of_a_swept_archive() {
     if !as_root() {
         return;
     }
     let f = fixture();
-    let (s, home, rels) = old_archive(&f);
-    let slot = slot_of(&f, &s.id);
-    let before = bytes_of(&home, &KEPT);
-    let stays = bytes_of(&home, &STAYS);
-    // Nothing runs without the operator's `sweep` file, and then only what it names.
-    let control = slot.parent().unwrap().join("sweep");
-    sweep(&f).unwrap();
-    for name in ["hold", &uuid::Uuid::new_v4().to_string()] {
-        fs::write(&control, format!("{name}\n")).unwrap();
-        sweep(&f).unwrap();
-    }
-    assert!(home.join(KEPT[0]).exists(), "swept without being named");
-    fs::write(&control, format!("{}\n", s.id)).unwrap();
-    sweep(&f).unwrap();
-    for r in KEPT.iter().chain(&REGEN) {
-        assert!(!home.join(r).exists(), "{r} is still in the session home");
-    }
-    assert_eq!(bytes_of(&home, &STAYS), stays);
-    let m = manifest_of(&f, &s.id);
-    assert_eq!(
-        (&m["state"], &m["swept"]),
-        (&json!("archived"), &json!(true)),
-        "{m}"
-    );
-    assert_eq!(m["kept"].as_array().unwrap().len(), 3, "{m}");
-    assert_eq!(m["entries"].as_array().unwrap().len(), 2, "{m}");
+    let (s, home, rels) = sweep_shape_archive(&f);
     let blob = bundle_of(&f, &s.id).join("state.pack");
-    assert_eq!(
-        mode_of(&blob),
-        0o600,
-        "state.pack is as private as confined.pack"
-    );
-    // Once: the next sweep leaves it alone.
-    let again = fs::read(slot.join("native.json")).unwrap();
-    sweep(&f).unwrap();
-    assert_eq!(fs::read(slot.join("native.json")).unwrap(), again);
-    let current = sessionsation::catalog::find(&f.paths, &s.id).unwrap();
-    let back = finished(&f, "restore-session", &current);
+    assert_eq!(mode_of(&blob), 0o600);
+    let back = finished(&f, "restore-session", &s.id);
     assert_eq!(back["phase"], "complete", "{back}");
-    assert_eq!(bytes_of(&home, &KEPT), before);
-    assert!(rels.iter().all(|r| home.join(r).exists()));
-    assert!(!bundle_of(&f, &s.id).join("state.pack").exists());
-}
-
-#[test]
-fn a_swept_record_resumes_after_a_crash_at_any_point() {
-    if !as_root() {
-        return;
+    for r in &rels {
+        assert_eq!(
+            fs::read(home.join(r)).unwrap(),
+            format!("bytes of {r}\n").into_bytes()
+        );
     }
-    let f = fixture();
-    let (s, home, _) = old_archive(&f);
-    fs::write(slot_of(&f, &s.id).parent().unwrap().join("sweep"), "all\n").unwrap();
-    let before = bytes_of(&home, &KEPT);
-    // A crash during the pack: a partial blob and no saved state is replaced.
-    fs::write(bundle_of(&f, &s.id).join("state.pack"), b"partial").unwrap();
-    sweep(&f).unwrap();
-    let done = manifest_of(&f, &s.id);
-    assert_eq!(done["swept"], true, "{done}");
-    assert!(!home.join(KEPT[1]).exists());
-    // After the manifest was saved, before anything was removed: the state is back in the
-    // home; the sweep verifies the blob again and removes it.
-    let mut m = done.clone();
-    m["swept"] = json!(false);
-    save_manifest(&f, &s.id, &m);
-    let put = |r: &str, t: String| {
-        fs::create_dir_all(home.join(r).parent().unwrap()).unwrap();
-        fs::write(home.join(r), t).unwrap();
-    };
-    seed_state(&f, &home, &put);
-    sweep(&f).unwrap();
-    assert!(KEPT.iter().chain(&REGEN).all(|r| !home.join(r).exists()));
-    assert_eq!(manifest_of(&f, &s.id)["swept"], true);
-    // After the removal, before the final save: nothing is left; the sweep records it done.
-    save_manifest(&f, &s.id, &m);
-    sweep(&f).unwrap();
-    assert_eq!(manifest_of(&f, &s.id)["swept"], true);
-    // A restore that finds the same state already in the home (the unpack ran, the blob
-    // stayed) is done; different content is a conflict.
-    seed_state(&f, &home, &put);
-    let current = sessionsation::catalog::find(&f.paths, &s.id).unwrap();
-    let back = finished(&f, "restore-session", &current);
-    assert_eq!(back["phase"], "complete", "{back}");
-    assert_eq!(bytes_of(&home, &KEPT), before);
+    for (r, b) in KEPT.iter().zip(bytes_of(&home, &KEPT)) {
+        assert_eq!(b, format!("bytes of {r}\n").into_bytes());
+        assert_eq!(mode_of(&home.join(r)), 0o600, "{r}");
+    }
+    assert!(!blob.exists() && !blob.with_file_name("confined.pack").exists());
 }
 
 #[test]
@@ -1936,13 +1893,10 @@ fn restore_refuses_state_that_exists_again_with_other_content() {
         return;
     }
     let f = fixture();
-    let (s, home, _) = old_archive(&f);
-    fs::write(slot_of(&f, &s.id).parent().unwrap().join("sweep"), "all\n").unwrap();
-    sweep(&f).unwrap();
+    let (s, home, _) = sweep_shape_archive(&f);
     fs::write(home.join("history.jsonl"), "someone else\n").unwrap();
     give(&f);
-    let current = sessionsation::catalog::find(&f.paths, &s.id).unwrap();
-    let back = finished(&f, "restore-session", &current);
+    let back = finished(&f, "restore-session", &s.id);
     assert_eq!(back["phase"], "failed", "{back}");
     assert!(back.to_string().contains("RESTORE_CONFLICT"), "{back}");
 }
@@ -1953,49 +1907,35 @@ fn delete_of_a_sandboxed_session_leaves_only_sessions_and_the_mount_points() {
         return;
     }
     let f = fixture();
-    let (live, put) = sandboxed_session(&f);
+    let (live, home, put) = sandboxed_session(&f);
     conversation_files(&f, &live, &put);
-    let home = f.home.join("sessions").join(&live.id);
     seed_state(&f, &home, &put);
     let key = bytes_of(&home, &["sessions/k.key"]);
     // A live session: the home goes but `sessions/`.
-    let done = finished(&f, "delete-session", &live);
+    let done = finished(&f, "delete-session", &live.id);
     assert_eq!(done["phase"], "complete", "{done}");
     assert_eq!(top(&home), ["sessions", "settings.json", "skills"]); // sessions/ and the mount points
     assert_eq!(bytes_of(&home, &["sessions/k.key"]), key);
     // An archived one: every blob of the bundle goes with it, then the home.
-    let (s, put) = sandboxed_session(&f);
-    conversation_files(&f, &s, &put);
-    let home = f.home.join("sessions").join(&s.id);
-    seed_state(&f, &home, &put);
-    assert_eq!(finished(&f, "archive", &s)["phase"], "complete");
-    let mut m = manifest_of(&f, &s.id);
-    m.as_object_mut().unwrap().remove("swept");
-    save_manifest(&f, &s.id, &m);
-    fs::write(slot_of(&f, &s.id).parent().unwrap().join("sweep"), "all\n").unwrap();
-    put("history.jsonl", "late\n".into());
-    give(&f);
-    sweep(&f).unwrap();
+    let (s, home, _) = sweep_shape_archive(&f);
     let bundle = bundle_of(&f, &s.id);
     assert!(bundle.join("state.pack").is_file() && bundle.join("confined.pack").is_file());
-    let current = sessionsation::catalog::find(&f.paths, &s.id).unwrap();
-    assert_eq!(
-        finished(&f, "delete-session", &current)["phase"],
-        "complete"
-    );
+    assert_eq!(finished(&f, "delete-session", &s.id)["phase"], "complete");
     assert!(!bundle.exists(), "a blob of the archive is left");
-    assert_eq!(top(&home), ["sessions", "settings.json", "skills"]); // sessions/ and the mount points
+    assert!(
+        top(&home)
+            .iter()
+            .all(|n| ["sessions", "settings.json", "skills"].contains(&n.as_str()))
+    );
 }
-
 #[test]
 fn a_pack_that_fails_leaves_every_file_in_the_session_home() {
     if !as_root() {
         return;
     }
     let f = fixture();
-    let (s, put) = sandboxed_session(&f);
+    let (s, home, put) = sandboxed_session(&f);
     let rels = conversation_files(&f, &s, &put);
-    let home = f.home.join("sessions").join(&s.id);
     seed_state(&f, &home, &put);
     let all: Vec<&str> = rels
         .iter()
@@ -2008,7 +1948,7 @@ fn a_pack_that_fails_leaves_every_file_in_the_session_home() {
     std::os::unix::fs::symlink("/etc/hostname", &link).unwrap();
     std::os::unix::fs::lchown(&link, Some(AGENT_UID), Some(100)).unwrap();
     let before = bytes_of(&home, &all);
-    let done = finished(&f, "archive", &s);
+    let done = finished(&f, "archive", &s.id);
     assert_eq!(done["phase"], "failed", "{done}");
     assert_eq!(
         bytes_of(&home, &all),
@@ -2016,31 +1956,6 @@ fn a_pack_that_fails_leaves_every_file_in_the_session_home() {
         "a failed archive removed files"
     );
     assert!(link.is_symlink());
-    // The same refusal in the sweep of an old record: files and record are unchanged.
-    let slot = slot_of(&f, &s.id);
-    fs::create_dir_all(&slot).unwrap();
-    let old = json!({"version":1,"session":s,"provider":"claude","home":f.home.join("claude/work"),
-        "state":"archived","archived_at":1,"bundle":uuid::Uuid::new_v4().to_string(),
-        "conversation_ids":[s.conversation_id],"entries":[],"confined":[]});
-    fs::write(slot.join("native.json"), old.to_string()).unwrap();
-    fs::write(slot.parent().unwrap().join("sweep"), "all\n").unwrap();
-    // The link is in a transcript entry the sweep does not pack; make the state refuse instead.
-    fs::remove_file(&link).unwrap();
-    let bad = home.join(".sessionsation/model/l");
-    symlink("/etc/hostname", &bad).unwrap();
-    std::os::unix::fs::lchown(&bad, Some(AGENT_UID), Some(100)).unwrap();
-    assert!(sweep(&f).is_err());
-    assert_eq!(
-        bytes_of(&home, &all[..rels.len() + 2]),
-        before[..rels.len() + 2]
-    );
-    assert!(bad.is_symlink() && home.join("cache/c").exists());
-    assert_eq!(
-        fs::read(slot.join("native.json")).unwrap(),
-        old.to_string().into_bytes()
-    );
-    // Skipped until the supervisor restarts: the next sweep neither retries nor fails.
-    assert!(sweep(&f).is_ok());
 }
 
 #[test]

@@ -457,7 +457,7 @@ pub async fn read(paths: &Paths, r: Request) -> anyhow::Result<Value> {
     j.history_mode = Some(mode.clone());
     j.legacy_pending = legacy_pending;
     // Persist before returning: crash/retry replays identical event IDs and order.
-    crate::paths::atomic_write(&file, &serde_json::to_vec(&j)?)?;
+    crate::record::store(&file, &j)?;
     let position = j.position(r.cursor.as_deref())?;
     Ok(j.response(position,
         json!({"version":1,"session_id":r.session_id,"generation":r.expected_generation,"runtime_generation":r.expected_runtime_generation,"turn_id":r.expected_turn_id,"turn_status":status,"history_mode":mode,"scan_pending":j.next.is_some()||j.legacy_pending,"native_page_read":!replay,"observed_at":observed_at,"valid_until":observed_at+5,"checked_at":now,"freshness":if now<observed_at+5{"fresh"}else{"stale"},"history_gap":r.cursor.is_none() && position>0,"association":"turn_only","sends_input":false,"starts_process":false,"delivery_evidence":false})

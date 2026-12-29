@@ -328,8 +328,7 @@ pub(crate) fn sessions(paths: &Paths) -> Vec<SessionRec> {
     out
 }
 fn new_rec(s: &Session, run: &str) -> SessionRec {
-    let mut ids = s.previous_conversation_ids.clone();
-    ids.push(s.conversation_id.clone());
+    let ids = crate::catalog::chain(s);
     SessionRec {
         schema_version: 1,
         id: s.id.clone(),
@@ -656,9 +655,7 @@ fn blocking_operations(paths: &Paths) -> Vec<Value> {
     match catalog::list(paths) {
         Ok(list) => {
             for s in list.iter().filter(|s| project_keyed(&s.provider)) {
-                let mut ids = s.previous_conversation_ids.clone();
-                ids.push(s.conversation_id.clone());
-                for c in ids {
+                for c in crate::catalog::chain(s) {
                     if claude::hosted::live(paths, &c) {
                         out.push(json!({"id":s.id,"kind":"claude_hosted_worker","phase":"live",
                             "detail":"stop the hosted (stream-json) worker first; its socket is in the runtime directory, which moves with the root spelling"}));
@@ -885,11 +882,7 @@ pub(crate) fn recognition(
                 .ok_or_else(|| format!("account claude:{} unavailable", s.account))?;
             match claude::observe(&home, &s.conversation_id, s.attachment.as_ref()).availability {
                 "running" => Ok(true),
-                "stopped" | "stale" => {
-                    let mut ids = s.previous_conversation_ids.clone();
-                    ids.push(s.conversation_id.clone());
-                    Ok(!processes_naming(&ids)?.is_empty())
-                }
+                "stopped" | "stale" => Ok(!processes_naming(&crate::catalog::chain(s))?.is_empty()),
                 other => Err(format!("Claude state {other}")),
             }
         }
@@ -1347,8 +1340,7 @@ fn plan_claude(
         p.reason = Some("account_unavailable".into());
         return Ok(p);
     };
-    let mut ids = s.previous_conversation_ids.clone();
-    ids.push(s.conversation_id.clone());
+    let ids = crate::catalog::chain(s);
     match keys::locate(&home.join("projects"), &ids) {
         Ok(found) => {
             p.key_from = found
@@ -2097,7 +2089,7 @@ fn backup(paths: &Paths, run: &Run) -> Result<()> {
     let total = files.len();
     let doc = json!({"version":1,"run":run.id,"root":root,"created_at":now(),"classes":manifest,"homes":homes,
         "file_count":total,"files":files});
-    atomic_write(&dir.join("root-backup.json"), &serde_json::to_vec(&doc)?)?;
+    crate::record::store(&dir.join("root-backup.json"), &doc)?;
     Ok(())
 }
 /// `syncfs(2)` the file system holding `path`.

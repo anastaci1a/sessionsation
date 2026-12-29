@@ -669,11 +669,8 @@ pub fn link_continuations(
                     // Two entries already claim the same lineage: never guess.
                     _ => continue,
                 };
-                let lineage = |s: &Session| {
-                    s.conversation_id == link.from
-                        || s.conversation_id == link.to
-                        || s.previous_conversation_ids.contains(&link.to)
-                };
+                let lineage =
+                    |s: &Session| s.conversation_id == link.from || chain(s).contains(&link.to);
                 match survivor {
                     Some(survivor) => {
                         for dup in candidates(c, &link.account, &lineage) {
@@ -691,10 +688,7 @@ pub fn link_continuations(
                         }
                     }
                     None => {
-                        let owners = candidates(c, &link.account, &|s| {
-                            s.conversation_id == link.to
-                                || s.previous_conversation_ids.contains(&link.to)
-                        });
+                        let owners = candidates(c, &link.account, &|s| chain(s).contains(&link.to));
                         let [owner] = owners.as_slice() else {
                             continue;
                         };

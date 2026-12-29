@@ -1700,7 +1700,7 @@ fn job_path(paths: &Paths, id: &str) -> Result<PathBuf> {
     Ok(jobs_dir(paths)?.join(format!("{id}.json")))
 }
 fn save_job(paths: &Paths, job: &Job) -> Result<()> {
-    atomic_write(&job_path(paths, &job.id)?, &serde_json::to_vec_pretty(job)?)
+    crate::record::store_pretty(&job_path(paths, &job.id)?, job)
 }
 pub(crate) fn load_job(paths: &Paths, id: &str) -> Result<Job> {
     Ok(serde_json::from_slice(&fs::read(job_path(paths, id)?)?)?)

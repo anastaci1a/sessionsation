@@ -127,10 +127,9 @@ impl Pane for Herdr {
 }
 
 pub async fn worker(paths: &Paths, id: &str) -> anyhow::Result<()> {
-    let lock = lock_file(&Record::worker_lock(paths, id)?)?;
-    if lock.try_lock_exclusive().is_err() {
+    let Some(_lock) = try_lock_now(&Record::worker_lock(paths, id)?)? else {
         return Ok(());
-    }
+    };
     let r = Record::read(paths, id)?;
     if r.done()
         || !crate::provider::ops::holds(&r.provider, |f| {

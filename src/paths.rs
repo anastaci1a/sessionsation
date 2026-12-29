@@ -261,6 +261,11 @@ pub fn lock_file(path: &Path) -> Result<fs::File> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?)
 }
+/// [`lock_file`] locked exclusively unless another holder has it now (`None`).
+pub fn try_lock_now(path: &Path) -> Result<Option<fs::File>> {
+    let f = lock_file(path)?;
+    Ok(fs2::FileExt::try_lock_exclusive(&f).ok().map(|()| f))
+}
 /// [`lock_file`] locked exclusively (blocking); its directory is not created.
 pub fn lock_existing_parent(path: &Path) -> Result<fs::File> {
     let f = lock_file(path)?;

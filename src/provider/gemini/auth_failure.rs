@@ -9,7 +9,7 @@
 //! credential file's stat identity are stored, in a sessionsation-owned file
 //! outside the account home. A later successful run or login clears it, and a
 //! changed credential file (a newer login by any means) supersedes it.
-use crate::paths::{Paths, atomic_write, validate_name};
+use crate::paths::{Paths, validate_name};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -222,7 +222,7 @@ pub fn record_output(
         observed_at: crate::daemon::now(),
         credentials: stamp(home),
     };
-    atomic_write(&file(paths, name)?, &serde_json::to_vec(&failure)?)?;
+    crate::record::store(&file(paths, name)?, &failure)?;
     Ok(Some((failure, classified)))
 }
 

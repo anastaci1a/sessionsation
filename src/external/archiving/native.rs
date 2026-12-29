@@ -19,6 +19,7 @@
 //! catalog entry and its merged aliases, then removes the staged files.
 use super::*;
 use crate::agent::ConfinedHome;
+use crate::catalog::chain;
 use crate::provider::{
     ProviderId, antigravity, claude, gemini, native,
     ops::{self, ArchiveLayout},
@@ -56,12 +57,9 @@ pub(super) struct Manifest {
     /// one `confined.pack` blob (the single entry); `Some([])`: its home was checked, none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confined: Option<Vec<String>>,
-    /// Contract 1.81.15: the entries held in `state.pack` (a sweep's; later archives use `confined`).
+    /// Contract 1.81.15: the entries held in `state.pack` (1.81.15 sweep archives; later ones use `confined`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kept: Option<Vec<String>>,
-    /// Contract 1.81.15: the home holds no KEEP or regenerable entry any more.
-    #[serde(default)]
-    swept: bool,
     /// Contract 1.81.15: entry names of the home on no list, left in place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unlisted: Vec<String>,
@@ -73,7 +71,7 @@ impl Manifest {
     fn new(session: Session, p: ProviderId, home: PathBuf, state: &str, o: &Operation) -> Self {
         Self {
             version: 1,
-            conversation_ids: conversations(&session),
+            conversation_ids: chain(&session),
             session,
             provider: p.as_str().into(),
             home,
@@ -84,7 +82,6 @@ impl Manifest {
             nothing_to_archive: false,
             confined: None,
             kept: None,
-            swept: false,
             unlisted: vec![],
         }
     }
@@ -156,12 +153,6 @@ pub(super) fn list(paths: &Paths) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Every conversation of one entry, oldest first.
-fn conversations(s: &Session) -> Vec<String> {
-    let mut ids = s.previous_conversation_ids.clone();
-    ids.push(s.conversation_id.clone());
-    ids
-}
 fn home_of(paths: &Paths, provider: ProviderId, account: &str) -> Result<PathBuf> {
     Ok(native::account(paths, provider, account)?.home)
 }
@@ -329,7 +320,7 @@ pub(super) fn admit(paths: &Paths, kind: Kind, s: &Session) -> Result<()> {
         Err(_) if archived && kind == Kind::Delete => None,
         Err(e) => return Err(e),
     };
-    ensure_quiet(paths, provider, home.as_deref(), &conversations(s))
+    ensure_quiet(paths, provider, home.as_deref(), &chain(s))
 }
 
 // ------------------------------------------------------------ file handling
@@ -611,10 +602,7 @@ fn stash(c: &ConfinedHome, m: &mut Manifest, blob: (&str, &[String]), dir: &Path
     }
     let stream = c.pack(rels)?;
     let path = dir.join(name);
-    let _ = fs::remove_file(&path); // the stale blob of an interrupted try (our own bundle)
-    let mut file = crate::layout::create_private(&path)?;
-    std::io::Write::write_all(&mut file, &stream)?;
-    file.sync_all()?;
+    crate::paths::atomic_write(&path, &stream)?; // replaces the stale blob of an interrupted try
     let (bytes, digest) = sha256_of(&stream[..])?;
     let (original, stored) = (m.home.join(name), name.into());
     m.entries.push(Entry {
@@ -654,69 +642,6 @@ fn rebase(p: &str, from: &str, to: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
 }
 
-/// Contract 1.81.15 (sweep): per call, one archived manifest not `swept` (an archive of 1.81.12-14)
-/// gets its KEEP entries packed into `state.pack` (`kept` saved first), the blob verified, then
-/// the KEEP and regenerable entries removed and `swept` saved; a crash resumes from the saved
-/// state. The operator's `sweep` file beside the slots names a session id or `all`; absent, no
-/// record runs.
-pub(super) fn sweep(paths: &Paths) -> Result<()> {
-    // A manifest that fails waits for the next supervisor start; the rest of the queue goes on.
-    static FAILED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
-    let go = fs::read_to_string(root(paths)?.join("sweep")).unwrap_or_default();
-    let due = |m: &Manifest| {
-        m.state == "archived"
-            && !m.swept
-            && native::of(&m.provider)
-                .is_some_and(|p| ops::facts(p).archive == ArchiveLayout::ClaudeProjects)
-    };
-    for listed in all(paths)? {
-        let id = &listed.session.id;
-        if !due(&listed)
-            || ![id.as_str(), "all"].contains(&go.trim())
-            || !crate::agent::sandboxed(paths, &listed.session)
-            || FAILED.lock().is_ok_and(|f| f.contains(id))
-        {
-            continue;
-        }
-        match sweep_one(paths, id, due) {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(e) => {
-                FAILED.lock().map(|mut f| f.insert(id.clone())).ok();
-                return Err(e.context(format!("{id}: skipped until the supervisor restarts")));
-            }
-        }
-    }
-    Ok(())
-}
-/// One manifest of [`sweep`] under its account lock; true when it did agent work.
-fn sweep_one(paths: &Paths, id: &str, due: impl Fn(&Manifest) -> bool) -> Result<bool> {
-    let Some(m) = load(paths, id)? else {
-        return Ok(false);
-    };
-    let provider = native::of(&m.provider).context(ops::UNSUPPORTED)?;
-    let Ok(_lock) = crate::accounts::operation_lock(paths, provider, &m.session.account) else {
-        return Ok(false); // a worker or launch of the account runs; the next tick
-    };
-    let mut m = load(paths, id)?.filter(due).context("INVALID_ARCHIVE")?;
-    let home = home_of(paths, provider, &m.session.account)?;
-    if ensure_quiet(paths, provider, Some(&home), &m.conversation_ids).is_err() {
-        return Ok(false);
-    }
-    let c = crate::provider::resolve::session_home(paths, id)?;
-    let dir = bundle_dir(paths, &m)?;
-    if m.kept.is_none() {
-        let (keep, unlisted) = survey(&c)?;
-        stash(&c, &mut m, (STATE_BLOB, &keep), &dir)?;
-        (m.kept, m.unlisted) = (Some(keep), unlisted);
-        save(paths, &m)?;
-    }
-    release(&c, &m, &dir)?;
-    m.swept = true;
-    save(paths, &m)?;
-    Ok(true)
-}
-
 // ------------------------------------------------------------------- jobs
 
 pub(super) async fn run(paths: &Paths, o: &mut Operation) -> Result<()> {
@@ -736,7 +661,7 @@ fn archive(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
         "SESSION_ALREADY_ARCHIVED"
     );
     let home = home_of(paths, provider, &s.account)?;
-    let ids = conversations(&s);
+    let ids = chain(&s);
     phase(
         paths,
         o,
@@ -764,7 +689,6 @@ fn archive(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
     ensure!(transcript || nothing, "HISTORY_NOT_FOUND");
     let mut m = Manifest::new(s.clone(), provider, home.clone(), "archiving", o);
     m.nothing_to_archive = nothing;
-    m.swept = true;
     if let Some((keep, unlisted)) = surveyed {
         m.confined = Some(rels.into_iter().chain(keep).collect());
         m.unlisted = unlisted;
@@ -870,6 +794,9 @@ fn restore(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
             Ok((e.clone(), moves.collect::<Result<_>>()?))
         })
         .collect::<Result<_>>()?;
+    let plain: Vec<_> = (m.entries.iter().zip(&targets))
+        .filter(|_| confined.is_none())
+        .collect();
     for (e, _) in &blobs {
         // Blob gone: the unpack completed before a crash (the blob goes last).
         let blob = dir.join(&e.stored);
@@ -884,12 +811,7 @@ fn restore(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
             e.stored
         );
     }
-    for (e, target) in m
-        .entries
-        .iter()
-        .zip(&targets)
-        .filter(|_| confined.is_none())
-    {
+    for &(e, target) in &plain {
         ensure!(
             crate::alias::starts_with(&e.original, &m.home),
             "INVALID_HISTORY_PATH"
@@ -917,12 +839,7 @@ fn restore(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()>
         "restoring_history",
         "Moving the conversation's files back to their original account-home paths.",
     )?;
-    for (e, target) in m
-        .entries
-        .iter()
-        .zip(&targets)
-        .filter(|_| confined.is_none())
-    {
+    for &(e, target) in &plain {
         let stored = dir.join(&e.stored);
         if fs::symlink_metadata(&stored).is_ok() {
             move_entry(&stored, target, &e.digest)?;
@@ -1018,7 +935,7 @@ fn delete(paths: &Paths, provider: ProviderId, o: &mut Operation) -> Result<()> 
         Err(_) if archived => None,
         Err(e) => return Err(e),
     };
-    let ids = conversations(&s);
+    let ids = chain(&s);
     phase(
         paths,
         o,

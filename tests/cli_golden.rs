@@ -765,6 +765,17 @@ async fn capabilities_state_and_refusals_are_byte_identical() {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+    // `account add` leaves codex:g `auth_required` until its first poll reads the identity; the
+    // sessions can be listed before that, and a state read must not settle on the unpolled account.
+    while f.api(&["state"])["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["id"] == "codex:g" && a["auth_required"] == true)
+    {
+        assert!(Instant::now() < deadline, "codex:g was not polled");
+        std::thread::sleep(Duration::from_millis(200));
+    }
     for (i, (id, generation)) in sessions.iter().enumerate() {
         ids.push((id.clone(), format!("<session-{}>", PROVIDERS[i])));
         ids.push((generation.clone(), format!("<generation-{}>", PROVIDERS[i])));

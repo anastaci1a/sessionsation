@@ -2,7 +2,7 @@
 use crate::background::SpawnReaped as _;
 use crate::{
     catalog, daemon,
-    paths::{Paths, atomic_write, lock_file, private_dir},
+    paths::{Paths, lock_file, private_dir},
     provider::{
         AccountRef, ProviderId,
         ops::{self, ModelGrammar},
@@ -336,7 +336,7 @@ pub(crate) fn lock(paths: &Paths) -> Result<fs::File> {
 pub(crate) fn save(paths: &Paths, r: &mut Receipt) -> Result<()> {
     r.updated_at = daemon::now();
     let file = location(paths, &r.request.request_id)?;
-    atomic_write(&file, &serde_json::to_vec_pretty(r)?)
+    crate::record::store_pretty(&file, r)
 }
 pub fn status(paths: &Paths, id: &str) -> Result<Receipt> {
     let file = location(paths, id)?;

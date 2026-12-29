@@ -24,12 +24,11 @@ use crate::background::SpawnReaped as _;
 use crate::proc::identity::alive;
 use crate::{
     catalog,
-    paths::{Paths, lock_file, private_dir},
+    paths::{Paths, private_dir, try_lock_now},
     provider::{ProviderId, claude},
 };
 use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -530,10 +529,9 @@ fn kill_group(pid: u32, signal: i32) {
 /// The detached owner of one hosted provider process.
 pub async fn worker(paths: &Paths, c: &str) -> Result<()> {
     private_dir(&dir(paths, c)?)?;
-    let lock = lock_file(&worker_lock(paths, c)?)?;
-    if lock.try_lock_exclusive().is_err() {
+    let Some(_lock) = try_lock_now(&worker_lock(paths, c)?)? else {
         return Ok(());
-    }
+    };
     let Some(h) = read(paths, c)? else {
         return Ok(());
     };
@@ -738,7 +736,7 @@ pub async fn worker(paths: &Paths, c: &str) -> Result<()> {
     })?;
     event(paths, c, json!({"kind":"host_stopped","reason":reason}));
     let _ = fs::remove_file(&sock);
-    drop(lock);
+    drop(_lock);
     Ok(())
 }
 

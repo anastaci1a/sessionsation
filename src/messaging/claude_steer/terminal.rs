@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     catalog,
-    paths::{Paths, lock_file},
+    paths::{Paths, try_lock_now},
     provider::{ProviderId, claude, claude::hosted},
 };
 use anyhow::Result;
@@ -703,10 +703,9 @@ pub(crate) fn reject(paths: &Paths, id: &str, code: &str) -> Result<()> {
 }
 
 pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
-    let lock = lock_file(&worker_lock(paths, id)?)?;
-    if lock.try_lock_exclusive().is_err() {
+    let Some(_lock) = try_lock_now(&worker_lock(paths, id)?)? else {
         return Ok(());
-    }
+    };
     let r = read(paths, id)?;
     if orphaned(&r) {
         return cleanup_orphan(paths, id, &r).await;

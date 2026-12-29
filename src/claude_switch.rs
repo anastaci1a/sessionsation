@@ -236,8 +236,7 @@ pub async fn start(
         "SESSION_HOSTED: a Sessionsation-hosted (stream-json) Claude session cannot be switched; stop it first"
     );
     crate::messaging::headless::ensure_idle(paths, &s.conversation_id)?;
-    let mut ids = s.previous_conversation_ids.clone();
-    ids.push(s.conversation_id.clone());
+    let ids = crate::catalog::chain(&s);
     let observation = claude::observe(&source.home, &s.conversation_id, s.attachment.as_ref());
     let mut process = None;
     let mut pane = None;

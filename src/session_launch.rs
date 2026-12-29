@@ -17,7 +17,7 @@
 //! treats it as `first_turn` (still held until the model is verified); the record says so.
 use crate::{
     launch,
-    paths::{Paths, lock_file, private_dir},
+    paths::{Paths, private_dir, try_lock_now},
     provider::{
         AccountRef,
         ops::{self, ModelGrammar},
@@ -26,7 +26,6 @@ use crate::{
     session_model::{self, Observed},
 };
 use anyhow::{Context, Result, ensure};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -566,16 +565,14 @@ pub async fn tick(paths: &Paths) {
     }
 }
 
-/// `path` locked exclusively, unless another holder has it now.
-fn try_lock(path: &Path) -> Option<fs::File> {
-    let lock = lock_file(path).ok()?;
-    lock.try_lock_exclusive().ok().map(|()| lock)
-}
 async fn advance(paths: &Paths, id: &str) {
     let Ok(file) = Record::file(paths, id) else {
         return;
     };
-    let Some(_advancing) = try_lock(&file.with_extension("advance.lock")) else {
+    let Some(_advancing) = try_lock_now(&file.with_extension("advance.lock"))
+        .ok()
+        .flatten()
+    else {
         return;
     };
     let Ok(r) = Record::read(paths, id) else {
@@ -620,7 +617,9 @@ async fn advance(paths: &Paths, id: &str) {
         // limit), so its admission is finished here as a retry would. `admit` sees, under its
         // lock, any commit that came first, and refuses from its admit-by on.
         "admitted" => {
-            if let Some(_admitting) = try_lock(&Record::dir(paths).join("admission.lock"))
+            if let Some(_admitting) = try_lock_now(&Record::dir(paths).join("admission.lock"))
+                .ok()
+                .flatten()
                 && promote(paths, id).is_ok_and(|x| x.phase == "admitted")
                 && let Err(e) = launch::admit(paths, r.request.clone(), bounds(&r)).await
                 && !launch::location(paths, id).is_ok_and(|f| f.exists())

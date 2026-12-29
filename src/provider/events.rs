@@ -237,7 +237,7 @@ fn trim(paths: &Paths, state: &mut State) -> Result<String> {
     r.dropped_run_at = r
         .dropped_run_at
         .max(gone.iter().filter(fold).map(|e| e.at).max());
-    atomic_write(&state_file(paths), &serde_json::to_vec(state)?)?;
+    crate::record::store(&state_file(paths), state)?;
     jsonl(keep)
 }
 fn jsonl<'a>(events: impl IntoIterator<Item = &'a Event>) -> Result<String> {

@@ -14,7 +14,7 @@
 use crate::background::SpawnReaped as _;
 use crate::{
     catalog, daemon,
-    paths::{Paths, lock_file},
+    paths::{Paths, try_lock_now},
     proc::identity::alive,
     provider::{
         ProviderId, claude,
@@ -23,7 +23,6 @@ use crate::{
     record::Journal,
 };
 use anyhow::{Context, Result, ensure};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
@@ -192,10 +191,9 @@ pub async fn start(
 /// 12-hour expiry), journal the event, optionally message another session.
 pub async fn worker(paths: &Paths, id: &str) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let lock = lock_file(&Record::worker_lock(paths, id)?)?;
-    if lock.try_lock_exclusive().is_err() {
+    let Some(_lock) = try_lock_now(&Record::worker_lock(paths, id)?)? else {
         return Ok(());
-    }
+    };
     let mut r = Record::read(paths, id)?;
     if r.phase != "admitted" {
         return Ok(());

@@ -25,13 +25,12 @@
 use crate::{
     catalog::{self, Session},
     daemon, external,
-    paths::{Paths, atomic_write, lock_file, private_dir},
+    paths::{Paths, atomic_write, lock_file, private_dir, try_lock_now},
     provider::{ProviderId, claude, native},
     record::Journal,
     terminal,
 };
 use anyhow::{Context, Result, bail, ensure};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
@@ -1795,10 +1794,10 @@ pub(crate) async fn tick_with<S: Sender>(paths: &Paths, sender: &S) -> Result<Ve
         return Ok(vec![]);
     }
     private_dir(&paths.root.join(crate::layout::REGISTRY))?;
-    let tick_lock = lock_file(&paths.root.join(crate::layout::AUTO_RECOVER_TICK_LOCK))?;
-    if tick_lock.try_lock_exclusive().is_err() {
+    let Some(_tick_lock) = try_lock_now(&paths.root.join(crate::layout::AUTO_RECOVER_TICK_LOCK))?
+    else {
         return Ok(vec![]);
-    }
+    };
     let mut outcomes = vec![];
     let ids: Vec<String> = store
         .sessions

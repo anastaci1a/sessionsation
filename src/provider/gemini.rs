@@ -17,7 +17,7 @@ use super::{
 use crate::{
     catalog,
     config::Config,
-    paths::{Paths, atomic_write, private_dir, validate_name},
+    paths::{Paths, private_dir, validate_name},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -215,7 +215,7 @@ pub(crate) fn update_settings(home: &Path, entries: &[(&[&str], Value, bool)]) -
         changed |= set_path(&mut root, keys, value.clone(), *overwrite)?;
     }
     if changed || fs::symlink_metadata(&path).is_err() {
-        atomic_write(&path, &serde_json::to_vec_pretty(&root)?)?;
+        crate::record::store_pretty(&path, &root)?;
     }
     Ok(changed)
 }
@@ -331,7 +331,7 @@ pub fn logout(home: &Path) -> Result<()> {
     }
     value["old"] = json!(old);
     value["active"] = Value::Null;
-    atomic_write(&accounts, &serde_json::to_vec_pretty(&value)?)
+    crate::record::store_pretty(&accounts, &value)
         .context("LOGOUT_FAILED: could not update the account record")
 }
 /// [`super::native::credential_stamp`] of `oauth_creds.json`.

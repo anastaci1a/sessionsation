@@ -24,7 +24,7 @@ mod observe;
 mod transport;
 use crate::{
     external,
-    paths::{Paths, lock_file, private_dir},
+    paths::{Paths, lock_file, private_dir, try_lock_now},
 };
 use fs2::FileExt;
 pub use input_health::NativeError;

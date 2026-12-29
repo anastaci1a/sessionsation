@@ -9,7 +9,7 @@ use crate::{
     catalog,
     config::{Config, LaunchPermissions},
     model::State,
-    paths::{Paths, atomic_write, validate_name},
+    paths::{Paths, validate_name},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
@@ -1451,7 +1451,7 @@ fn write_recorded(
     }
     sweep_stale_tmp(&home.join(".sessionsation"), now);
     write_cycles(home, slots)?;
-    atomic_write(&usage_file(home), &serde_json::to_vec(&record)?)?;
+    crate::record::store(&usage_file(home), &record)?;
     Ok(())
 }
 fn write_cycles(home: &Path, slots: &[super::usage_cycle::Slot]) -> Result<()> {
@@ -1459,7 +1459,7 @@ fn write_cycles(home: &Path, slots: &[super::usage_cycle::Slot]) -> Result<()> {
     for ((key, _), slot) in super::usage_cycle::WINDOWS.iter().zip(slots) {
         cycles[*key] = serde_json::to_value(slot)?;
     }
-    atomic_write(&cycles_file(home), &serde_json::to_vec(&cycles)?)
+    crate::record::store(&cycles_file(home), &cycles)
 }
 /// One read-modify-write of the recorder files (and of the stored reset-credit status that
 /// decides about redeems) at a time: the statusline hook, an OAuth read and a redeem may run at

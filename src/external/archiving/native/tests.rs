@@ -9,6 +9,24 @@ fn session(directory: &str) -> Session {
     .unwrap()
 }
 
+fn manifest(s: &Session, home: PathBuf, state: &str) -> Manifest {
+    Manifest {
+        version: 1,
+        session: s.clone(),
+        provider: "claude".into(),
+        home,
+        state: state.into(),
+        archived_at: 0,
+        bundle: uuid::Uuid::new_v4().to_string(),
+        conversation_ids: vec![s.conversation_id.clone()],
+        entries: vec![],
+        nothing_to_archive: false,
+        confined: None,
+        kept: None,
+        unlisted: vec![],
+    }
+}
+
 #[test]
 fn restore_remaps_the_project_key_and_reads_the_manifest_through_the_alias() {
     let t = tempfile::tempdir().unwrap();
@@ -24,22 +42,7 @@ fn restore_remaps_the_project_key_and_reads_the_manifest_through_the_alias() {
             .collect()
     };
     let archived = session(&old_dir);
-    let m = Manifest {
-        version: 1,
-        session: archived.clone(),
-        provider: "claude".into(),
-        home: old_home.clone(),
-        state: "archived".into(),
-        archived_at: 0,
-        bundle: uuid::Uuid::new_v4().to_string(),
-        conversation_ids: vec![archived.conversation_id.clone()],
-        entries: vec![],
-        nothing_to_archive: false,
-        confined: None,
-        kept: None,
-        swept: false,
-        unlisted: vec![],
-    };
+    let m = manifest(&archived, old_home.clone(), "archived");
     let transcript = old_home
         .join("projects")
         .join(key(&old_dir))
@@ -98,22 +101,7 @@ fn only_settled_states_answer_a_repeat() {
         ("archiving", None),
         ("restoring", None),
     ] {
-        let m = Manifest {
-            version: 1,
-            session: s.clone(),
-            provider: "claude".into(),
-            home: t.path().join("h"),
-            state: state.into(),
-            archived_at: 0,
-            bundle: uuid::Uuid::new_v4().to_string(),
-            conversation_ids: vec![s.conversation_id.clone()],
-            entries: vec![],
-            nothing_to_archive: false,
-            confined: None,
-            kept: None,
-            swept: false,
-            unlisted: vec![],
-        };
+        let m = manifest(&s, t.path().join("h"), state);
         save(&paths, &m).unwrap();
         assert_eq!(settled(&paths, &s).unwrap(), want, "{state}");
     }
