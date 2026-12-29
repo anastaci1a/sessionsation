@@ -1,8 +1,7 @@
 use super::*;
 #[test]
 fn orphaned_deletion_is_recoverable_but_live_worker_is_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("root");
     let id = uuid::Uuid::new_v4().to_string();
     private_dir(&paths.root.join(crate::layout::ACCOUNT_DELETIONS)).unwrap();
     let r = json!({"id":id,"account_id":"codex:fixture","kind":"account_delete","phase":"checking_active","detail":"checking","updated_at":0,"history_home":"/fixture","source_inode":null,"can_cancel":false,"history_preserved":true});
@@ -33,8 +32,7 @@ fn orphaned_deletion_is_recoverable_but_live_worker_is_not() {
 }
 #[tokio::test]
 async fn replaced_account_home_and_symlink_parent_are_rejected_before_data_changes() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("root"))).unwrap();
+    let (d, paths) = crate::paths::tests::test_paths("root");
     let home = paths.account("disposable").unwrap();
     private_dir(&home).unwrap();
     fs::write(home.join("auth.json"), "synthetic credential").unwrap();
@@ -157,8 +155,7 @@ fn history_move_preserves_native_data_and_excludes_credentials() {
 
 #[test]
 fn deleting_a_linked_claude_account_removes_only_the_links() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("root");
     let (home, _) = crate::provider::claude::create_home(&paths, "a").unwrap();
     crate::shared_state::enable(&paths.root).unwrap();
     crate::shared_state::ensure_links(&paths, &home).unwrap();

@@ -26,8 +26,7 @@ fn seed(paths: &Paths) -> Session {
 }
 #[test]
 fn names_are_thirty_characters_but_legacy_identity_is_readable() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let s = seed(&p);
     transaction(&p, |c| {
         c.sessions.get_mut(&s.id).unwrap().name = "legacy-long-session-name-over-limit".into();
@@ -60,8 +59,7 @@ fn names_are_thirty_characters_but_legacy_identity_is_readable() {
 }
 #[test]
 fn rename_is_atomic_unique_and_rejects_old_generations() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let s = seed(&p);
     let old = s.generation();
     let renamed = rename(&p, &s.id, &old, "renamed").unwrap();
@@ -75,8 +73,7 @@ fn rename_is_atomic_unique_and_rejects_old_generations() {
 }
 #[test]
 fn stable_identity_follows_account_and_runtime_replacements() {
-    let t = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(t.path().join("data"))).unwrap();
+    let (_t, p) = crate::paths::tests::test_paths("data");
     let before = seed(&p);
     let i:crate::external::Instance=serde_json::from_value(serde_json::json!({"pane":"herdr/test/w2:p3","tmux_session":"provider-label","pid":52,"start_time":999,"cwd":"/tmp","thread_id":before.conversation_id,"rollout":"/tmp/fixture","home":"/tmp/fixture-home","binary":"codex","resume_options":[],"account":"destination"})).unwrap();
     let after = reconcile(&p, &[i]).unwrap().remove(0);
@@ -89,8 +86,7 @@ fn stable_identity_follows_account_and_runtime_replacements() {
 }
 #[test]
 fn concurrent_renames_cannot_claim_one_name() {
-    let t = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(t.path().join("data"))).unwrap();
+    let (_t, p) = crate::paths::tests::test_paths("data");
     let first = seed(&p);
     let first = rename(&p, &first.id, &first.generation(), "one").unwrap();
     let second = seed(&p);
@@ -124,8 +120,7 @@ fn concurrent_renames_cannot_claim_one_name() {
 }
 #[test]
 fn partial_discovery_never_replaces_a_still_live_attachment() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let stat = fs::read_to_string(format!("/proc/{}/stat", std::process::id())).unwrap();
     let start: u64 = stat
         .rsplit_once(") ")
@@ -174,8 +169,7 @@ fn partial_discovery_never_replaces_a_still_live_attachment() {
 }
 #[test]
 fn disappeared_attachment_retains_owner_and_conversation() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let s = seed(&p);
     let result = reconcile(&p, &[]).unwrap();
     assert_eq!(result[0].account, "selected");

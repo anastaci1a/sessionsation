@@ -1,8 +1,7 @@
 use super::super::*;
 #[test]
 fn verified_move_preserves_rename_is_idempotent_and_rejects_account_replacement() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let old = Attachment {
         host: "herdr".into(),
         target: "herdr/fixture/w1:p1".into(),

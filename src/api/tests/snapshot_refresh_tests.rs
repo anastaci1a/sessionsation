@@ -2,8 +2,7 @@ use super::super::*;
 use std::sync::atomic::Ordering;
 #[tokio::test]
 async fn refreshes_never_overlap_and_leave_a_fresh_snapshot_alone() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     // A snapshot another process wrote within the period is not rebuilt.
     write_snapshot(
         &paths,

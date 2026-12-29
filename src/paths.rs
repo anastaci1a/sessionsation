@@ -417,4 +417,4 @@ pub fn sweep_stale_temps(root: &Path, max_age: std::time::Duration) -> usize {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

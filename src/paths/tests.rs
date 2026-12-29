@@ -169,3 +169,10 @@ fn other_hosts_keep_the_home_default() {
     );
     assert!(data_root(None, None, None, false).is_err());
 }
+
+/// A fresh temp dir and `Paths` rooted at `<tmp>/<name>`; keep the `TempDir` bound for the test's life.
+pub(crate) fn test_paths(name: &str) -> (tempfile::TempDir, super::Paths) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = super::Paths::new(Some(tmp.path().join(name))).unwrap();
+    (tmp, paths)
+}

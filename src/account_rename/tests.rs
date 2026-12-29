@@ -9,8 +9,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (dir, paths) = crate::paths::tests::test_paths("root");
     let store = Store::open(&paths).unwrap();
     Fixture {
         _dir: dir,

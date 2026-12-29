@@ -53,8 +53,7 @@ fn cached(paths: &Paths) -> Vec<(String, String)> {
 
 #[test]
 fn cached_jobs_list_like_fresh_reads_and_the_worker_inference_is_never_cached() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     crate::file_cache::trust_fresh_stamps(true);
     let now = daemon::now();
     put(&paths, &job_json("done", "complete", now - 500, "x"));

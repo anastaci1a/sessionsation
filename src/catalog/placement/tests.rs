@@ -1,7 +1,6 @@
 use super::*;
 fn setup() -> (tempfile::TempDir, Paths, Session, Host) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(temp.path().join("data"))).unwrap();
+    let (temp, paths) = crate::paths::tests::test_paths("data");
     let session = record_launch(
         &paths,
         "personal",

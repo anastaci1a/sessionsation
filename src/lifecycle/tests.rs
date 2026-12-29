@@ -3,8 +3,7 @@ use fs2::FileExt;
 use serde_json::json;
 #[test]
 fn failed_handoff_keeps_reservation_until_recovery_worker_exits() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     private_dir(&p.root.join(crate::layout::HANDOFF_JOBS)).unwrap();
     fs::write(
@@ -28,8 +27,7 @@ fn failed_handoff_keeps_reservation_until_recovery_worker_exits() {
 }
 #[test]
 fn competing_operations_reject_pending_and_uncertain_resumes_but_allow_original_handoff() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     private_dir(&p.root.join(crate::layout::RESUMPTIONS)).unwrap();
     for phase in [
@@ -79,8 +77,7 @@ fn competing_operations_reject_pending_and_uncertain_resumes_but_allow_original_
 /// rewrite, removal or corruption of the file is seen on the next pass.
 #[test]
 fn cached_journal_entries_follow_the_files() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let (a, b) = (
         uuid::Uuid::new_v4().to_string(),
         uuid::Uuid::new_v4().to_string(),
@@ -138,8 +135,7 @@ fn cached_journal_entries_follow_the_files() {
 /// conversation does, including which ones an unreadable journal blocks.
 #[test]
 fn the_batch_index_answers_like_a_scan_per_conversation() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let ids: Vec<String> = (0..6).map(|_| uuid::Uuid::new_v4().to_string()).collect();
     let write = |dir: &str, name: &str, v: Value| {
         private_dir(&p.root.join(dir)).unwrap();
@@ -243,8 +239,7 @@ fn both(p: &Paths, thread: &str, own: Option<&str>) -> (String, String) {
 #[test]
 fn a_settled_foreign_handoff_with_a_live_worker_is_pending() {
     for phase in ["complete", "failed", "cancelled", "recovered"] {
-        let d = tempfile::tempdir().unwrap();
-        let p = Paths::new(Some(d.path().join("state"))).unwrap();
+        let (_d, p) = crate::paths::tests::test_paths("state");
         let thread = uuid::Uuid::new_v4().to_string();
         let entry = handoff(&p, &thread, phase);
         // No worker lock at all, and a free one: settled, nothing blocks.
@@ -271,8 +266,7 @@ fn a_settled_foreign_handoff_with_a_live_worker_is_pending() {
 
 #[test]
 fn a_held_handoff_lock_blocks_admission_but_not_its_own_job() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let entry = handoff(&p, &thread, "complete");
     let lock = lock_file(&entry.with_extension("worker-lock")).unwrap();
@@ -291,8 +285,7 @@ fn a_held_handoff_lock_blocks_admission_but_not_its_own_job() {
 
 #[test]
 fn a_handoff_probe_error_is_propagated() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let entry = handoff(&p, &thread, "failed");
     // A worker lock that cannot be opened for writing: the probe fails, and so does admission.
@@ -313,8 +306,7 @@ fn a_handoff_probe_error_is_propagated() {
 
 #[test]
 fn the_handoff_worker_lock_suffix_is_dash_worker_lock() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let entry = handoff(&p, &thread, "complete");
     // `move.worker.lock` (the suffix other journals use) is not the handoff worker's lock.
@@ -334,8 +326,7 @@ fn the_handoff_worker_lock_suffix_is_dash_worker_lock() {
 
 #[test]
 fn an_unsettled_foreign_handoff_is_left_to_ensure_no_handoff() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     handoff(&p, &thread, "launching_target");
     // `judge` does not block on an unsettled handoff (the enqueue path dedups it) ...
@@ -351,8 +342,7 @@ fn an_unsettled_foreign_handoff_is_left_to_ensure_no_handoff() {
 /// its conversation, with the command that answers it and its expiry; the code is unchanged.
 #[test]
 fn a_stop_awaiting_an_answer_is_named_with_how_to_answer_it() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let jobs = p.root.join(crate::layout::HANDOFF_JOBS);
     private_dir(&jobs).unwrap();
@@ -390,8 +380,7 @@ fn a_stop_awaiting_an_answer_is_named_with_how_to_answer_it() {
 
 #[test]
 fn a_settled_stop_names_its_public_kind_while_its_worker_exits() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let entry = handoff(&p, &thread, "failed");
     let mut job: Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
@@ -408,8 +397,7 @@ fn a_settled_stop_names_its_public_kind_while_its_worker_exits() {
 
 #[test]
 fn a_failed_stop_whose_worker_is_exiting_admits_the_next_stop() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let entry = handoff(&p, &thread, "failed");
     let lock = lock_file(&entry.with_extension("worker-lock")).unwrap();

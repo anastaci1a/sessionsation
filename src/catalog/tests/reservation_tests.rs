@@ -1,8 +1,7 @@
 use super::super::*;
 #[test]
 fn reserved_names_are_unique_and_convert_without_rename() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("root"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("root");
     reserve_name(&paths, None, "chosen", "request-a").unwrap();
     assert!(reserve_name(&paths, None, "chosen", "request-b").is_err());
     let other = record_launch(&paths, "account", "conversation-b", "chosen", None).unwrap();

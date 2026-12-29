@@ -23,8 +23,7 @@ fn a_stale_codex_meter_always_says_why_and_a_fresh_one_never_does() {
 }
 #[test]
 fn account_rows_carry_the_observed_plan() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     let mut state = State::default();
     let mut cx = Account::new("cx".into(), "fixture".into());
     cx.usage.plan_type = Some("prolite".into());
@@ -117,8 +116,7 @@ fn usage_carries_reset_credits_only_when_reported() {
 }
 #[test]
 fn unobserved_usage_reports_null_observed_at_never_zero() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     let config = Config::default();
     let mut state = State::default();
     state
@@ -173,8 +171,7 @@ fn a_future_observed_at_neither_blocks_new_polls_nor_is_reported() {
 
 #[test]
 fn locked_account_reports_paused_monitoring_without_claiming_fresh_usage() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     let home = paths.account("personal").unwrap();
     private_dir(&home).unwrap();
     let lease = OpenOptions::new()

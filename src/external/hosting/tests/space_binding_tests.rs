@@ -1,8 +1,7 @@
 use super::super::*;
 #[test]
 fn messaging_inventory_includes_new_herdr_bindings_without_adopting_deleted_history() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let home = p.root.join("synthetic-home");
     private_dir(&p.root.join(crate::layout::HERDR_PANES)).unwrap();
@@ -58,8 +57,7 @@ fn messaging_inventory_includes_new_herdr_bindings_without_adopting_deleted_hist
 /// a rewrite of the file.
 #[test]
 fn gone_bindings_are_skipped_for_good_and_live_ones_still_reach_the_host() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     crate::file_cache::trust_fresh_stamps(true);
     private_dir(&p.root.join(crate::layout::HERDR_PANES)).unwrap();
     // This process is the live one; a pid that cannot exist is the exited one.
@@ -126,8 +124,7 @@ fn gone_bindings_are_skipped_for_good_and_live_ones_still_reach_the_host() {
 }
 #[test]
 fn binding_write_rename_gap_recovers_and_cannot_replace_another_process() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     private_dir(&p.root.join(crate::layout::HERDR_PANES)).unwrap();
     let old = "herdr/fixture/w1:p1";
     let new = "herdr/fixture/w2:p2";

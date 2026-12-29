@@ -1,8 +1,7 @@
 use super::super::*;
 #[test]
 fn relocate_archive_restore_keeps_the_relocated_directory() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (d, paths) = crate::paths::tests::test_paths("state");
     let old = d.path().join("old");
     let new = d.path().join("new");
     fs::create_dir_all(&old).unwrap();

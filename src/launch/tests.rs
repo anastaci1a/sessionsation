@@ -26,8 +26,7 @@ fn legacy_creation_time_stays_unknown_and_admission_time_is_immutable() {
         serde_json::from_str(include_str!("../../docs/contract/fixtures.json")).unwrap();
     let mut receipt: Receipt = serde_json::from_value(fixtures["launch_receipt"].clone()).unwrap();
     assert_eq!(receipt.created_at, None);
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     save(&paths, &mut receipt).unwrap();
     assert_eq!(
         status(&paths, &receipt.request.request_id)
@@ -226,8 +225,7 @@ fn fixture_named(paths: &Paths, phase: &str, name: &str) -> String {
 }
 #[test]
 fn ack_timeout_while_still_dispatching_fails_and_releases_the_name() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     let id = fixture(&paths, "dispatching");
     let e = expire_ack(&paths, &id).unwrap_err().to_string();
     assert!(e.starts_with("LAUNCH_RUN_NEVER_STARTED"));
@@ -238,8 +236,7 @@ fn ack_timeout_while_still_dispatching_fails_and_releases_the_name() {
 }
 #[test]
 fn ack_timeout_after_launch_run_claimed_stays_uncertain() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     let id = fixture(&paths, "starting_provider");
     assert_eq!(
         expire_ack(&paths, &id).unwrap_err().to_string(),
@@ -250,8 +247,7 @@ fn ack_timeout_after_launch_run_claimed_stays_uncertain() {
 }
 #[test]
 fn a_pre_start_refusal_is_failed_but_a_possible_start_stays_uncertain() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     let error = anyhow::anyhow!("ACCOUNT_BUSY: an account operation held the lock for 120s");
     assert_eq!(
         failure_line(&error),
@@ -278,8 +274,7 @@ fn a_pre_start_refusal_is_failed_but_a_possible_start_stays_uncertain() {
 }
 #[tokio::test]
 async fn run_refuses_after_the_ack_timeout() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     let id = fixture(&paths, "dispatching");
     let _ = expire_ack(&paths, &id);
     let e = run(&paths, &id).await.unwrap_err().to_string();
@@ -288,8 +283,7 @@ async fn run_refuses_after_the_ack_timeout() {
 }
 #[tokio::test]
 async fn abandon_uncertain_launch_releases_name_and_refuses_when_a_session_exists() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     let e = |r: Result<Value>| r.unwrap_err().to_string();
     let blocked = fixture_named(&paths, "uncertain", "blocked-name");
     catalog::complete_reserved(
@@ -556,8 +550,7 @@ fn a_pre_1_76_reader_parses_a_1_76_receipt() {
 /// `LAUNCH_EXPIRED` in the same save and frees the name.
 #[test]
 fn the_terminal_gate_settles_an_expired_launch_and_frees_its_name() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     let id = fixture_named(&paths, "preparing", "gated");
     let r = change(&paths, &id, |r| {
         r.expires_at = Some(1);

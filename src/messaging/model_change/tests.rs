@@ -702,8 +702,7 @@ fn claude_record(paths: &Paths, model: &str, effort: Option<&str>) -> String {
     r.id
 }
 fn claude_world() -> (tempfile::TempDir, Paths, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (dir, paths) = crate::paths::tests::test_paths("root");
     let home = dir.path().join("home");
     (dir, paths, home)
 }
@@ -874,8 +873,7 @@ async fn a_leftover_command_of_a_dead_worker_is_cleared_exactly() {
 /// and a rewrite, a removal or a corrupted file is seen on the next pass.
 #[test]
 fn cached_records_list_like_fresh_reads_and_follow_the_files() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     crate::file_cache::trust_fresh_stamps(true);
     let record = |n: u8, phase: &str| -> Record {
         let id = uuid::Uuid::from_bytes([n; 16]).to_string();

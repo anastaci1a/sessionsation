@@ -6,8 +6,7 @@ fn enospc() -> anyhow::Error {
 
 #[test]
 fn read_only_launch_commands_do_not_refresh_lifecycle_snapshots() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     for command in [
         Command::Launch {
             command: crate::launch::Command::List,
@@ -46,8 +45,7 @@ fn read_only_launch_commands_do_not_refresh_lifecycle_snapshots() {
 
 #[test]
 fn a_full_disk_serves_the_cached_snapshot_with_a_warning() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     // No snapshot yet: the error stays.
     assert!(serve_snapshot_when_disk_full(&paths, ArchiveFilter::Active, enospc()).is_err());
     let observed_at = daemon::now() - 100;

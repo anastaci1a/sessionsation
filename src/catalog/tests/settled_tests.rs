@@ -3,8 +3,7 @@ use super::SETTLED_HITS;
 
 fn root() -> (tempfile::TempDir, Paths) {
     crate::file_cache::trust_fresh_stamps(true);
-    let t = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (t, p) = crate::paths::tests::test_paths("root");
     (t, p)
 }
 fn seed(p: &Paths, n: usize) -> Vec<Session> {

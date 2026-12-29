@@ -1,7 +1,6 @@
 use super::super::*;
 fn paths() -> (tempfile::TempDir, Paths) {
-    let t = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (t, p) = crate::paths::tests::test_paths("root");
     (t, p)
 }
 #[test]

@@ -2,8 +2,7 @@ use super::super::*;
 use crate::provider::gemini::auth_failure;
 #[test]
 fn a_failure_recorded_after_the_cached_state_shows_at_once_and_clears() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     let (home, _) = crate::provider::gemini::create_home(&paths, "g1").unwrap();
     std::fs::write(home.join(".gemini/oauth_creds.json"), b"{}").unwrap();
     // A cached state written before the failing run.
@@ -40,8 +39,7 @@ fn a_failure_recorded_after_the_cached_state_shows_at_once_and_clears() {
 }
 #[test]
 fn recorded_gemini_auth_failure_makes_the_account_unselectable_until_cleared() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     let (home, _) = crate::provider::gemini::create_home(&paths, "g1").unwrap();
     std::fs::write(home.join(".gemini/oauth_creds.json"), b"{}").unwrap();
     let row = || json!({"name":"g1","provider":"gemini","enabled":true,"auth_required":false,"deletion_id":null,"auth_detail":null});

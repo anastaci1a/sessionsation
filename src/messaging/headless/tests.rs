@@ -100,8 +100,7 @@ fn result_parsing_accepts_object_or_event_array_only() {
 }
 #[test]
 fn stale_worker_projection_is_never_success_and_never_replays() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("root"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("root");
     let id = uuid::Uuid::new_v4().to_string();
     let mut r = Record {
         schema_version: 1,

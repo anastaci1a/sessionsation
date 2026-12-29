@@ -78,8 +78,7 @@ fn hook_records_model_and_effort_and_bounds_rewrites() {
 
 #[test]
 fn current_prefers_the_newer_observation_and_rows_get_the_field() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (dir, paths) = crate::paths::tests::test_paths("root");
     let home = dir.path().join("home");
     let id = "22222222-2222-4222-8222-222222222222";
     assert!(current(&paths, id, Some(&home)).is_none());

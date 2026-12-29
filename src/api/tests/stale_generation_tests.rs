@@ -2,8 +2,7 @@ use super::super::*;
 
 #[test]
 fn a_lifecycle_operation_refreshes_the_cached_generation_at_once() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     let conversation = uuid::Uuid::new_v4().to_string();
     let s = catalog::record_launch(&paths, "a", &conversation, "work", None).unwrap();
     let old = s.generation();

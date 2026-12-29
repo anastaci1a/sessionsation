@@ -1,8 +1,7 @@
 use super::*;
 
 fn paths() -> (tempfile::TempDir, Paths) {
-    let t = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(t.path().join("data"))).unwrap();
+    let (t, p) = crate::paths::tests::test_paths("data");
     (t, p)
 }
 fn row(name: &str, space: Option<&str>) -> Session {

@@ -486,8 +486,7 @@ impl One {
 /// One stopped Claude session in a plain home (not an enrolled account), its
 /// directory on the "old" side and a distinct "new" directory.
 fn one() -> One {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (t, paths) = crate::paths::tests::test_paths("root");
     let home = t.path().join("home");
     let old = t.path().join("user/live/p");
     let new = t.path().join("disk/live/p");
@@ -736,8 +735,7 @@ fn wait_cmdline(pid: u32, needle: &str) {
 
 #[test]
 fn b1_a_codex_thread_is_never_planned_rekey_when_the_inventory_failed() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (t, paths) = crate::paths::tests::test_paths("root");
     let thread = uuid::Uuid::new_v4().to_string();
     catalog::record_launch(&paths, "c", &thread, "n", None).unwrap();
     let old = t.path().join("user/live/q");
@@ -780,8 +778,7 @@ fn item1_a_backup_inside_the_root_by_its_other_spelling_is_refused() {
 
 #[test]
 fn item4_codex_rollback_restores_only_the_record_it_wrote() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     let thread = uuid::Uuid::new_v4().to_string();
     let s = catalog::record_launch(&paths, "c", &thread, "n", None).unwrap();
     let file = paths
@@ -933,8 +930,7 @@ fn layout_version_3_admission_and_root_redirect() {
 
 #[test]
 fn rekey_directory_and_its_exact_restore_keep_the_generation() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     let conversation = uuid::Uuid::new_v4().to_string();
     let s = catalog::record_provider_launch(
         &paths,
@@ -1072,8 +1068,7 @@ fn review2_death_after_rename_before_journal_then_rollback() {
 // REVIEW-2 repro: death inside codex_step after save_location, before save_session.
 #[test]
 fn review2_codex_death_then_rerun_loses_the_original_location() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     let thread = uuid::Uuid::new_v4().to_string();
     let s = catalog::record_launch(&paths, "c", &thread, "n", None).unwrap();
     let file = paths
@@ -1364,8 +1359,7 @@ async fn recheck_gate_fails_on_any_probe_error_and_ignores_records_of_other_runs
 /// backup leaving nothing at the final name.
 #[test]
 fn recheck_backup_never_accepts_a_truncated_or_empty_final_copy_and_fails_on_copy_errors() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (t, paths) = crate::paths::tests::test_paths("root");
     write(
         &paths.root.join("operations/launches/a.json"),
         "{\"phase\":\"running\",\"pad\":\"0123456789\"}",
@@ -1495,8 +1489,7 @@ fn recheck_lifecycle_skips_unparseable_but_blocks_on_unreadable_root_records() {
 /// holder, no transcript: `NO_CONVERSATION_YET`) is not running for a gate row.
 #[tokio::test]
 async fn recheck2_gate_does_not_count_an_argv_only_attachment_as_running() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     enroll_claude(&paths, "a");
     let home = layout::target_home(&paths.root, ProviderId::Claude, "a");
     fs::create_dir_all(home.join("sessions")).unwrap();
@@ -1605,8 +1598,7 @@ fn enroll_claude(paths: &Paths, name: &str) {
 /// every `claude --resume <id>` does).
 #[tokio::test]
 async fn review3_gate_is_masked_by_the_cmdline_fallback() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (t, paths) = crate::paths::tests::test_paths("root");
     enroll_claude(&paths, "a");
     let home = layout::target_home(&paths.root, ProviderId::Claude, "a");
     let conv = uuid::Uuid::new_v4().to_string();
@@ -1670,8 +1662,7 @@ async fn review3_gate_is_masked_by_the_cmdline_fallback() {
 
 #[test]
 fn s1_a_backup_interrupted_by_a_crash_is_completed_and_verified_on_rerun() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (t, paths) = crate::paths::tests::test_paths("root");
     for (rel, text) in [
         ("operations/launches/a.json", "{\"phase\":\"running\"}"),
         ("operations/launches/b.json", "{\"phase\":\"failed\"}"),

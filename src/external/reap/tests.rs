@@ -4,8 +4,7 @@
 use super::*;
 
 fn setup() -> (tempfile::TempDir, Paths, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (tmp, paths) = crate::paths::tests::test_paths("state");
     let root = tmp.path().join("cgroup");
     fs::create_dir_all(&root).unwrap();
     (tmp, paths, root)
@@ -214,8 +213,7 @@ impl Host {
             std::process::id()
         ));
         fs::create_dir(&root).expect("host-gated: a writable cgroup2 mount at /sys/fs/cgroup");
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+        let (tmp, paths) = crate::paths::tests::test_paths("state");
         Host {
             root,
             _tmp: tmp,

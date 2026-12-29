@@ -1,7 +1,6 @@
 use super::*;
 fn setup() -> (tempfile::TempDir, Paths, PathBuf) {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (t, paths) = crate::paths::tests::test_paths("root");
     let home = paths.root.join("accounts/gemini/g1");
     fs::create_dir_all(home.join(".gemini")).unwrap();
     fs::write(home.join(".gemini/oauth_creds.json"), b"{}").unwrap();

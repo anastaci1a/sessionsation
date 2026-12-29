@@ -91,8 +91,7 @@ fn restore_remaps_the_project_key_and_reads_the_manifest_through_the_alias() {
 
 #[test]
 fn only_settled_states_answer_a_repeat() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("state"))).unwrap();
+    let (t, paths) = crate::paths::tests::test_paths("state");
     let s = session("/p");
     assert_eq!(settled(&paths, &s).unwrap(), Some(false), "no manifest");
     for (state, want) in [

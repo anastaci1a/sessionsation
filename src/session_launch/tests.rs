@@ -19,8 +19,7 @@ fn journal_lock(paths: &Paths) -> Result<Option<fs::File>> {
 
 #[test]
 fn brief_rules_follow_the_delivery() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("root");
     assert!(check_brief(b"", "first_turn", &paths).is_err());
     assert!(check_brief(b"a\0b", "first_turn", &paths).is_err());
     assert!(check_brief(&[0xff, 0xfe], "first_turn", &paths).is_err());
@@ -103,8 +102,7 @@ fn request_carries_exact_model_and_a_confirmed_directory() {
 
 #[tokio::test]
 async fn admission_refuses_aliases_and_bad_combinations_before_any_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (dir, paths) = crate::paths::tests::test_paths("root");
     fs::write(dir.path().join("brief"), "brief").unwrap();
     let mut a = args(dir.path());
     a.model = "fable".into();
@@ -226,8 +224,7 @@ fn a_brief_is_resent_only_when_provably_nothing_was_written() {
 
 #[tokio::test]
 async fn an_unreadable_receipt_is_read_again_never_resent() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("root");
     let (id, mid) = sending(&paths, 300);
     // The ledger cannot be opened: the read fails for a reason other than "not found".
     fs::create_dir_all(&paths.root).unwrap();
@@ -242,8 +239,7 @@ async fn an_unreadable_receipt_is_read_again_never_resent() {
 
 #[tokio::test]
 async fn a_receipt_that_does_not_exist_allows_one_new_attempt() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("root");
     let (id, _) = sending(&paths, 300);
     advance(&paths, &id).await;
     let r = read(&paths, &id).unwrap();
@@ -255,8 +251,7 @@ async fn a_receipt_that_does_not_exist_allows_one_new_attempt() {
 
 #[tokio::test]
 async fn a_deadline_during_a_send_is_delivery_unknown_not_unsent() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("root");
     let (id, _) = sending(&paths, -1);
     fs::create_dir_all(&paths.root).unwrap();
     fs::write(paths.root.join("messaging"), "not a directory").unwrap();
@@ -269,8 +264,7 @@ async fn a_deadline_during_a_send_is_delivery_unknown_not_unsent() {
     assert_eq!(r.brief.state, "delivery_unknown");
     assert_eq!(r.brief.reason.as_deref(), Some("brief_delivery_unknown"));
     // Provably unsent at the deadline: an ordinary timeout with the brief not sent.
-    let dir2 = tempfile::tempdir().unwrap();
-    let paths2 = Paths::new(Some(dir2.path().join("root"))).unwrap();
+    let (_dir2, paths2) = crate::paths::tests::test_paths("root");
     let (id2, _) = sending(&paths2, -1);
     advance(&paths2, &id2).await;
     let r2 = read(&paths2, &id2).unwrap();
@@ -280,8 +274,7 @@ async fn a_deadline_during_a_send_is_delivery_unknown_not_unsent() {
 
 #[tokio::test]
 async fn an_admitted_record_waits_for_a_live_launcher() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("root");
     let (id, _) = sending(&paths, 300);
     let mut r = read(&paths, &id).unwrap();
     r.phase = "admitted".into();
@@ -322,8 +315,7 @@ fn commit(paths: &Paths, id: &str) {
 /// brief; with no receipt, or another request's under the same id, the refusal removes both.
 #[test]
 fn a_refused_admission_keeps_a_committed_launch() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("root");
     let kept =
         |id: &str| file(&paths, id).unwrap().exists() && brief_file(&paths, id).unwrap().exists();
     let refuse = |id: &str, code: &str| refused(&paths, id, anyhow::anyhow!("{code}"));

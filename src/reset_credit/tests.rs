@@ -35,8 +35,7 @@ fn summary_and_outcomes_parse() {
 
 #[test]
 fn retry_reuses_the_record_and_key_and_refuses_another_target() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     let id = uuid::Uuid::new_v4().to_string();
     let mut r = admit(&paths, ProviderId::Codex, "codex:a", None, &id, "v").unwrap();
     assert_eq!((r.phase.as_str(), r.attempts), ("requesting", 1));

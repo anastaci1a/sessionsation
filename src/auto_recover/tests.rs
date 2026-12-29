@@ -46,8 +46,7 @@ trait Tap: Sized {
 impl Tap for Record {}
 
 fn fixture() -> (tempfile::TempDir, Paths, Session) {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("state"))).unwrap();
+    let (dir, paths) = crate::paths::tests::test_paths("state");
     let conversation = uuid::Uuid::new_v4().to_string();
     let s = catalog::record_launch(&paths, "a", &conversation, "work", None).unwrap();
     (dir, paths, s)

@@ -139,8 +139,7 @@ fn peer_record(id: &str, allowed: bool, written: bool) -> Record {
 
 #[test]
 fn an_unsent_native_request_becomes_terminal_input_exactly_once() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("root"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("root");
     private_dir(&dir(&paths)).unwrap();
     let (a, b, c) = (
         uuid::Uuid::new_v4().to_string(),

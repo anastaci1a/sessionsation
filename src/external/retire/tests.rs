@@ -33,8 +33,7 @@ fn caller(owner: (u32, u64)) -> Caller<'static> {
 }
 impl Stops {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+        let (tmp, paths) = crate::paths::tests::test_paths("state");
         Stops {
             _tmp: tmp,
             paths,

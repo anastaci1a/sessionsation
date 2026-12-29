@@ -11,8 +11,7 @@ fn legacy_and_new(root: &Path) -> (PathBuf, PathBuf) {
 /// `layout migrate`) is owned by the migrated home, and the other way round.
 #[test]
 fn owner_matches_across_legacy_symlink_and_new_home() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let (legacy, new) = legacy_and_new(&paths.root);
     let thread = uuid::Uuid::new_v4().to_string();
     update(&paths, &thread, |r| r.owner = Some(legacy.clone())).unwrap();
@@ -31,8 +30,7 @@ fn owner_matches_across_legacy_symlink_and_new_home() {
 /// left at the legacy path; the recorded binding must still be returned.
 #[test]
 fn recorded_bindings_survive_a_stale_legacy_owner() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let (legacy, new) = legacy_and_new(&paths.root);
     let thread = uuid::Uuid::new_v4().to_string();
     update(&paths, &thread, |r| r.owner = Some(legacy.clone())).unwrap();

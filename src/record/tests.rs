@@ -10,8 +10,7 @@ use serde_json::{Value, json};
 const ID: &str = "0b6f8e47-3f1c-4c55-9d1a-7f3e2a1b9c10";
 
 fn root() -> (tempfile::TempDir, Paths) {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (tmp, paths) = crate::paths::tests::test_paths("state");
     (tmp, paths)
 }
 

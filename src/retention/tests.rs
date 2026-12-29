@@ -98,8 +98,7 @@ fn retention_removes_only_old_final_history_and_rotates_logs() {
 
 #[test]
 fn an_invalid_config_is_reported_and_the_defaults_used() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     let ok = run(&paths, true).unwrap();
     assert_eq!(ok["config_error"], Value::Null);
     assert_eq!(ok["policy"]["receipt_unknown_horizon_days"], 90);

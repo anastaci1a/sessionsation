@@ -1,8 +1,7 @@
 use super::super::*;
 #[tokio::test]
 async fn probe_reports_a_recorded_gemini_auth_failure_despite_present_credentials() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     let home = paths.root.join("accounts/gemini/g1");
     std::fs::create_dir_all(home.join(".gemini")).unwrap();
     std::fs::write(home.join(".gemini/oauth_creds.json"), b"{}").unwrap();

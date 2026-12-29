@@ -26,8 +26,7 @@ fn queued(paths: &Paths, phase_name: &str, detail: &str) -> Value {
 
 #[tokio::test]
 async fn wait_reports_failure_success_and_timeout() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let bound = std::time::Duration::from_millis(300);
     let failed = queued(
         &paths,

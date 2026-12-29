@@ -21,8 +21,7 @@ fn tab_labels_with_the_pane_space_prefix_read_as_the_bare_name() {
 }
 #[test]
 fn host_observations_set_but_never_clear_a_space() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let s = record_launch(&p, "fixture", "t1", "LEAD", None).unwrap();
     // First observation of a Space: recorded without a new generation.
     apply(
@@ -70,8 +69,7 @@ fn host_labels_are_identity_mapped_and_not_generated_from_titles() {
 }
 #[test]
 fn host_duplicates_remain_labels_and_unchanged_reads_do_not_change_generation() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let a = record_launch(
         &p,
         "fixture",
@@ -125,8 +123,7 @@ fn host_duplicates_remain_labels_and_unchanged_reads_do_not_change_generation() 
 }
 #[test]
 fn observed_labels_survive_exit_but_stale_observations_never_undo_a_rename() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let s = record_launch(
         &p,
         "fixture",
@@ -158,8 +155,7 @@ fn claude_session(p: &Paths, label: &str, attachment: Option<Attachment>) -> Ses
 }
 #[test]
 fn claude_host_labels_use_the_codex_observation_rules() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let a = claude_session(&p, "one", None);
     let b = record_launch(
         &p,
@@ -229,8 +225,7 @@ fn claude_host_labels_use_the_codex_observation_rules() {
 }
 #[test]
 fn claude_sessions_are_live_only_through_their_exact_verified_attachment() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let pid = std::process::id();
     let (_, start) = crate::provider::claude::proc_start(pid).unwrap();
     let attach = |start| Attachment {
@@ -258,8 +253,7 @@ fn claude_sessions_are_live_only_through_their_exact_verified_attachment() {
 }
 #[test]
 fn gemini_labels_and_liveness_follow_the_native_provider_rules() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("data");
     let pid = std::process::id();
     let (_, start) = crate::provider::claude::proc_start(pid).unwrap();
     let attach = |start| Attachment {

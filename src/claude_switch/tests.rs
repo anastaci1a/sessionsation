@@ -77,8 +77,7 @@ fn fixture() -> Fixture {
 }
 /// `shared`: managed homes linked to the shared store before the conversation is written.
 fn fixture_with(shared: bool) -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("root"))).unwrap();
+    let (dir, paths) = crate::paths::tests::test_paths("root");
     let (a, b) = if shared {
         let home = |n| crate::layout::target_home(&paths.root, ProviderId::Claude, n);
         (home("a"), home("b"))

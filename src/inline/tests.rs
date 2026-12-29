@@ -50,8 +50,7 @@ fn receipt(conversation: &str, phase: &str, detail: Option<&str>) -> resume::Rec
 
 #[test]
 fn a_resume_that_never_attached_settles_failed_and_unblocks_the_session() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let conversation = uuid::Uuid::new_v4().to_string();
     let mut r = receipt(&conversation, "starting_provider", None);
     let id = r.request.request_id.clone();
@@ -69,8 +68,7 @@ fn a_resume_that_never_attached_settles_failed_and_unblocks_the_session() {
 
 #[test]
 fn a_legacy_uncertain_never_attached_resume_settles_failed_but_other_uncertain_stays() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let conversation = uuid::Uuid::new_v4().to_string();
     let mut legacy = receipt(&conversation, "uncertain", Some(NEVER_ATTACHED_LEGACY));
     let mut other = receipt(

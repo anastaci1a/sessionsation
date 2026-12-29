@@ -4,8 +4,7 @@ use super::super::*;
 
 #[tokio::test]
 async fn state_and_events_return_one_cut() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     let full = state_filtered(&paths, ArchiveFilter::Active).await.unwrap();
     let cut = &full["cut"];
     assert!(

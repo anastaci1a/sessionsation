@@ -2,8 +2,7 @@ use super::*;
 use crate::{model::Window, paths::Paths};
 
 fn fixture() -> (tempfile::TempDir, Paths, Store, BTreeMap<String, Account>) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(temp.path().join("data"))).unwrap();
+    let (temp, paths) = crate::paths::tests::test_paths("data");
     let store = Store::open(&paths).unwrap();
     let mut account = Account::new("personal".into(), "fixture".into());
     account.usage = Usage {

@@ -18,8 +18,7 @@ fn receipt_for(paths: &Paths, session: &str, conversation: &str, phase: &str, ag
 }
 #[tokio::test]
 async fn abandon_releases_uncertain_reservation_without_sending_anything() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("state");
     let session = uuid::Uuid::new_v4().to_string();
     let id = receipt_for(&p, &session, "conv-1", "uncertain", 0);
     assert!(
@@ -49,8 +48,7 @@ async fn abandon_releases_uncertain_reservation_without_sending_anything() {
 }
 #[tokio::test]
 async fn abandon_refuses_fresh_in_flight_operations_and_active_workers() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("state");
     let session = uuid::Uuid::new_v4().to_string();
     let fresh = receipt_for(&p, &session, "conv-2", "dispatching", 0);
     assert_eq!(
@@ -72,8 +70,7 @@ async fn abandon_refuses_fresh_in_flight_operations_and_active_workers() {
 }
 #[tokio::test]
 async fn abandon_refuses_while_the_session_process_is_live() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("state");
     let stat = fs::read_to_string("/proc/self/stat").unwrap();
     let start: u64 = stat
         .rsplit_once(')')

@@ -203,8 +203,7 @@ fn only_a_reused_recorded_pane_is_renamed() {
 
 #[test]
 fn a_claim_excludes_other_owners_until_it_expires() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     assert!(claim(&paths, "herdr/s/w1:p1", "a"));
     assert!(claim(&paths, "herdr/s/w1:p1", "a"), "the same owner again");
     assert!(!claim(&paths, "herdr/s/w1:p1", "b"));
@@ -218,8 +217,7 @@ fn a_claim_excludes_other_owners_until_it_expires() {
 
 #[test]
 fn the_setting_turns_reuse_off() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("data"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("data");
     assert!(enabled(&paths));
     let config = crate::config::Config {
         reuse_idle_tabs: false,

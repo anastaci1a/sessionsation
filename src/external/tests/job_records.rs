@@ -7,8 +7,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/hand
 /// Move, account switch, restart, terminate, relocation and pause journals in several phases.
 #[test]
 fn base_handoff_journals_resave_byte_for_byte() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let mut all: Vec<_> = fs::read_dir(FIXTURES)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -58,8 +57,7 @@ fn base_handoff_journals_resave_byte_for_byte() {
 /// A journal from before `kind` and most optional fields loads with the base defaults.
 #[test]
 fn a_legacy_handoff_journal_loads_with_the_base_defaults() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let legacy = json!({"id":"l1","source":{"pane":"%3","tmux_session":"s","pid":7,"cwd":"/w",
         "thread_id":"t","rollout":"/r.jsonl","home":"/h","binary":"codex","resume_options":[]},
         "target":"work","phase":"failed","detail":"The move worker stopped."});
@@ -84,8 +82,7 @@ fn queued(paths: &Paths, id: &str, kind: &str, created_at: i64) {
 /// a free lock still never replays a job that already left `queued`.
 #[tokio::test]
 async fn a_handoff_job_has_one_worker_at_a_time() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     for kind in ["account", "terminate", "pause", "restart", "directory"] {
         let id = format!("one-{kind}");
         queued(&paths, &id, kind, daemon::now() - 60);
@@ -122,8 +119,7 @@ fn load(paths: &Paths, id: &str) -> Job {
 /// after the 10 s start grace, and only then may recover take it; a young one stays as it is.
 #[tokio::test]
 async fn an_unfinished_job_settles_only_after_its_worker_died_and_the_grace() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     for kind in ["account", "terminate", "pause"] {
         let (young, old) = (format!("young-{kind}"), format!("old-{kind}"));
         queued(&paths, &young, kind, daemon::now());
@@ -154,8 +150,7 @@ async fn an_unfinished_job_settles_only_after_its_worker_died_and_the_grace() {
 /// accepted at once (a young account switch is still refused).
 #[tokio::test]
 async fn a_young_relocation_with_a_dead_worker_is_recovered_without_the_grace() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let mut job: Job = serde_json::from_slice(
         &fs::read(Path::new(FIXTURES).join("relocation-copying.json")).unwrap(),
     )
@@ -187,8 +182,7 @@ async fn a_young_relocation_with_a_dead_worker_is_recovered_without_the_grace() 
 /// would have; a young job and one past `queued` are left alone (the latter is recover's).
 #[test]
 fn the_sweep_fails_a_queued_job_its_worker_left() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let old = daemon::now() - 60;
     for (id, at) in [("left", old), ("young", daemon::now()), ("waiting", old)] {
         queued(&paths, id, "terminate", at);
@@ -233,16 +227,14 @@ fn failed_not_started(paths: &Paths, id: &str) {
 #[test]
 fn the_sweep_starts_only_the_newest_young_unstarted_job_alone_on_its_conversation() {
     let now = daemon::now();
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     queued(&paths, "older", "terminate", now - 40);
     queued(&paths, "newer", "terminate", now - 20);
     assert_eq!(sweep(&paths), ["newer"]);
     failed_not_started(&paths, "older");
     assert_eq!(load(&paths, "newer").phase, "queued");
 
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     queued(&paths, "pending", "terminate", now);
     queued(&paths, "beside", "terminate", now - 30);
     assert!(sweep(&paths).is_empty());
@@ -250,8 +242,7 @@ fn the_sweep_starts_only_the_newest_young_unstarted_job_alone_on_its_conversatio
     assert_eq!(load(&paths, "pending").phase, "queued");
 
     for (kind, created, expires) in [("account", now - 200, 0), ("terminate", now - 60, now - 1)] {
-        let d = tempfile::tempdir().unwrap();
-        let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+        let (_d, paths) = crate::paths::tests::test_paths("state");
         queued(&paths, "late", kind, created);
         let mut job = load(&paths, "late");
         job.expires_at = expires;
@@ -266,8 +257,7 @@ fn the_sweep_starts_only_the_newest_young_unstarted_job_alone_on_its_conversatio
 /// and a cancel is left for it to read.
 #[tokio::test]
 async fn a_slow_live_worker_is_left_alone_by_the_sweep_the_enqueue_and_cancel() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     queued(&paths, "slow", "terminate", daemon::now() - 30);
     let mut worker = std::process::Command::new("sh")
         .args(["-c", "read x", "handoff-worker", "--job", "slow"])
@@ -306,8 +296,7 @@ async fn a_slow_live_worker_is_left_alone_by_the_sweep_the_enqueue_and_cancel() 
 fn a_dead_worker_past_queued_is_failed_or_named_for_recover() {
     let now = daemon::now();
     let setup = |id: &str, created: i64, archived: bool| {
-        let d = tempfile::tempdir().unwrap();
-        let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+        let (d, paths) = crate::paths::tests::test_paths("state");
         queued(&paths, id, "terminate", created);
         let mut job = load(&paths, id);
         (job.phase, job.source_archived) = ("waiting_for_idle".into(), archived);
@@ -354,8 +343,7 @@ fn a_dead_worker_past_queued_is_failed_or_named_for_recover() {
 /// `api respond ID no` to a non-stop job no worker runs settles it as declined at once.
 #[test]
 fn a_no_to_a_workerless_move_question_settles_it_declined() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     queued(&paths, "ask", "account", daemon::now() - 60);
     let mut job = load(&paths, "ask");
     (job.phase, job.confirmation_seq) = ("awaiting_risk_approval".into(), 1);
@@ -371,8 +359,7 @@ fn a_no_to_a_workerless_move_question_settles_it_declined() {
 /// A no to a workerless question whose job recover must undo is refused before `.response`.
 #[test]
 fn a_no_to_a_job_recover_must_undo_writes_no_response() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     queued(&paths, "ask", "account", daemon::now() - 60);
     let mut job = load(&paths, "ask");
     (job.phase, job.confirmation_seq) = ("awaiting_risk_approval".into(), 1);
@@ -390,8 +377,7 @@ fn a_no_to_a_job_recover_must_undo_writes_no_response() {
 /// Jobs without a conversation id are told apart by pane; a busy `queue.lock` skips the tick.
 #[test]
 fn the_sweep_keys_by_pane_without_a_conversation_and_skips_a_busy_queue_lock() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     for (id, pane) in [("a", "%1"), ("b", "%2")] {
         queued(&paths, id, "terminate", daemon::now() - 20);
         let mut job = load(&paths, id);
@@ -411,8 +397,7 @@ fn the_sweep_keys_by_pane_without_a_conversation_and_skips_a_busy_queue_lock() {
 /// A queued job's worker outlasts a brief probe of its lock (it then runs, here failing).
 #[tokio::test]
 async fn a_worker_retries_past_a_brief_probe_of_its_lock() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     queued(&paths, "probed", "pause", daemon::now());
     let probe = worker_lock(&paths, "probed").unwrap();
     probe.try_lock_exclusive().unwrap();

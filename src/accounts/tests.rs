@@ -29,8 +29,7 @@ fn parallel_metadata_preserves_order_hidden_files_and_symlinks_without_following
 }
 #[tokio::test]
 async fn concurrent_launches_share_membership_but_exclude_removal() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let a = launch_lock(&p, ProviderId::Codex, "test", || {})
         .await
         .unwrap();
@@ -58,8 +57,7 @@ async fn concurrent_launches_share_membership_but_exclude_removal() {
 }
 #[test]
 fn removal_membership_never_erases_or_disables_provider_data() {
-    let d = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, p) = crate::paths::tests::test_paths("state");
     let home = p.account("test").unwrap();
     private_dir(&home).unwrap();
     fs::write(home.join("history.jsonl"), b"recoverable fixture").unwrap();
@@ -76,8 +74,7 @@ fn removal_membership_never_erases_or_disables_provider_data() {
 
 #[tokio::test]
 async fn launch_lock_waits_for_an_account_operation_and_times_out_busy() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("data"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("data");
     // Uncontended: immediate, no wait notice.
     let mut waited = false;
     let free = launch_lock_within(
@@ -152,8 +149,7 @@ async fn launch_lock_waits_for_an_account_operation_and_times_out_busy() {
 
 #[tokio::test]
 async fn worker_lock_waits_for_a_holder_and_times_out_busy() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("data"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("data");
     // A launch holds the shared side; the exclusive worker waits for it.
     let held = launch_lock_within(
         &paths,

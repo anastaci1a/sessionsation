@@ -1,8 +1,7 @@
 use super::super::*;
 #[test]
 fn resolve_overlays_cached_snapshot_facts_with_their_age() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("root"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("root");
     let blank = || json!({"id":"s1","availability":null,"activity":null,"pid":null});
     // No snapshot: everything stays null.
     let mut row = blank();

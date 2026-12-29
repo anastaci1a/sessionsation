@@ -76,8 +76,7 @@ fn stale_bindings_never_contact_a_host_and_remain_recoverable() {
 }
 #[test]
 fn bindings_retain_socket_across_reader_environments_and_process_exit() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (tmp, paths) = crate::paths::tests::test_paths("state");
     let socket = PathBuf::from("/isolated/herdr.sock");
     let mut child = Command::new("sleep")
         .arg("30")

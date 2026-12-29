@@ -32,8 +32,7 @@ fn name_of(s: Option<&catalog::Session>) -> Option<String> {
 
 #[test]
 fn ancestry_hit_wins_over_codex_thread() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("state"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("state");
     let ss = sessions(&paths);
     let claude = ss.iter().find(|s| s.provider == "claude").unwrap();
     let hit = find_session(&ss, 50, table, Some("thread-1".into()), |_| {
@@ -44,8 +43,7 @@ fn ancestry_hit_wins_over_codex_thread() {
 
 #[test]
 fn codex_thread_via_own_env_or_ancestor_after_env_i() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("state"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("state");
     let ss = sessions(&paths);
     let codex = ss
         .iter()
@@ -66,8 +64,7 @@ fn codex_thread_via_own_env_or_ancestor_after_env_i() {
 
 #[test]
 fn unknown_thread_is_unresolved() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("state"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("state");
     let ss = sessions(&paths);
     let chain = |_: u32| Some((1, 1));
     assert!(find_session(&ss, 50, chain, Some("nope".into()), |_| None).is_none());

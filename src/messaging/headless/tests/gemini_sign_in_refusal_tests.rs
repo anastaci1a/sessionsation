@@ -2,8 +2,7 @@ use super::super::*;
 use crate::provider::gemini::auth_failure as failure;
 #[test]
 fn real_unsupported_client_run_is_a_definite_refusal_and_marks_the_account() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     let home = paths.root.join("accounts/gemini/g1");
     std::fs::create_dir_all(home.join(".gemini")).unwrap();
     std::fs::write(home.join(".gemini/oauth_creds.json"), b"{}").unwrap();

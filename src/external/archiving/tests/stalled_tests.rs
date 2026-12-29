@@ -34,8 +34,7 @@ fn age(paths: &Paths, id: &str, seconds: i64) {
 
 #[test]
 fn a_workerless_queued_operation_is_started_once_then_failed() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let o = stalled(&paths, 30);
     let fresh = stalled(&paths, 0);
     let mut recorded = stalled(&paths, 30);
@@ -91,8 +90,7 @@ fn a_workerless_queued_operation_is_started_once_then_failed() {
 
 #[test]
 fn a_held_lock_is_left_alone() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let o = stalled(&paths, 30);
     let lock =
         crate::paths::lock_file(&op_path(&paths, &o.id).unwrap().with_extension("lock")).unwrap();
@@ -106,8 +104,7 @@ fn a_held_lock_is_left_alone() {
 
 #[test]
 fn a_worker_that_cannot_start_leaves_the_record_failed() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let o = stalled(&paths, 0);
     let e = launch_with(&paths, &o, |_| anyhow::bail!("no executable")).unwrap_err();
     assert_eq!(e.to_string(), "no executable");
@@ -130,8 +127,7 @@ fn phase_of(paths: &Paths, id: &str) -> String {
 /// so a client never sees failed and then a run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stall_retry_complete_never_reports_failed_first() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let o = stalled(&paths, 600);
     assert_eq!(
         phase_of(&paths, &o.id),
@@ -177,8 +173,7 @@ async fn stall_retry_complete_never_reports_failed_first() {
 
 #[test]
 fn the_projection_stays_queued_until_the_sweep_writes_failed() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let o = stalled(&paths, 30);
     start_stalled_with(&paths, |_, _| Ok(())).unwrap();
     assert_eq!(phase_of(&paths, &o.id), "queued");
@@ -198,8 +193,7 @@ fn the_projection_stays_queued_until_the_sweep_writes_failed() {
 /// operator abandons it, which frees the session.
 #[test]
 fn a_gone_recorded_worker_is_abandoned_by_the_operator() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let mut o = stalled(&paths, 30);
     o.phase = "checking_history".into();
     o.worker_pid = Some(std::process::id());

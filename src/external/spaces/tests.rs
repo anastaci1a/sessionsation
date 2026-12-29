@@ -132,8 +132,7 @@ fn move_restores_session_label_on_the_new_tab() {
 }
 #[test]
 fn pre_dispatch_crash_releases_only_its_reservation_without_host_rpc() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let mut op = fixture(&paths);
     save(&paths, &mut op, "admitted", "prepared").unwrap();
     assert!(crate::lifecycle::admit(&paths, &op.source.thread_id, None).is_err());
@@ -149,8 +148,7 @@ fn pre_dispatch_crash_releases_only_its_reservation_without_host_rpc() {
 }
 #[test]
 fn worker_refuses_changed_target_before_host_dispatch_and_releases_reservation() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let mut op = fixture(&paths);
     save(&paths, &mut op, "admitted", "prepared").unwrap();
     crate::catalog::rename(&paths, &op.session.id, &op.session.generation(), "Changed").unwrap();
@@ -163,8 +161,7 @@ fn worker_refuses_changed_target_before_host_dispatch_and_releases_reservation()
 
 #[test]
 fn duplicate_workers_never_replay_dispatch_or_terminal_records() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let mut op = fixture(&paths);
     for phase in [
         "dispatching",
@@ -185,8 +182,7 @@ fn duplicate_workers_never_replay_dispatch_or_terminal_records() {
 
 #[tokio::test]
 async fn original_request_is_observation_only_and_changed_payload_never_replays() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let mut op = fixture(&paths);
     save(&paths, &mut op, "dispatching", "unconfirmed").unwrap();
     assert_eq!(
@@ -210,8 +206,7 @@ async fn original_request_is_observation_only_and_changed_payload_never_replays(
 }
 #[test]
 fn saved_location_follows_verified_moves_without_rewriting_launch_receipts() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let mut op = fixture(&paths);
     let id = op.session.id.clone();
     let original = json!({"session":"fixture","socket":op.socket,"workspace_id":"w1","pane_id":"w1:p1","tab_id":"w1:t1"});
@@ -273,8 +268,7 @@ fn saved_location_follows_verified_moves_without_rewriting_launch_receipts() {
 /// Space-move journals written by the 1.72.0 base (shrink-C3) load and re-save byte for byte.
 #[test]
 fn base_space_move_journals_resave_byte_for_byte() {
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/handoff-jobs");
     for phase in ["admitted", "uncertain", "complete"] {
         let bytes = fs::read(format!("{fixtures}/space-move-{phase}.json")).unwrap();
@@ -303,8 +297,7 @@ fn base_space_move_journals_resave_byte_for_byte() {
 #[test]
 fn space_move_refusals_name_the_holder() {
     use serde_json::json;
-    let d = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(d.path().join("state"))).unwrap();
+    let (_d, paths) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let jobs = paths.root.join(crate::layout::HANDOFF_JOBS);
     crate::paths::private_dir(&jobs).unwrap();

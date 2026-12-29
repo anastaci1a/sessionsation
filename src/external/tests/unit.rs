@@ -126,8 +126,7 @@ use crate::model::{Account, State};
 #[test]
 fn codex_threads_and_pane_commands_carry_the_catalog_session_id() {
     // Contract 1.62.0 (SM7).
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("root"))).unwrap();
+    let (tmp, paths) = crate::paths::tests::test_paths("root");
     let thread = "11111111-1111-4111-8111-111111111111";
     let home = tmp.path().join("codex home");
     let options = vec!["--yolo".to_owned()];
@@ -304,8 +303,7 @@ fn moved_session_uses_explicit_flags_then_launch_permissions() {
 
 #[test]
 fn external_home_display_requires_unique_current_enrolled_identity() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (tmp, paths) = crate::paths::tests::test_paths("state");
     let external = tmp.path().join("default-codex");
     private_dir(&external).unwrap();
     let personal = paths.account("personal").unwrap();
@@ -389,8 +387,7 @@ fn external_home_display_requires_unique_current_enrolled_identity() {
 }
 #[test]
 fn inactive_discovery_prefers_longest_consistent_copy() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (tmp, paths) = crate::paths::tests::test_paths("state");
     crate::store::save_config(&paths, &crate::config::Config::default()).unwrap();
     let id = "33333333-3333-4333-8333-333333333333";
     let base = format!(
@@ -499,8 +496,7 @@ fn repeated_handoff_advances_only_from_an_older_prefix() {
 #[test]
 fn codex_pane_commands_carry_the_private_temp_directory() {
     // Contract 1.72.1.
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("root"))).unwrap();
+    let (tmp, paths) = crate::paths::tests::test_paths("root");
     let home = paths.account("work").unwrap();
     let plain = "exec env -u X CODEX_HOME=/h codex".to_owned();
     let dir = paths.root.join("tmp/codex/work");

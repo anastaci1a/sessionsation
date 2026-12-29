@@ -31,8 +31,7 @@ fn pending_stops_are_listed_with_their_expiry_per_session() {
 /// journal scan is not listed: a handoff job's row comes from the `jobs` read alone.
 #[test]
 fn a_handoff_job_journaled_after_the_jobs_read_is_not_listed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     let thread = uuid::Uuid::new_v4().to_string();
     let jobs: Vec<external::Job> = vec![]; // the jobs read, before the pause exists
     let dir = paths.root.join(layout::HANDOFF_JOBS);
@@ -81,8 +80,7 @@ fn a_handoff_job_journaled_after_the_jobs_read_is_not_listed() {
 /// without it by `state --cached` and the disk-full fallback; a stalled row stays.
 #[tokio::test]
 async fn a_1_77_0_snapshot_row_of_a_settled_job_is_dropped_by_every_reader() {
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, paths) = crate::paths::tests::test_paths("state");
     let complete = json!({"id":"done","kind":"stop","phase":"complete","created_at":null,"expires_at":null,
         "unresolved":false,"question":null,"confirmation_seq":null,"resolve":null});
     let stalled = json!({"id":"stalled","kind":"stop","phase":"failed","created_at":1,"expires_at":null,

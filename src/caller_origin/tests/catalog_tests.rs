@@ -21,8 +21,7 @@ fn register(paths: &Paths, pid: u32, start: u64) {
 
 #[test]
 fn a_caller_inside_a_managed_session_is_an_agent() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("state"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("state");
     let me = std::process::id();
     let (_, start) = proc_stat(me).unwrap();
     // No attachments: a plain shell.
@@ -46,8 +45,7 @@ fn a_caller_inside_a_managed_session_is_an_agent() {
 
 #[test]
 fn a_managed_session_caller_ignores_the_component() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("state"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("state");
     let me = std::process::id();
     let (_, start) = proc_stat(me).unwrap();
     // Outside any session: the bare component names the sender.
@@ -85,8 +83,7 @@ fn a_managed_session_caller_ignores_the_component() {
 
 #[test]
 fn a_component_naming_a_catalog_session_falls_back_to_the_prefix() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(dir.path().join("state"))).unwrap();
+    let (_dir, paths) = crate::paths::tests::test_paths("state");
     // Not this process: an outside caller, and a session in another Space.
     let other = catalog::record_provider_launch(
         &paths,

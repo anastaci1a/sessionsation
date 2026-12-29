@@ -16,8 +16,7 @@ fn resume_cwd_requires_absolute_existing_directory() {
 }
 #[test]
 fn attachment_lookup_is_read_only_and_checks_catalog_and_process_epochs() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = Paths::new(Some(tmp.path().join("state"))).unwrap();
+    let (_tmp, p) = crate::paths::tests::test_paths("state");
     let pid = std::process::id();
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
     let epoch: u64 = stat
@@ -286,8 +285,7 @@ fn resume_into_a_space_keeps_the_session_name_as_the_tab_label() {
 }
 #[test]
 fn a_resume_name_is_unique_only_in_the_destination_space() {
-    let t = tempfile::tempdir().unwrap();
-    let paths = Paths::new(Some(t.path().join("root"))).unwrap();
+    let (_t, paths) = crate::paths::tests::test_paths("root");
     let mk = |name: &str, space: &str, conv: &str| {
         let s = catalog::record_launch(&paths, "fixture", conv, name, None).unwrap();
         catalog::set_space(&paths, &s.id, &s.generation(), Some(space)).unwrap()
