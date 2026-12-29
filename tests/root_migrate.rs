@@ -13,28 +13,16 @@
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
 use serde_json::{Value, json};
-use sessionsation::{daemon, paths::Paths};
+use sessionsation::paths::Paths;
 use std::{
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, assert_ok, binary, install, read, wait_daemon};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 struct Fixture {
     tmp: tempfile::TempDir,
     paths: Paths,
@@ -48,9 +36,6 @@ fn key(d: &Path) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
-}
-fn read(p: &Path) -> String {
-    std::fs::read_to_string(p).unwrap_or_default()
 }
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -68,19 +53,11 @@ impl Fixture {
         std::fs::create_dir_all(t.join("user")).unwrap();
         std::os::unix::fs::symlink(t.join("disk/appdata"), t.join("user/appdata")).unwrap();
         std::os::unix::fs::symlink(t.join("disk/live"), t.join("user/live")).unwrap();
-        let install = |name: &str, body: &str| {
-            let path = t.join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
-        let claude = install("fake-claude", include_str!("support/fake-claude.sh"));
-        let codex = install("fake-codex", include_str!("support/fake-codex.sh"));
+        let claude = install(t, "fake-claude", include_str!("support/fake-claude.sh"));
+        let codex = install(t, "fake-codex", include_str!("support/fake-codex.sh"));
         let bin = t.join("fake-bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let herdr = bin.join("herdr");
-        std::fs::write(&herdr, include_str!("support/fake-herdr.sh")).unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+        install(&bin, "herdr", include_str!("support/fake-herdr.sh"));
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let paths = Paths::new(Some(t.join("user/appdata/state"))).unwrap();
         let config = sessionsation::config::Config {
@@ -100,11 +77,7 @@ impl Fixture {
         f.start_daemon().await;
         assert!(f.run(&["shared", "enable"]).status.success());
         let out = f.run(&["account", "add", "--platform", "claude", "a"]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         wait_for("auth status poll", || {
             f.api(&["account", "list"])
                 .as_array()
@@ -122,17 +95,7 @@ impl Fixture {
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while daemon::call(&self.paths, "status", json!({}))
-            .await
-            .is_err()
-        {
-            assert!(
-                Instant::now() < deadline,
-                "fixture supervisor did not start"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_daemon(&self.paths).await;
         self.daemon = Some(daemon);
     }
     fn stop_daemon(&mut self) {
@@ -335,11 +298,7 @@ async fn tier_r_dry_run_migrate_status_gate_second_run_and_rollback() {
 
     // --dry-run: the full plan, nothing written.
     let out = run(args(true));
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     assert!(String::from_utf8_lossy(&out.stderr).contains("# root migrate plan"));
     let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
     let plan = plan.get("result").cloned().unwrap_or(plan);
@@ -406,11 +365,7 @@ async fn tier_r_dry_run_migrate_status_gate_second_run_and_rollback() {
 
     // The real run.
     let out = run(args(false));
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
     let result = result.get("result").cloned().unwrap_or(result);
     assert_eq!(result["state"], "complete", "{result}");
@@ -487,11 +442,7 @@ async fn tier_r_dry_run_migrate_status_gate_second_run_and_rollback() {
     );
     // A second run is a no-op.
     let again = run(args(false));
-    assert!(
-        again.status.success(),
-        "{}",
-        String::from_utf8_lossy(&again.stderr)
-    );
+    assert_ok(&again);
     assert!(String::from_utf8_lossy(&again.stdout).contains("already_active"));
     // The root opens by either spelling as one root; api version reports both.
     let v = f.api(&["version"]);
@@ -646,11 +597,7 @@ async fn tier_s_running_claude_verifies_and_a_fresh_conversation_reverts() {
             "--space",
             "w1",
         ]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let s = f.live_session(id);
@@ -689,11 +636,7 @@ async fn tier_s_running_claude_verifies_and_a_fresh_conversation_reverts() {
         &t.join("bk").to_string_lossy(),
         "--allow-full-copy",
     ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     f.start_daemon().await;
     let status = f.json(&["root", "status"]);
     let row = status["sessions"]
@@ -842,11 +785,7 @@ impl Fixture {
             "--space",
             "w1",
         ]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         wait_for("running", || {
             self.live_session(id)["availability"] == "running"
         });
@@ -934,11 +873,7 @@ async fn tier_s_failures_after_the_move_resume_on_the_old_path_and_a_dead_worker
     }
     f.stop_daemon();
     let out = f.tier_r(None);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     f.start_daemon().await;
     for ((id, native), fault) in ids
         .iter()
@@ -1006,11 +941,7 @@ async fn tier_s_failures_after_the_move_resume_on_the_old_path_and_a_dead_worker
         .env("SESSIONSATION_TEST_FAULT", "exit_after_moved")
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     wait_for("worker death after the move", || {
         let r = f.rec(id);
         r["phase"] == "moved"

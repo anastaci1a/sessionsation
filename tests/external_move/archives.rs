@@ -414,11 +414,7 @@ async fn external_inactive_history_can_archive_and_delete_without_enrollment() {
             .env("TMUX", format!("{},1,0", f.socket))
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     };
     let snapshot = external(&["state"]);

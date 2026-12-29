@@ -7,15 +7,14 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{binary, install};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
 struct Process(std::process::Child);
 impl Drop for Process {
     fn drop(&mut self) {
@@ -63,9 +62,11 @@ fn lines(path: &Path) -> Vec<String> {
 async fn reset_credit_outcomes_idempotency_and_refreshed_usage() {
     use sessionsation::{daemon, paths::Paths, provider::ProviderId};
     let tmp = tempfile::tempdir().unwrap();
-    let fake = tmp.path().join("fake-codex");
-    fs::write(&fake, include_str!("support/fake-codex.sh")).unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = install(
+        tmp.path(),
+        "fake-codex",
+        include_str!("support/fake-codex.sh"),
+    );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
     // Default idle cadence (120 s): after the first poll, only the redemption
     // itself can refresh the cached usage during this test.

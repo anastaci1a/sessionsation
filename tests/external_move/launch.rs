@@ -106,11 +106,7 @@ impl ActualHost {
             .env("XDG_CONFIG_HOME", &self.config)
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         if out.stdout.is_empty() && args.starts_with(&["pane", "run"]) {
             return json!({"admitted":true});
         }
@@ -166,11 +162,7 @@ async fn installed_herdr_space_move_preserves_process_and_recovers_without_repla
     r["space"]["id"] = json!(w1);
     let id = r["request_id"].as_str().unwrap();
     let start = api(&f, &["launch", "start"], Some(&r));
-    assert!(
-        start.status.success(),
-        "{}",
-        String::from_utf8_lossy(&start.stderr)
-    );
+    assert_ok(&start);
     let until = Instant::now() + Duration::from_secs(40);
     let receipt = loop {
         let out = api(&f, &["launch", "status", "--request-id", id], None);
@@ -195,11 +187,7 @@ async fn installed_herdr_space_move_preserves_process_and_recovers_without_repla
     let thread = receipt["conversation_id"].as_str().unwrap();
     let state = |f: &Fixture| -> Value {
         let out = foreign_api(f, &["state"]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         v["result"]["sessions"]
             .as_array()
@@ -247,11 +235,7 @@ async fn installed_herdr_space_move_preserves_process_and_recovers_without_repla
             generation,
         ],
     );
-    assert!(
-        spaces.status.success(),
-        "{}",
-        String::from_utf8_lossy(&spaces.stderr)
-    );
+    assert_ok(&spaces);
     let available: Value = serde_json::from_slice(&spaces.stdout).unwrap();
     assert_eq!(available["result"]["current_space_id"], w1);
     let move_id = uuid::Uuid::new_v4().to_string();
@@ -291,11 +275,7 @@ async fn installed_herdr_space_move_preserves_process_and_recovers_without_repla
     fs::write(&wrapper, format!("#!/bin/sh\nif [ \"$1\" = pane ] && [ \"$2\" = move ]; then\n {} \"$@\" > {} || exit 1\n n=0; while [ -f {} ]; do n=$((n+1)); [ \"$n\" -lt 200 ] || exit 1; sleep 0.05; done\n cat {}\n exit 0\nfi\nexec {} \"$@\"\n", quote(real.trim()), quote(&applied.to_string_lossy()), quote(&hold.to_string_lossy()), quote(&applied.to_string_lossy()), quote(real.trim()))).unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     let moved = foreign_api(&f, &args);
-    assert!(
-        moved.status.success(),
-        "{}",
-        String::from_utf8_lossy(&moved.stderr)
-    );
+    assert_ok(&moved);
     let v: Value = serde_json::from_slice(&moved.stdout).unwrap();
     assert_eq!(v["result"]["phase"], "admitted", "{v}");
     let until = Instant::now() + Duration::from_secs(15);
@@ -411,11 +391,7 @@ async fn installed_herdr_space_move_preserves_process_and_recovers_without_repla
         .success()
     );
     let recovered = foreign_api(&f, &["recover", &second]);
-    assert!(
-        recovered.status.success(),
-        "{}",
-        String::from_utf8_lossy(&recovered.stderr)
-    );
+    assert_ok(&recovered);
     let recovered: Value = serde_json::from_slice(&recovered.stdout).unwrap();
     assert_eq!(recovered["result"]["phase"], "complete", "{recovered}");
     assert_eq!(fs::read_to_string(&count).unwrap().lines().count(), 1);
@@ -461,11 +437,7 @@ async fn installed_herdr_space_move_preserves_process_and_recovers_without_repla
             "codex:work",
         ],
     );
-    assert!(
-        switch.status.success(),
-        "{}",
-        String::from_utf8_lossy(&switch.stderr)
-    );
+    assert_ok(&switch);
     let switch: Value = serde_json::from_slice(&switch.stdout).unwrap();
     f.wait(switch["result"]["id"].as_str().unwrap(), "complete")
         .await;
@@ -487,11 +459,7 @@ async fn installed_herdr_space_move_preserves_process_and_recovers_without_repla
             transferred["generation"].as_str().unwrap(),
         ],
     );
-    assert!(
-        stop.status.success(),
-        "{}",
-        String::from_utf8_lossy(&stop.stderr)
-    );
+    assert_ok(&stop);
     let stop: Value = serde_json::from_slice(&stop.stdout).unwrap();
     f.wait(stop["result"]["id"].as_str().unwrap(), "complete")
         .await;
@@ -524,18 +492,10 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
     r["space"]["id"] = json!(workspace);
     let id = r["request_id"].as_str().unwrap();
     let preview = api_in(&f, &["launch", "validate"], Some(&r), true);
-    assert!(
-        preview.status.success(),
-        "{}",
-        String::from_utf8_lossy(&preview.stderr)
-    );
+    assert_ok(&preview);
     assert!(!f.tmp.path().join("Owned popup").exists());
     let start = api_in(&f, &["launch", "start"], Some(&r), true);
-    assert!(
-        start.status.success(),
-        "{}",
-        String::from_utf8_lossy(&start.stderr)
-    );
+    assert_ok(&start);
     let until = Instant::now() + Duration::from_secs(40);
     let receipt = loop {
         let output = api(&f, &["launch", "status", "--request-id", id], None);
@@ -618,11 +578,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
         ],
         None,
     );
-    assert!(
-        renamed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&renamed.stderr)
-    );
+    assert_ok(&renamed);
     let renamed: Value = serde_json::from_slice(&renamed.stdout).unwrap();
     assert_eq!(renamed["result"]["name"], "Owned popup");
     assert_eq!(
@@ -642,11 +598,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
         ],
         None,
     );
-    assert!(
-        same.status.success(),
-        "{}",
-        String::from_utf8_lossy(&same.stderr)
-    );
+    assert_ok(&same);
     assert_eq!(
         host.call(&["pane", "process-info", "--pane", pane])["process_info"]["foreground_processes"],
         before_name["process_info"]["foreground_processes"]
@@ -671,11 +623,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
     let moved = f.tmp.path().join("moved-root");
     for (destination, files) in [(&changed, false), (&moved, true)] {
         let out = api(&f, &["state"], None);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let state: Value = serde_json::from_slice(&out.stdout).unwrap();
         let selected = state["result"]["sessions"]
             .as_array()
@@ -696,11 +644,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
             args.push("--move-files");
         }
         let out = api(&f, &args, None);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let job: Value = serde_json::from_slice(&out.stdout).unwrap();
         let done = f
             .wait(job["result"]["id"].as_str().unwrap(), "complete")
@@ -782,11 +726,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
     let mut previous_directory = json!(moved);
     for (account, name) in [("personal", "Resumed orig"), ("work", "Transferred")] {
         let output = api(&f, &["state"], None);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert_ok(&output);
         let state: Value = serde_json::from_slice(&output.stdout).unwrap();
         let saved = state["result"]["sessions"]
             .as_array()
@@ -829,11 +769,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
         }
         let request_id = resume["request_id"].as_str().unwrap();
         let preview = api(&f, &["resume-launch", "validate"], Some(&resume));
-        assert!(
-            preview.status.success(),
-            "{}",
-            String::from_utf8_lossy(&preview.stderr)
-        );
+        assert_ok(&preview);
         assert!(
             !destination.exists(),
             "resume validation must not create directories"
@@ -854,11 +790,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
             "stale admission must not create directories"
         );
         let started = api(&f, &["resume-launch", "start"], Some(&resume));
-        assert!(
-            started.status.success(),
-            "{}",
-            String::from_utf8_lossy(&started.stderr)
-        );
+        assert_ok(&started);
         assert!(
             api(&f, &["resume-launch", "start"], Some(&resume))
                 .status
@@ -876,11 +808,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
                 &["resume-launch", "status", "--request-id", request_id],
                 None,
             );
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            assert_ok(&out);
             let out: Value = serde_json::from_slice(&out.stdout).unwrap();
             let r = out["result"].clone();
             if r["phase"] == "running" {
@@ -922,11 +850,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
         assert_eq!(running["name"], name);
         assert_eq!(running["account"], account);
         let foreign = foreign_api(&f, &["state"]);
-        assert!(
-            foreign.status.success(),
-            "{}",
-            String::from_utf8_lossy(&foreign.stderr)
-        );
+        assert_ok(&foreign);
         let foreign: Value = serde_json::from_slice(&foreign.stdout).unwrap();
         let observed = foreign["result"]["sessions"]
             .as_array()
@@ -1000,11 +924,7 @@ async fn installed_herdr_new_tab_handoff_retains_exact_account_and_shell() {
                 running["generation"].as_str().unwrap(),
             ],
         );
-        assert!(
-            stopped.status.success(),
-            "{}",
-            String::from_utf8_lossy(&stopped.stderr)
-        );
+        assert_ok(&stopped);
         let stopped: Value = serde_json::from_slice(&stopped.stdout).unwrap();
         let operation = stopped["result"]["id"].as_str().unwrap();
         let until = Instant::now() + Duration::from_secs(30);
@@ -1150,11 +1070,7 @@ async fn installed_herdr_resumes_preserved_paginated_archive_after_account_delet
         ],
         None,
     );
-    assert!(
-        admitted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&admitted.stderr)
-    );
+    assert_ok(&admitted);
     // Simulate a conversation becoming loaded during slow native pagination.
     // The fresh pre-stop check must retain its metadata server and credentials.
     let until = Instant::now() + Duration::from_secs(15);
@@ -1193,11 +1109,7 @@ async fn installed_herdr_resumes_preserved_paginated_archive_after_account_delet
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let recovered = api(&f, &["recover", &deletion], None);
-    assert!(
-        recovered.status.success(),
-        "{}",
-        String::from_utf8_lossy(&recovered.stderr)
-    );
+    assert_ok(&recovered);
     let until = Instant::now() + Duration::from_secs(15);
     let receipt = loop {
         let r = sessionsation::account_deletion::status(&f.paths, &deletion).unwrap();
@@ -1243,11 +1155,7 @@ async fn installed_herdr_resumes_preserved_paginated_archive_after_account_delet
     let request = uuid::Uuid::new_v4().to_string();
     let resume = json!({"version":1,"request_id":request,"session_id":saved["id"],"expected_generation":saved["generation"],"account_id":"codex:work","name":"Archive kept","host":{"session":"fixture","socket":socket},"space":{"kind":"existing","id":workspace}});
     let out = api(&f, &["resume-launch", "start"], Some(&resume));
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let until = Instant::now() + Duration::from_secs(30);
     let running = loop {
         let out: Value = serde_json::from_slice(
@@ -1337,11 +1245,7 @@ esac
     let r = request(&f, &socket, "Popup name");
     let id = r["request_id"].as_str().unwrap();
     let preview = api(&f, &["launch", "validate"], Some(&r));
-    assert!(
-        preview.status.success(),
-        "{}",
-        String::from_utf8_lossy(&preview.stderr)
-    );
+    assert_ok(&preview);
     assert!(!f.tmp.path().join("Popup name").exists());
     assert!(
         !fs::read_to_string(f.tmp.path().join("host-calls"))
@@ -1349,11 +1253,7 @@ esac
             .contains("tab create")
     );
     let start = api(&f, &["launch", "start"], Some(&r));
-    assert!(
-        start.status.success(),
-        "{}",
-        String::from_utf8_lossy(&start.stderr)
-    );
+    assert_ok(&start);
     assert!(api(&f, &["launch", "start"], Some(&r)).status.success());
     let until = Instant::now() + Duration::from_secs(12);
     let receipt = loop {
@@ -1489,15 +1389,11 @@ async fn installed_herdr_explicit_message_recovery_keeps_context_and_never_repla
         let original_history = fs::read(&history).unwrap();
         let input = json!({"session_id":s["id"],"expected_generation":s["generation"],"host":{"kind":"herdr","session":"fixture","socket":socket,"workspace_id":workspace}});
         let p = api(&f, &["recovery-plan"], Some(&input));
-        assert!(p.status.success(), "{}", String::from_utf8_lossy(&p.stderr));
+        assert_ok(&p);
         let plan = serde_json::from_slice::<Value>(&p.stdout).unwrap()["result"].clone();
         let req = super::recovery::request(&s, mode, None, Some(plan));
         let send = api(&f, &["send"], Some(&req));
-        assert!(
-            send.status.success(),
-            "{}",
-            String::from_utf8_lossy(&send.stderr)
-        );
+        assert_ok(&send);
         let done = super::recovery::receipt(&f, req["message_id"].as_str().unwrap()).await;
         assert_eq!(done["launch"]["phase"], "complete", "{done}");
         assert_eq!(done["launch"]["confirmed"], true, "{done}");
@@ -1575,11 +1471,7 @@ async fn installed_herdr_recovers_idle_error_history_writer_without_external_hel
         let request = uuid::Uuid::new_v4().to_string();
         let resume = json!({"version":1,"request_id":request,"session_id":saved["id"],"expected_generation":saved["generation"],"account_id":format!("codex:{account}"),"name":"Recovered","host":{"session":"fixture","socket":socket},"space":{"kind":"existing","id":space["workspace"]["workspace_id"]},"confirm_unfinished":true});
         let out = api(&f, &["resume-launch", "start"], Some(&resume));
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let until = Instant::now() + Duration::from_secs(25);
         let receipt = loop {
             let out = api(
@@ -1587,11 +1479,7 @@ async fn installed_herdr_recovers_idle_error_history_writer_without_external_hel
                 &["resume-launch", "status", "--request-id", &request],
                 None,
             );
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            assert_ok(&out);
             let result: Value = serde_json::from_slice(&out.stdout).unwrap();
             let r = &result["result"];
             if r["phase"] == "running" {
@@ -1768,11 +1656,7 @@ async fn installed_herdr_space_move_creates_new_space_without_stray_shell_or_rep
             .exists()
     );
     let started = foreign_api(&f, &args);
-    assert!(
-        started.status.success(),
-        "{}",
-        String::from_utf8_lossy(&started.stderr)
-    );
+    assert_ok(&started);
     let done = wait_space_move(&f, &move_id, "complete").await;
     let created = done["created_space"].as_str().unwrap().to_owned();
     assert_eq!(done["pane"]["terminal_id"], terminal);

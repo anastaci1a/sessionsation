@@ -14,6 +14,9 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::assert_ok;
 
 const ROLLOUT: &str = "sessions/2026/10/29/rollout-2026-10-29T09-20-33-01a187d1.jsonl";
 
@@ -585,11 +588,11 @@ fn cli_refuses_a_legacy_root_but_reports_version_and_layout() {
     assert_eq!(v["layout_version"], 1);
     let backup = t.path().join("b");
     let m = run(&["layout", "migrate", "--backup", backup.to_str().unwrap()]);
-    assert!(m.status.success(), "{}", String::from_utf8_lossy(&m.stderr));
+    assert_ok(&m);
     let v: serde_json::Value = serde_json::from_slice(&run(&["layout", "status"]).stdout).unwrap();
     assert_eq!(v["layout_version"], 2);
     let r = run(&["retention", "run", "--dry-run"]);
-    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    assert_ok(&r);
     let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
     assert_eq!(v["dry_run"], true);
     // An older build would find a non-database at the legacy registry path.

@@ -6,28 +6,17 @@
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
 use serde_json::{Value, json};
-use sessionsation::{daemon, paths::Paths};
+use sessionsation::paths::Paths;
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, assert_ok, binary, install, now, read, serve};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 struct Fixture {
     _tmp: tempfile::TempDir,
     paths: Paths,
@@ -121,11 +110,7 @@ impl Fixture {
     }
     fn send_ok(&self, body: &Value) -> Value {
         let out = self.send(body);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     }
     fn send_err(&self, body: &Value) -> String {
@@ -152,22 +137,11 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
-}
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
 async fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    let fake = bin.join("agy");
-    std::fs::write(&fake, include_str!("support/fake-agy.sh")).unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = install(&bin, "agy", include_str!("support/fake-agy.sh"));
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
     let config = sessionsation::config::Config {
         antigravity_binary: fake.to_str().unwrap().into(),
@@ -177,25 +151,7 @@ async fn fixture() -> Fixture {
         ..Default::default()
     };
     sessionsation::store::save_config(&paths, &config).unwrap();
-    let daemon = Process(
-        Command::new(binary())
-            .arg("--data-dir")
-            .arg(&paths.root)
-            .args(["daemon", "serve"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "fixture supervisor did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let daemon = serve(&paths).await;
     let project = tmp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -247,11 +203,7 @@ async fn accounts_enroll_log_in_and_report_unsupported_usage_logout_and_limits()
     assert!(!home.join("fake-agy-calls").exists(), "agy was started");
     // The login runs agy itself in the account environment (fake leaves a token).
     let out = f.run(&["account", "login", "antigravity:fresh"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let calls = read(&home.join("fake-agy-calls"));
     assert!(calls.contains("update=1"), "{calls}");
     assert!(
@@ -1025,9 +977,11 @@ async fn unified_send_types_into_a_live_agy_pane_and_queues_behind_a_busy_turn()
     let (mut f, home) = logged_in().await;
     let herdr = f._tmp.path().join("fake-herdr");
     std::fs::create_dir_all(herdr.join("bin")).unwrap();
-    let script = herdr.join("bin/herdr");
-    std::fs::write(&script, include_str!("support/fake-herdr-agy.py")).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    install(
+        &herdr,
+        "bin/herdr",
+        include_str!("support/fake-herdr-agy.py"),
+    );
     f.herdr = Some(herdr.clone());
     let id = uuid::Uuid::new_v4().to_string();
     f.send_ok(&new_body(&id, "antigravity:life", &f.project, "start"));
@@ -1138,9 +1092,11 @@ async fn typing_golden_herdr_sequences_for_antigravity() {
     let (mut f, home) = logged_in().await;
     let herdr = f._tmp.path().join("fake-herdr");
     std::fs::create_dir_all(herdr.join("bin")).unwrap();
-    let script = herdr.join("bin/herdr");
-    std::fs::write(&script, include_str!("support/fake-herdr-agy.py")).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    install(
+        &herdr,
+        "bin/herdr",
+        include_str!("support/fake-herdr-agy.py"),
+    );
     f.herdr = Some(herdr.clone());
     let id = uuid::Uuid::new_v4().to_string();
     f.send_ok(&new_body(&id, "antigravity:life", &f.project, "start"));

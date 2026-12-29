@@ -15,6 +15,9 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::assert_ok;
 
 const AGENT_UID: u32 = 1500;
 
@@ -632,11 +635,7 @@ fn launch_prep_seeds_the_template_once_and_execs() {
             .unwrap()
     };
     let out = run("first");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "first\n");
     assert_eq!(
         fs::read(home.join(".claude.json")).unwrap(),
@@ -991,11 +990,7 @@ async fn an_agent_cli_is_forwarded_and_attributed_to_its_recorded_session() {
     .await
     .unwrap();
     let (caller, refused, sent) = out;
-    assert!(
-        caller.status.success(),
-        "{}",
-        String::from_utf8_lossy(&caller.stderr)
-    );
+    assert_ok(&caller);
     let v: serde_json::Value =
         serde_json::from_slice::<serde_json::Value>(&caller.stdout).unwrap()["result"].clone();
     assert_eq!(v["sandboxed"], true, "{v}");

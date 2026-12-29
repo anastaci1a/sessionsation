@@ -4,7 +4,10 @@
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
 use sessionsation::{external::hosting::close_pane, paths::Paths};
-use std::{os::unix::fs::PermissionsExt, path::Path};
+use std::path::Path;
+#[path = "support/harness.rs"]
+mod harness;
+use harness::install;
 
 fn calls(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("calls")).unwrap_or_default()
@@ -16,9 +19,7 @@ fn only_an_idle_recorded_herdr_pane_is_closed() {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    let herdr = bin.join("herdr");
-    std::fs::write(&herdr, include_str!("support/fake-herdr.sh")).unwrap();
-    std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+    install(&bin, "herdr", include_str!("support/fake-herdr.sh"));
     let state = tmp.path().join("herdr-state");
     std::fs::create_dir(&state).unwrap();
     unsafe {

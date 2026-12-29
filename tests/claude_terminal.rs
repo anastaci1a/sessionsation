@@ -10,15 +10,14 @@ use serde_json::{Value, json};
 use sessionsation::{daemon, paths::Paths};
 use std::{
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{assert_ok, binary, install, read, wait_daemon};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
@@ -43,9 +42,6 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
-}
 async fn fixture() -> Fixture {
     fixture_with(false).await
 }
@@ -57,22 +53,20 @@ async fn fixture_with(daemon_herdr: bool) -> Fixture {
     std::fs::create_dir(&herdr).unwrap();
     let bin = tmp.path().join("fake-bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let install = |path: PathBuf, body: &str| {
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
     let claude = install(
-        tmp.path().join("fake-claude"),
+        tmp.path(),
+        "fake-claude",
         include_str!("support/fake-claude.sh"),
     );
     install(
-        tmp.path().join("fake-claude-peer.py"),
+        tmp.path(),
+        "fake-claude-peer.py",
         include_str!("support/fake-claude-peer.py"),
     );
-    install(bin.join("herdr"), include_str!("support/fake-herdr-tui.py"));
+    install(&bin, "herdr", include_str!("support/fake-herdr-tui.py"));
     let codex = install(
-        tmp.path().join("fake-codex"),
+        tmp.path(),
+        "fake-codex",
         include_str!("support/fake-codex.sh"),
     );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
@@ -108,14 +102,7 @@ async fn fixture_with(daemon_herdr: bool) -> Fixture {
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "fixture supervisor did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_daemon(&paths).await;
     let project = tmp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -190,11 +177,7 @@ impl Fixture {
     }
     fn send_ok(&self, body: &Value) -> Value {
         let out = self.send(body);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     }
     fn send_err(&self, body: &Value) -> String {
@@ -243,11 +226,7 @@ async fn terminal_input_types_as_the_user_and_keeps_the_draft() {
         .command(&["account", "add", "--platform", "claude", "personal"])
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     wait_for("auth status poll", || {
         f.api(&["account", "list"])[0]["auth_required"] == false
     });

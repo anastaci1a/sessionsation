@@ -9,24 +9,13 @@ use sessionsation::{daemon, paths::Paths};
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, assert_ok, binary, install, kill, read, serve};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 struct Fixture {
     _tmp: tempfile::TempDir,
     paths: Paths,
@@ -93,23 +82,19 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
-fn kill(mut child: Child) {
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGKILL);
-    }
-    child.wait().unwrap();
-}
 
 async fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
-    let install = |name: &str, body: &str| {
-        let path = tmp.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let claude = install("fake-claude", include_str!("support/fake-claude.sh"));
-    let codex = install("fake-codex", include_str!("support/fake-codex.sh"));
+    let claude = install(
+        tmp.path(),
+        "fake-claude",
+        include_str!("support/fake-claude.sh"),
+    );
+    let codex = install(
+        tmp.path(),
+        "fake-codex",
+        include_str!("support/fake-codex.sh"),
+    );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
     let config = sessionsation::config::Config {
         codex_binary: codex.to_str().unwrap().into(),
@@ -117,25 +102,7 @@ async fn fixture() -> Fixture {
         ..Default::default()
     };
     sessionsation::store::save_config(&paths, &config).unwrap();
-    let daemon = Process(
-        Command::new(binary())
-            .arg("--data-dir")
-            .arg(&paths.root)
-            .args(["daemon", "serve"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "fixture supervisor did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let daemon = serve(&paths).await;
     let project = tmp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -145,9 +112,6 @@ async fn fixture() -> Fixture {
         project,
         _daemon: daemon,
     }
-}
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -171,30 +135,18 @@ async fn enrollment_requires_a_platform_and_names_are_unique_per_provider() {
     assert!(!f.paths.root.join("accounts/codex/work").exists());
 
     let add = f.run(&["account", "add", "--platform", "claude", "personal"]);
-    assert!(
-        add.status.success(),
-        "{}",
-        String::from_utf8_lossy(&add.stderr)
-    );
+    assert_ok(&add);
     let home = f.home("personal");
     assert_eq!(
         std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
         0o700
     );
     let add = f.run(&["account", "add", "--platform", "codex", "work"]);
-    assert!(
-        add.status.success(),
-        "{}",
-        String::from_utf8_lossy(&add.stderr)
-    );
+    assert_ok(&add);
     // Names are unique per provider: another provider may reuse a name, the
     // same provider may not, and the error names the existing owner.
     let other = f.run(&["account", "add", "--platform", "codex", "personal"]);
-    assert!(
-        other.status.success(),
-        "{}",
-        String::from_utf8_lossy(&other.stderr)
-    );
+    assert_ok(&other);
     assert!(f.paths.root.join("accounts/codex/personal").exists());
     let clash = f.run(&["account", "add", "--platform", "codex", "personal"]);
     let text = String::from_utf8_lossy(&clash.stderr);
@@ -270,11 +222,7 @@ async fn enrollment_requires_a_platform_and_names_are_unique_per_provider() {
         adopted.to_str().unwrap(),
         "adopted",
     ]);
-    assert!(
-        adopt.status.success(),
-        "{}",
-        String::from_utf8_lossy(&adopt.stderr)
-    );
+    assert_ok(&adopt);
     assert!(!f.home("adopted").exists(), "adopted homes are not copied");
     assert_eq!(read(&adopted.join("marker")), "kept");
     let reuse = f.run(&[
@@ -334,11 +282,7 @@ async fn enrollment_requires_a_platform_and_names_are_unique_per_provider() {
 
     // Interactive login runs the official subscription login with the account env.
     let login = f.run(&["account", "login", "claude:adopted"]);
-    assert!(
-        login.status.success(),
-        "{}",
-        String::from_utf8_lossy(&login.stderr)
-    );
+    assert_ok(&login);
     assert_eq!(
         read(&adopted.join("fake-login-args")).trim(),
         "auth login --claudeai"
@@ -779,11 +723,7 @@ async fn managed_home_prepopulated_by_an_operator_is_registered_without_clobberi
     let migrated = prepare("migrated", 0o700);
     let out = f.run(&["account", "add", "--platform", "claude", "migrated"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     assert!(
         text.contains("registered existing") && text.contains("Auth: logged in"),
         "{text}"
@@ -838,11 +778,7 @@ async fn adopted_home_switches_to_the_managed_home_only_when_every_precondition_
         adopted.to_str().unwrap(),
         "moved",
     ]);
-    assert!(
-        add.status.success(),
-        "{}",
-        String::from_utf8_lossy(&add.stderr)
-    );
+    assert_ok(&add);
     let row = || f.api(&["account", "list", "--platform", "claude"])[0].clone();
     assert!(!row()["config_home"].is_null());
     let events = || -> Vec<String> {
@@ -858,11 +794,7 @@ async fn adopted_home_switches_to_the_managed_home_only_when_every_precondition_
 
     // A codex account is refused with the provider error.
     let add = f.run(&["account", "add", "--platform", "codex", "cx"]);
-    assert!(
-        add.status.success(),
-        "{}",
-        String::from_utf8_lossy(&add.stderr)
-    );
+    assert_ok(&add);
     let codex = f.api_error(&["account", "managed-home", "codex:cx"]);
     assert!(codex.contains("UNSUPPORTED_PROVIDER_OPERATION"), "{codex}");
     let mismatch = f.api_error(&["account", "managed-home", "codex:moved"]);
@@ -978,11 +910,7 @@ async fn adopted_home_switches_to_the_managed_home_only_when_every_precondition_
     // Success through the human CLI; id, name and catalog are unchanged.
     let sessions_before = f.claude_sessions();
     let out = f.run(&["account", "managed-home", "moved"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
         text.contains("\"relocated\": true") && !text.contains("example.invalid"),
@@ -1010,11 +938,7 @@ fn now() -> i64 {
 impl Fixture {
     fn add_logged_in(&self, name: &str) {
         let out = self.run(&["account", "add", "--platform", "claude", name]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let id = format!("claude:{name}");
         wait_for("auth status poll", || {
             self.api(&["account", "list"])
@@ -1066,11 +990,7 @@ impl Fixture {
     }
     fn send_ok(&self, body: &Value) -> Value {
         let out = self.send(body);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     }
     fn send_err(&self, body: &Value) -> String {
@@ -1377,11 +1297,7 @@ async fn fresh_claude_home_returns_the_login_plan_and_refresh_observes_login() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let home = f.home("fresh");
     assert_eq!(
         read(&home.join("fake-login-args")).trim(),
@@ -1576,11 +1492,7 @@ async fn claude_membership_removal_and_local_deletion_match_codex_semantics() {
         adopted.to_str().unwrap(),
         "ext",
     ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let preview = f.api(&["account", "delete", "claude:ext"]);
     assert_eq!(preview["home_disposition"], "left_in_place");
     assert_eq!(preview["deletes_local_credentials"], false);
@@ -1642,11 +1554,7 @@ async fn display_names_rename_any_provider_without_changing_identity() {
     assert_eq!(renamed["display_name"], "Office");
     assert_eq!(renamed["account_id"], "codex:work");
     let out = f.run(&["account", "rename", "claude:personal", "Home-Max"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let codex = row("codex:work");
     assert_eq!(codex["display_name"], "Office");
     assert_eq!(codex["name"], "work");
@@ -1693,11 +1601,7 @@ async fn display_names_rename_any_provider_without_changing_identity() {
         "{table}"
     );
     let out = f.run(&["account", "disable", "Office"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     assert_eq!(row("codex:work")["enabled"], false);
     // Persisted through the supervisor (single writer), with an event.
     let db =
@@ -2056,9 +1960,7 @@ async fn add_to_herdr_attaches_background_sessions_only_and_never_duplicates() {
     let tmp = f.paths.root.parent().unwrap().to_path_buf();
     let bin = tmp.join("fake-bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let herdr = bin.join("herdr");
-    std::fs::write(&herdr, include_str!("support/fake-herdr.sh")).unwrap();
-    std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _herdr = install(&bin, "herdr", include_str!("support/fake-herdr.sh"));
     let state = tmp.join("herdr-state");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let hosted = |args: &[&str]| {
@@ -2306,11 +2208,7 @@ async fn add_to_herdr_attaches_background_sessions_only_and_never_duplicates() {
         read(&home.join("fake-attach")).contains("tmp=,,,\n"),
         "\"none\" sets nothing"
     );
-    assert!(
-        fresh.status.success(),
-        "{}",
-        String::from_utf8_lossy(&fresh.stderr)
-    );
+    assert_ok(&fresh);
     let fresh: Value = serde_json::from_slice(&fresh.stdout).unwrap();
     let fresh = &fresh["result"];
     assert_eq!(fresh["state"], "attached", "{fresh}");
@@ -3424,11 +3322,7 @@ async fn bypass_warning_defaults_to_skip_and_toggles_one_key() {
         "--no-login",
         "personal",
     ]);
-    assert!(
-        add.status.success(),
-        "{}",
-        String::from_utf8_lossy(&add.stderr)
-    );
+    assert_ok(&add);
     let home = f.home("personal");
     // New managed account: default skip, written to settings.json.
     let settings: Value = serde_json::from_str(&read(&home.join("settings.json"))).unwrap();
@@ -3518,11 +3412,7 @@ async fn new_managed_home_gets_default_statusline_but_adopted_and_existing_do_no
         let mut a = vec!["account", "add", "--platform", "claude", "--no-login"];
         a.extend_from_slice(args);
         let out = f.run(&a);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
     };
     let expected =
         json!({"type":"command","command":"bash /mnt/user/appdata/claude/statusline-command.sh"});
@@ -3545,11 +3435,7 @@ async fn new_managed_home_gets_default_statusline_but_adopted_and_existing_do_no
     assert!(!existing.join("settings.json").exists());
     // Empty value disables seeding.
     let set = f.run(&["config", "set", "claude_default_statusline_command", ""]);
-    assert!(
-        set.status.success(),
-        "{}",
-        String::from_utf8_lossy(&set.stderr)
-    );
+    assert_ok(&set);
     add(&["plain"]);
     let settings: Value =
         serde_json::from_str(&read(&f.home("plain").join("settings.json"))).unwrap();
@@ -4651,9 +4537,7 @@ impl FakeHerdr {
         let tmp = f.paths.root.parent().unwrap().to_path_buf();
         let bin = tmp.join("fake-bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let herdr = bin.join("herdr");
-        std::fs::write(&herdr, include_str!("support/fake-herdr.sh")).unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _herdr = install(&bin, "herdr", include_str!("support/fake-herdr.sh"));
         let socket = tmp.join("host.sock");
         Self {
             path: format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),

@@ -7,26 +7,14 @@
 use serde_json::{Value, json};
 use sessionsation::{daemon, paths::Paths, provider::ProviderId};
 use std::{
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Child, Command, Output, Stdio},
-    time::{Duration, Instant},
+    process::{Command, Output, Stdio},
+    time::Duration,
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, assert_ok, binary, install, serve};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 struct Fixture {
     _tmp: tempfile::TempDir,
     paths: Paths,
@@ -84,15 +72,21 @@ impl Fixture {
 
 async fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
-    let install = |name: &str, body: &str| {
-        let path = tmp.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let gemini = install("gemini.js", include_str!("support/fake-gemini.sh"));
-    let claude = install("fake-claude", include_str!("support/fake-claude.sh"));
-    let codex = install("fake-codex", include_str!("support/fake-codex.sh"));
+    let gemini = install(
+        tmp.path(),
+        "gemini.js",
+        include_str!("support/fake-gemini.sh"),
+    );
+    let claude = install(
+        tmp.path(),
+        "fake-claude",
+        include_str!("support/fake-claude.sh"),
+    );
+    let codex = install(
+        tmp.path(),
+        "fake-codex",
+        include_str!("support/fake-codex.sh"),
+    );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
     let config = sessionsation::config::Config {
         codex_binary: codex.to_str().unwrap().into(),
@@ -101,25 +95,7 @@ async fn fixture() -> Fixture {
         ..Default::default()
     };
     sessionsation::store::save_config(&paths, &config).unwrap();
-    let daemon = Process(
-        Command::new(binary())
-            .arg("--data-dir")
-            .arg(&paths.root)
-            .args(["daemon", "serve"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "fixture supervisor did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let daemon = serve(&paths).await;
     Fixture {
         _tmp: tmp,
         paths,
@@ -169,11 +145,7 @@ async fn one_name_can_exist_once_per_provider_and_bare_names_must_be_unambiguous
         "{err}"
     );
     let out = f.run(&["account", "rename", "solo", "Alone"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     assert_eq!(f.row("gemini:solo").unwrap()["display_name"], "Alone");
     // The supervisor itself refuses a bare name that matches two providers.
     let e = daemon::call(&f.paths, "account/disable", json!({"name":"work"}))

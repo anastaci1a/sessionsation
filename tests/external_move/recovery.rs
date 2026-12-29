@@ -81,19 +81,11 @@ async fn explicit_exited_tmux_recovery_preserves_identity_context_and_sends_once
         }
         let input = json!({"session_id":s["id"],"expected_generation":s["generation"],"host":{"kind":"tmux","socket":f.socket,"session":"recovered"}});
         let plan = launch::api(&f, &["recovery-plan"], Some(&input));
-        assert!(
-            plan.status.success(),
-            "{}",
-            String::from_utf8_lossy(&plan.stderr)
-        );
+        assert_ok(&plan);
         let plan: Value = serde_json::from_slice::<Value>(&plan.stdout).unwrap()["result"].clone();
         let req = request(&s, state, stop, Some(plan));
         let submitted = launch::api(&f, &["send"], Some(&req));
-        assert!(
-            submitted.status.success(),
-            "{}",
-            String::from_utf8_lossy(&submitted.stderr)
-        );
+        assert_ok(&submitted);
         // A receipt reader may still own the ledger as the agent finishes
         // launching. Contention must delay the one delivery, not reject it.
         use fs2::FileExt;
@@ -141,11 +133,7 @@ async fn explicit_exited_tmux_recovery_preserves_identity_context_and_sends_once
         assert_eq!(done["provider_conversation_id"], ID);
         assert_eq!(done["session_id"], s["id"]);
         let retry = launch::api(&f, &["send"], Some(&req));
-        assert!(
-            retry.status.success(),
-            "{}",
-            String::from_utf8_lossy(&retry.stderr)
-        );
+        assert_ok(&retry);
         let state = f.invoke(&["api", "state"]);
         let now = state["result"]["sessions"]
             .as_array()
@@ -251,11 +239,7 @@ async fn changed_launch_material_and_queued_work_refuse_before_creating_a_proces
     let s = saved(&f, "completed");
     let input = json!({"session_id":s["id"],"expected_generation":s["generation"],"host":{"kind":"tmux","socket":f.socket,"session":"recovered"}});
     let out = launch::api(&f, &["recovery-plan"], Some(&input));
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let plan = serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone();
     for (field, code) in [
         (
@@ -384,11 +368,7 @@ async fn retained_live_recovery_is_preconditioned_and_lost_ack_is_never_replayed
             ],
             None,
         );
-        assert!(
-            observed.status.success(),
-            "{}",
-            String::from_utf8_lossy(&observed.stderr)
-        );
+        assert_ok(&observed);
         let observed = serde_json::from_slice::<Value>(&observed.stdout).unwrap()["result"].clone();
         assert_eq!(
             observed["actions"]["resume"]["available"], true,
@@ -402,11 +382,7 @@ async fn retained_live_recovery_is_preconditioned_and_lost_ack_is_never_replayed
         let rejected = launch::api(&f, &["send"], Some(&wrong));
         assert!(!rejected.status.success());
         let out = launch::api(&f, &["send"], Some(&r));
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let done = receipt(&f, r["message_id"].as_str().unwrap()).await;
         assert_eq!(done["launch"]["required"], false, "{done}");
         assert_eq!(done["launch"]["phase"], "complete", "{done}");

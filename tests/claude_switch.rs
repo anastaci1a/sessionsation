@@ -7,26 +7,14 @@
 use serde_json::{Value, json};
 use sessionsation::{daemon, paths::Paths};
 use std::{
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, assert_ok, binary, install, read, serve};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 struct Fixture {
     _tmp: tempfile::TempDir,
     paths: Paths,
@@ -80,24 +68,18 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
-#[allow(dead_code)]
-fn kill(mut child: Child) {
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGKILL);
-    }
-    child.wait().unwrap();
-}
-
 async fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
-    let install = |name: &str, body: &str| {
-        let path = tmp.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let claude = install("fake-claude", include_str!("support/fake-claude.sh"));
-    let codex = install("fake-codex", include_str!("support/fake-codex.sh"));
+    let claude = install(
+        tmp.path(),
+        "fake-claude",
+        include_str!("support/fake-claude.sh"),
+    );
+    let codex = install(
+        tmp.path(),
+        "fake-codex",
+        include_str!("support/fake-codex.sh"),
+    );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
     let config = sessionsation::config::Config {
         codex_binary: codex.to_str().unwrap().into(),
@@ -105,25 +87,7 @@ async fn fixture() -> Fixture {
         ..Default::default()
     };
     sessionsation::store::save_config(&paths, &config).unwrap();
-    let daemon = Process(
-        Command::new(binary())
-            .arg("--data-dir")
-            .arg(&paths.root)
-            .args(["daemon", "serve"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "fixture supervisor did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let daemon = serve(&paths).await;
     let project = tmp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -134,17 +98,10 @@ async fn fixture() -> Fixture {
         _daemon: daemon,
     }
 }
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
-}
 impl Fixture {
     fn add_logged_in(&self, name: &str) {
         let out = self.run(&["account", "add", "--platform", "claude", name]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let id = format!("claude:{name}");
         wait_for("auth status poll", || {
             self.api(&["account", "list"])
@@ -192,9 +149,7 @@ impl Setup {
         let tmp = f.paths.root.parent().unwrap().to_path_buf();
         let bin = tmp.join("fake-bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let herdr = bin.join("herdr");
-        std::fs::write(&herdr, include_str!("support/fake-herdr.sh")).unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+        install(&bin, "herdr", include_str!("support/fake-herdr.sh"));
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let herdr_state = tmp.join("herdr-state");
         Self {
@@ -496,11 +451,7 @@ async fn a_running_session_is_stopped_moved_and_resumed_in_its_pane_with_recorde
         "--space",
         "w1",
     ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let running = t.session(&id);
     assert_eq!(running["availability"], "running", "{running}");
     assert_eq!(running["attachment"]["target"], "herdr/fixture/w1:p2");

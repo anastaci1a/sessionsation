@@ -7,10 +7,10 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{assert_ok, binary, install};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
 #[test]
 fn reserved_launcher_is_honestly_gated_and_does_not_start_daemon() {
     let tmp = tempfile::tempdir().unwrap();
@@ -73,11 +73,7 @@ fn missing_data_root_fails_closed_and_only_setup_creates_it() {
         .env("HOME", tmp.path())
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     assert!(root.join("config.json").is_file());
     let unit = std::fs::read_to_string(
         tmp.path()
@@ -109,11 +105,13 @@ impl Drop for Process {
 async fn enrollment_monitoring_and_duplicate_identity_use_isolated_homes() {
     use serde_json::json;
     use sessionsation::{daemon, paths::Paths};
-    use std::os::unix::fs::PermissionsExt;
+
     let tmp = tempfile::tempdir().unwrap();
-    let fake = tmp.path().join("fake-codex");
-    std::fs::write(&fake, include_str!("support/fake-codex.sh")).unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = install(
+        tmp.path(),
+        "fake-codex",
+        include_str!("support/fake-codex.sh"),
+    );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
     let config = sessionsation::config::Config {
         codex_binary: fake.to_str().unwrap().into(),
@@ -195,11 +193,7 @@ async fn enrollment_monitoring_and_duplicate_identity_use_isolated_homes() {
             .args(args)
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     };
     let saved = api(&[
@@ -433,11 +427,7 @@ fn daemon_configuration_singleton_and_status_contract() {
         .args(["config", "set", "balance_increment", "7"])
         .output()
         .unwrap();
-    assert!(
-        changed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&changed.stderr)
-    );
+    assert_ok(&changed);
     let invalid = Command::new(binary())
         .arg("--data-dir")
         .arg(&root)
@@ -460,11 +450,7 @@ fn daemon_configuration_singleton_and_status_contract() {
         .args(["daemon", "stop"])
         .output()
         .unwrap();
-    assert!(
-        stopped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&stopped.stderr)
-    );
+    assert_ok(&stopped);
     let v: Value = serde_json::from_slice(&stopped.stdout).unwrap();
     assert_eq!(v["stopping"], true);
     for _ in 0..100 {
@@ -517,11 +503,7 @@ fn optional_service_setup_preserves_original_switcher_service() {
         .args(["setup", "--systemd"])
         .output()
         .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert_ok(&result);
     assert_eq!(
         std::fs::read_to_string(original).unwrap(),
         "original service"
@@ -534,10 +516,7 @@ fn optional_service_setup_preserves_original_switcher_service() {
 async fn account_delete_is_async_preserves_conversations_and_removes_only_disposable_credentials() {
     use serde_json::json;
     use sessionsation::{catalog, daemon, paths::Paths};
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
+    use std::{fs, os::unix::fs::symlink};
     // Set only to an owned fixture directory to exercise Unraid/FUSE semantics.
     let tmp = if let Some(root) = std::env::var_os("SESSIONSATION_DELETION_TEST_ROOT") {
         fs::create_dir_all(&root).unwrap();
@@ -545,9 +524,11 @@ async fn account_delete_is_async_preserves_conversations_and_removes_only_dispos
     } else {
         tempfile::tempdir().unwrap()
     };
-    let fake = tmp.path().join("fake-codex");
-    fs::write(&fake, include_str!("support/fake-codex.sh")).unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = install(
+        tmp.path(),
+        "fake-codex",
+        include_str!("support/fake-codex.sh"),
+    );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
     sessionsation::store::save_config(
         &paths,
@@ -707,11 +688,7 @@ async fn account_delete_is_async_preserves_conversations_and_removes_only_dispos
         "--confirm",
         "codex:disposable",
     ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(
         run(&[
@@ -909,11 +886,7 @@ fn mutating_operations_refuse_up_front_without_enough_free_disk() {
         .args(["api", "state", "--cached"])
         .output()
         .unwrap();
-    assert!(
-        ok.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ok.stderr)
-    );
+    assert_ok(&ok);
 }
 
 /// Contract 1.67.1: a supervisor autostarted by a client running under `flock` does not keep
@@ -964,11 +937,7 @@ fn an_autostarted_supervisor_does_not_hold_the_clients_flock() {
         .arg(&root)
         .args(["daemon", "stop"])
         .output();
-    assert!(
-        started.status.success(),
-        "{}",
-        String::from_utf8_lossy(&started.stderr)
-    );
+    assert_ok(&started);
     assert!(running_after, "the client did not autostart the supervisor");
     assert!(free, "the supervisor still holds the client's flock");
 }

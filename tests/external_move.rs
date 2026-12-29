@@ -33,6 +33,9 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{assert_ok, binary};
 /// Long enough for two compressed supervisor ticks (5 s each in production).
 fn settle() -> Duration {
     sessionsation::timing::secs(10).max(Duration::from_secs(1))
@@ -40,9 +43,6 @@ fn settle() -> Duration {
 use tokio::net::UnixListener;
 use tokio_tungstenite::tungstenite::Message;
 const ID: &str = "11111111-1111-4111-8111-111111111111";
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
 fn command(root: &Path, socket: &str, args: &[&str]) -> Output {
     Command::new(binary())
         .env("TMUX", format!("{socket},1,0"))
@@ -67,7 +67,7 @@ fn tmux(socket: &str, args: &[&str]) -> String {
         .args(args)
         .output()
         .unwrap();
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_ok(&o);
     String::from_utf8(o.stdout).unwrap().trim().into()
 }
 #[derive(Default)]
@@ -586,7 +586,7 @@ int main(int argc,char**argv){char path[4096];if(argc>3 && strcmp(argv[1],"app-s
             tasks,
         };
         let o = command(&f.paths.root, &f.socket, &["daemon", "start"]);
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_ok(&o);
         f
     }
     fn invoke(&self, args: &[&str]) -> Value {
@@ -1526,11 +1526,7 @@ async fn installed_owner_handoff_preserves_native_agent_and_catalog() {
             .args(args)
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
     };
     legacy(&["daemon", "start"]);
     assert_ne!(
@@ -1799,7 +1795,7 @@ async fn open_and_archive_recovery_use_original_external_home_without_a_turn() {
             .args(args)
             .output()
             .unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_ok(&o);
         serde_json::from_slice::<Value>(&o.stdout).unwrap()
     };
     let saved = invoke(&["sessions", "--all"]);
@@ -1924,11 +1920,7 @@ fi
             .env("RESULT_PATH", f.tmp.path().join("attached"))
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
     };
     menu_run("new", "");
     let mut first = json!({});
@@ -3706,11 +3698,7 @@ async fn opening_live_session_skips_blocked_unrelated_saved_history() {
     .await
     .expect("live open scanned blocked saved history")
     .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_ok(&output);
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["session"]["pane"], pane);
     eprintln!(

@@ -8,35 +8,20 @@
 use serde_json::{Value, json};
 use sessionsation::{daemon, paths::Paths};
 use std::{
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, assert_ok, binary, install, read, wait_daemon};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
 }
 fn kill_pid(pid: i32) {
     unsafe {
@@ -81,14 +66,16 @@ impl Drop for Setup {
 impl Setup {
     async fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let install = |name: &str, body: &str| {
-            let path = tmp.path().join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
-        let claude = install("fake-claude", include_str!("support/fake-claude.sh"));
-        let codex = install("fake-codex", include_str!("support/fake-codex.sh"));
+        let claude = install(
+            tmp.path(),
+            "fake-claude",
+            include_str!("support/fake-claude.sh"),
+        );
+        let codex = install(
+            tmp.path(),
+            "fake-codex",
+            include_str!("support/fake-codex.sh"),
+        );
         let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
         let config = sessionsation::config::Config {
             codex_binary: codex.to_str().unwrap().into(),
@@ -98,9 +85,7 @@ impl Setup {
         sessionsation::store::save_config(&paths, &config).unwrap();
         let bin = tmp.path().join("fake-bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let herdr = bin.join("herdr");
-        std::fs::write(&herdr, include_str!("support/fake-herdr.sh")).unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+        install(&bin, "herdr", include_str!("support/fake-herdr.sh"));
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let herdr_state = tmp.path().join("herdr-state");
         // The test drives every pass itself: the supervisor's own loop is off. It sees the
@@ -119,11 +104,7 @@ impl Setup {
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while daemon::call(&paths, "status", json!({})).await.is_err() {
-            assert!(Instant::now() < deadline, "supervisor did not start");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_daemon(&paths).await;
         let project = std::fs::canonicalize({
             let p = tmp.path().join("project");
             std::fs::create_dir(&p).unwrap();
@@ -256,11 +237,7 @@ impl Setup {
             "--space",
             "w1",
         ]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         // The fake pane starts the session in the background; wait for it to register
         // (the removed three-scan refresh used to hide this race).
         let mut running = self.session(id);
@@ -300,11 +277,7 @@ impl Setup {
     /// One supervisor pass; returns the recoveries it ran.
     fn tick(&self) -> Vec<Value> {
         let out = self.output(&["auto-recover-tick"]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice(&out.stdout).unwrap()
     }
     /// The checks that must pass before a recovery (consecutive not-live checks).
@@ -1199,11 +1172,7 @@ async fn launch_into_same_named_tab(race: bool) {
             .unwrap();
     }
     let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let mut receipt = Value::Null;
     wait_for("launch dispatched into the reused pane", || {
         receipt = t.api(&["launch", "status", "--request-id", &request_id]);

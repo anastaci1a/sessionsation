@@ -11,10 +11,10 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::binary;
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
 /// Kills only the recorded launch-run child if a test fails before it exits.
 struct Process(Option<Child>);
 impl Drop for Process {

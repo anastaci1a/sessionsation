@@ -13,24 +13,13 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, binary, install, wait_daemon};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 fn ok(root: &Path, args: &[&str]) -> Value {
     let out = Command::new(binary())
         .arg("--data-dir")
@@ -58,9 +47,11 @@ impl Fixture {
     /// `idle_poll`: the supervisor's idle cadence; `cache`: the on-demand cache period.
     async fn new(idle_poll: u64, cache: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let codex = tmp.path().join("fake-codex");
-        fs::write(&codex, include_str!("support/fake-codex.sh")).unwrap();
-        fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+        let codex = install(
+            tmp.path(),
+            "fake-codex",
+            include_str!("support/fake-codex.sh"),
+        );
         let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
         sessionsation::store::save_config(
             &paths,
@@ -86,11 +77,7 @@ impl Fixture {
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while daemon::call(&paths, "status", json!({})).await.is_err() {
-            assert!(Instant::now() < deadline, "supervisor did not start");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_daemon(&paths).await;
         Self {
             _tmp: tmp,
             paths,
@@ -258,11 +245,7 @@ async fn the_supervisor_keeps_the_cached_state_fresh_with_no_full_state_caller()
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(Instant::now() < deadline, "supervisor did not start");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_daemon(&paths).await;
     let observed =
         |_: ()| ok(&paths.root, &["state", "--cached"])["snapshot"]["observed_at"].as_i64();
     // The startup snapshot, written by the supervisor.

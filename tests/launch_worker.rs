@@ -11,10 +11,10 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::binary;
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

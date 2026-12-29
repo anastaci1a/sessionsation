@@ -15,10 +15,10 @@ use std::{
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{assert_ok, binary, install, read, wait_daemon};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
@@ -44,32 +44,24 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
-}
 async fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("fake-bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let install = |path: PathBuf, body: &str| {
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
     let fake = install(
-        tmp.path().join("gemini.js"),
+        tmp.path(),
+        "gemini.js",
         include_str!("support/fake-gemini.sh"),
     );
-    install(
-        bin.join("herdr"),
-        include_str!("support/fake-herdr-gemini.py"),
-    );
+    install(&bin, "herdr", include_str!("support/fake-herdr-gemini.py"));
     let codex = install(
-        tmp.path().join("fake-codex"),
+        tmp.path(),
+        "fake-codex",
         include_str!("support/fake-codex.sh"),
     );
     let claude = install(
-        tmp.path().join("fake-claude"),
+        tmp.path(),
+        "fake-claude",
         include_str!("support/fake-claude.sh"),
     );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
@@ -91,14 +83,7 @@ async fn fixture() -> Fixture {
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "fixture supervisor did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_daemon(&paths).await;
     let project = tmp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -179,11 +164,7 @@ impl Fixture {
     }
     fn send_ok(&self, body: &Value) -> Value {
         let out = self.send(body);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     }
     fn send_err(&self, body: &Value) -> String {
@@ -214,11 +195,7 @@ impl Fixture {
     }
     fn steering(&self, flag: &str) -> Value {
         let out = self.run(&["account", "live-steering", "gemini:personal", flag]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice(&out.stdout).unwrap()
     }
     /// The interactive Gemini process running in HERDR pane w1:p1.
@@ -293,11 +270,7 @@ fn the_account_toggle_edits_only_model_steering() {
         "--no-login",
         "personal",
     ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let settings = f.home().join(".gemini/settings.json");
     let seeded: Value = serde_json::from_str(&read(&settings)).unwrap();
     std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o640)).unwrap();
@@ -352,11 +325,7 @@ async fn gemini_terminal_input_submits_queues_and_steers_as_the_user() {
         "--no-login",
         "personal",
     ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let creds = f.home().join(".gemini");
     std::fs::write(creds.join("oauth_creds.json"), "synthetic fixture").unwrap();
     std::fs::write(

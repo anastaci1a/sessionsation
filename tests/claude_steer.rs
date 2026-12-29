@@ -10,26 +10,14 @@ use serde_json::{Value, json};
 use sessionsation::{daemon, paths::Paths};
 use std::{
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, assert_ok, binary, install, read, spawn_daemon, wait_daemon};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 struct Fixture {
     tmp: tempfile::TempDir,
     paths: Paths,
@@ -59,47 +47,28 @@ impl Drop for Fixture {
         }
     }
 }
-fn start_daemon(paths: &Paths) -> Process {
-    Process(
-        Command::new(binary())
-            .arg("--data-dir")
-            .arg(&paths.root)
-            .args(["daemon", "serve"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    )
-}
-async fn wait_daemon(paths: &Paths) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(paths, "status", json!({})).await.is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "fixture supervisor did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
 async fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
-    let install = |name: &str, body: &str| {
-        let path = tmp.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let claude = install("fake-claude", include_str!("support/fake-claude.sh"));
+    let claude = install(
+        tmp.path(),
+        "fake-claude",
+        include_str!("support/fake-claude.sh"),
+    );
     install(
+        tmp.path(),
         "fake-claude-stream.py",
         include_str!("support/fake-claude-stream.py"),
     );
     install(
+        tmp.path(),
         "fake-claude-peer.py",
         include_str!("support/fake-claude-peer.py"),
     );
-    let codex = install("fake-codex", include_str!("support/fake-codex.sh"));
+    let codex = install(
+        tmp.path(),
+        "fake-codex",
+        include_str!("support/fake-codex.sh"),
+    );
     let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
     let config = sessionsation::config::Config {
         codex_binary: codex.to_str().unwrap().into(),
@@ -107,7 +76,7 @@ async fn fixture() -> Fixture {
         ..Default::default()
     };
     sessionsation::store::save_config(&paths, &config).unwrap();
-    let daemon = start_daemon(&paths);
+    let daemon = spawn_daemon(&paths);
     wait_daemon(&paths).await;
     let project = tmp.path().join("project");
     std::fs::create_dir(&project).unwrap();
@@ -170,11 +139,7 @@ impl Fixture {
     }
     fn add_logged_in(&self, name: &str) {
         let out = self.run(&["account", "add", "--platform", "claude", name]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let id = format!("claude:{name}");
         wait_for("auth status poll", || {
             self.api(&["account", "list"])
@@ -211,11 +176,7 @@ impl Fixture {
     }
     fn send_ok(&self, body: &Value) -> Value {
         let out = self.send(body);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     }
     fn send_err(&self, body: &Value) -> String {
@@ -246,9 +207,6 @@ impl Fixture {
 fn body(mode: &str, session: &Value, text: &str) -> Value {
     json!({"api_version":1,"message_id":uuid::Uuid::new_v4().to_string(),"mode":mode,"session_id":session["id"],
         "expected_generation":session["generation"],"text":text,"expires_at":now()+600,"await_reply":true})
-}
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
 }
 /// The fake provider's launch record for this conversation (written after it starts).
 fn launched(home: &Path, conversation: &str) -> Value {
@@ -600,7 +558,7 @@ async fn hosted_sessions_correlate_replies_fold_inputs_and_keep_one_writer() {
     // Supervisor restart: the detached worker is re-adopted, not duplicated.
     let worker = f.hosted_status(&id)["worker"]["pid"].clone();
     drop(f.daemon.take());
-    f.daemon = Some(start_daemon(&f.paths));
+    f.daemon = Some(spawn_daemon(&f.paths));
     wait_daemon(&f.paths).await;
     assert_eq!(f.hosted_status(&id)["worker"]["pid"], worker);
     assert_eq!(f.hosted_status(&id)["worker"]["alive"], true);
@@ -873,11 +831,7 @@ async fn peer_messages_need_opt_in_and_claim_replies_only_with_transcript_proof(
     // Opt in: explicit, preserves other keys, logged as an event.
     std::fs::write(home.join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
     let out = f.run(&["account", "live-steering", "claude:personal", "--enable"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
     let toggled: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(toggled["changed"], true);
     assert_eq!(toggled["live_steering"], true);
@@ -1093,11 +1047,7 @@ async fn hosted_launch_plans_and_terminal_viewer_render_the_event_log() {
     f.send_ok(&m);
     f.settled(m["message_id"].as_str().unwrap());
     let once = f.run(&["view", &id, "--once"]);
-    assert!(
-        once.status.success(),
-        "{}",
-        String::from_utf8_lossy(&once.stderr)
-    );
+    assert_ok(&once);
     let text = String::from_utf8_lossy(&once.stdout);
     assert!(text.contains("== hosted Claude session started"), "{text}");
     assert!(text.contains("> render me"), "{text}");

@@ -625,11 +625,7 @@ async fn codex_resume_launch_of_a_running_session_is_already_running() {
             .write_all(body.to_string().as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     };
     let answer = start();
@@ -829,11 +825,7 @@ async fn codex_discarding_stop_passes_a_pending_plain_stop_of_the_same_session()
             "expected_generation":s["generation"],"mode":"queue","text":"queued fixture input",
             "expires_at":daemon::now()+300});
         let out = super::launch::api(&f, &["send"], Some(&req));
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_ok(&out);
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["result"]["state"], "native_accepted", "{v}");
         ids.push(id);

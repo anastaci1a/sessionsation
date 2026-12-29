@@ -5,32 +5,19 @@
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
 use serde_json::{Value, json};
-use sessionsation::{daemon, paths::Paths};
+use sessionsation::paths::Paths;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    process::{Command, Stdio},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, binary, install, wait_daemon};
 
 const ACCESS: &str = "sk-ant-oat01-FIXTURE-CLI-ACCESS";
 const ORG: &str = "6f1f3d5e-8a52-4b7e-9c1d-2e3f4a5b6c7d";
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 fn api(root: &Path, args: &[&str]) -> (bool, Value) {
     let out = Command::new(binary())
         .arg("--data-dir")
@@ -68,17 +55,20 @@ fn api(root: &Path, args: &[&str]) -> (bool, Value) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_limits_and_reset_credit_through_the_cli() {
     let tmp = tempfile::tempdir().unwrap();
-    let install = |name: &str, body: &str| {
-        let path = tmp.path().join(name);
-        fs::write(&path, body).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let claude = install("fake-claude", include_str!("support/fake-claude.sh"));
-    let codex = install("fake-codex", include_str!("support/fake-codex.sh"));
+    let claude = install(
+        tmp.path(),
+        "fake-claude",
+        include_str!("support/fake-claude.sh"),
+    );
+    let codex = install(
+        tmp.path(),
+        "fake-codex",
+        include_str!("support/fake-codex.sh"),
+    );
     let fake = tmp.path().join("curl-data");
     fs::create_dir(&fake).unwrap();
     let curl = install(
+        tmp.path(),
         "fake-curl",
         &format!(
             r#"#!/bin/sh
@@ -121,11 +111,7 @@ printf '%s\n%s' "$(cat "$d/$k-body" 2>/dev/null)" "$(cat "$d/$k-status" 2>/dev/n
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(Instant::now() < deadline, "supervisor did not start");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_daemon(&paths).await;
     let root = paths.root.clone();
     let (ok, e) = api(&root, &["account", "add", "claude:personal"]);
     assert!(ok, "{e}");

@@ -4,9 +4,8 @@
     clippy::disallowed_methods,
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
-use serde_json::{Value, json};
+use serde_json::Value;
 use sessionsation::{
-    daemon,
     model::{Account, State},
     paths::Paths,
     provider::ProviderId,
@@ -17,6 +16,9 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::wait_daemon;
 
 struct Process(Child);
 impl Drop for Process {
@@ -72,11 +74,7 @@ async fn an_enrolled_gemini_account_is_deletable_and_its_history_is_preserved() 
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while daemon::call(&paths, "status", json!({})).await.is_err() {
-        assert!(Instant::now() < deadline, "supervisor did not start");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_daemon(&paths).await;
     // The provider entry says deletion and removal are supported (and, since 1.70.0, new again).
     let caps = api(&paths, &["capabilities"]);
     let g = caps["providers"]

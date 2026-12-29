@@ -12,31 +12,19 @@ use sessionsation::{daemon, paths::Paths};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
+#[path = "support/harness.rs"]
+mod harness;
+use harness::{Process, binary, install, serve, wait_daemon};
 
 const ACCESS: &str = "sk-ant-oat01-FIXTURE-CYCLE-ACCESS";
 const ORG: &str = "6f1f3d5e-8a52-4b7e-9c1d-2e3f4a5b6c7d";
 const WEEK: i64 = 7 * 86_400;
 const FIVE: i64 = 5 * 3_600;
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_sessionsation")
-}
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.0.id() as i32, libc::SIGKILL);
-            }
-        }
-        let _ = self.0.wait();
-    }
-}
 fn api(root: &Path, args: &[&str]) -> (bool, Value) {
     let out = Command::new(binary())
         .arg("--data-dir")
@@ -141,18 +129,21 @@ struct Claude {
 impl Claude {
     async fn new(meter_seconds: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let install = |name: &str, body: &str| {
-            let path = tmp.path().join(name);
-            fs::write(&path, body).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
-        let claude = install("fake-claude", include_str!("support/fake-claude.sh"));
-        let codex = install("fake-codex", include_str!("support/fake-codex.sh"));
+        let claude = install(
+            tmp.path(),
+            "fake-claude",
+            include_str!("support/fake-claude.sh"),
+        );
+        let codex = install(
+            tmp.path(),
+            "fake-codex",
+            include_str!("support/fake-codex.sh"),
+        );
         let fake = tmp.path().join("curl-data");
         fs::create_dir(&fake).unwrap();
         // After a claim the usage endpoint answers `usage-after-body` (when present).
         let curl = install(
+            tmp.path(),
             "fake-curl",
             &format!(
                 r#"#!/bin/sh
@@ -196,11 +187,7 @@ printf '%s\n%s' "$(cat "$d/$k-body" 2>/dev/null)" "$(cat "$d/$k-status" 2>/dev/n
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while daemon::call(&paths, "status", json!({})).await.is_err() {
-            assert!(Instant::now() < deadline, "supervisor did not start");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_daemon(&paths).await;
         Self {
             _tmp: tmp,
             paths,
@@ -528,9 +515,11 @@ struct Codex {
 impl Codex {
     async fn new(idle_poll: u64) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let codex = tmp.path().join("fake-codex");
-        fs::write(&codex, include_str!("support/fake-codex.sh")).unwrap();
-        fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+        let codex = install(
+            tmp.path(),
+            "fake-codex",
+            include_str!("support/fake-codex.sh"),
+        );
         let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
         sessionsation::store::save_config(
             &paths,
@@ -544,22 +533,7 @@ impl Codex {
             },
         )
         .unwrap();
-        let daemon = Process(
-            Command::new(binary())
-                .arg("--data-dir")
-                .arg(&paths.root)
-                .args(["daemon", "serve"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while daemon::call(&paths, "status", json!({})).await.is_err() {
-            assert!(Instant::now() < deadline, "supervisor did not start");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let daemon = serve(&paths).await;
         daemon::call(&paths, "account/add", json!({"name":"first"}))
             .await
             .unwrap();
