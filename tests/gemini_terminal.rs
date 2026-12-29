@@ -17,7 +17,7 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{assert_ok, binary, install, read, wait_daemon};
+use harness::{api_result, assert_ok, binary, install, read, wait_daemon};
 
 struct Process(Child);
 impl Drop for Process {
@@ -126,13 +126,7 @@ impl Fixture {
     fn api(&self, args: &[&str]) -> Value {
         let mut all = vec!["api"];
         all.extend_from_slice(args);
-        let out = self.run(&all);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        api_result(args, &self.run(&all))
     }
     fn home(&self) -> PathBuf {
         self.paths.root.join("accounts/gemini").join("personal")
@@ -227,12 +221,6 @@ impl Fixture {
 fn body(mode: &str, session: &Value, text: &str) -> Value {
     json!({"api_version":1,"message_id":uuid::Uuid::new_v4().to_string(),"mode":mode,"session_id":session["id"],
         "expected_generation":session["generation"],"text":text,"expires_at":daemon::now()+600})
-}
-fn records(transcript: &Path) -> Vec<Value> {
-    read(transcript)
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
 }
 fn chat_file(home: &Path, native: &str) -> PathBuf {
     find_chat(home, native).unwrap_or_else(|| panic!("no chat for {native}"))
@@ -613,6 +601,7 @@ async fn gemini_terminal_input_submits_queues_and_steers_as_the_user() {
 
 #[path = "support/typing_golden.rs"]
 mod typing_golden;
+use typing_golden::records;
 
 /// Step S8 golden: the exact HERDR command sequence of representative Gemini deliveries
 /// (recorded on main before the typing engine refactor; see `support/typing_golden.rs`).

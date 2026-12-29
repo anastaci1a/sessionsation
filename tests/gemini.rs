@@ -16,7 +16,7 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, assert_ok, binary, install, kill, now, read, serve};
+use harness::{Process, api_result, assert_ok, binary, install, kill, now, read, serve};
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -44,13 +44,7 @@ impl Fixture {
     fn api(&self, args: &[&str]) -> Value {
         let mut all = vec!["api"];
         all.extend_from_slice(args);
-        let out = self.run(&all);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        api_result(args, &self.run(&all))
     }
     fn api_error(&self, args: &[&str]) -> String {
         let mut all = vec!["api"];
@@ -232,10 +226,6 @@ fn find_chat(home: &Path, id: &str) -> PathBuf {
     }
     walk(&home.join(".gemini/tmp"), &suffix, &mut found);
     found.pop().unwrap_or_else(|| panic!("no chat for {id}"))
-}
-fn resume_body(id: &str, session: &Value, text: &str) -> Value {
-    json!({"api_version":1,"message_id":id,"mode":"resume","session_id":session["id"],
-        "expected_generation":session["generation"],"text":text,"expires_at":now()+600})
 }
 async fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
@@ -1821,6 +1811,7 @@ async fn gemini_last_accessed_is_the_last_chat_record_and_null_without_a_source(
 
 #[path = "support/parity_keys.rs"]
 mod parity_keys;
+use parity_keys::resume_body;
 
 const GEMINI_UNSUPPORTED: &str =
     "Gemini CLI no longer supports individual accounts (migrate to Antigravity)";

@@ -212,12 +212,6 @@ fn body(mode: &str, session: &Value, text: &str) -> Value {
     json!({"api_version":1,"message_id":uuid::Uuid::new_v4().to_string(),"mode":mode,"session_id":session["id"],
         "expected_generation":session["generation"],"text":text,"expires_at":daemon::now()+600,"await_reply":true})
 }
-fn records(transcript: &Path) -> Vec<Value> {
-    read(transcript)
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_input_types_as_the_user_and_keeps_the_draft() {
@@ -1399,6 +1393,7 @@ async fn a_failed_provider_check_before_enter_withdraws_the_typed_text() {
 
 #[path = "support/typing_golden.rs"]
 mod typing_golden;
+use typing_golden::records;
 
 /// Step S8 golden: the exact HERDR command sequence of representative Claude deliveries
 /// (recorded on main before the typing engine refactor; see `support/typing_golden.rs`).

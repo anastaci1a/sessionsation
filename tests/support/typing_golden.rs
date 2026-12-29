@@ -136,3 +136,11 @@ impl Golden {
         }
     }
 }
+
+/// The JSON records of a transcript file, skipping lines that do not parse.
+pub fn records(transcript: &Path) -> Vec<Value> {
+    crate::harness::read(transcript)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}

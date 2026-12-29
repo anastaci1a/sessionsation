@@ -114,3 +114,9 @@ pub fn assert_delivery(v: &Value, requested: &str, used: &str, framing: &str, ig
     assert_eq!(v["ignored_options"], serde_json::json!(ignored), "{v}");
     assert_eq!(v["ignored_reason"].is_string(), !ignored.is_empty(), "{v}");
 }
+
+/// The unified `resume` send body for an existing session.
+pub fn resume_body(id: &str, session: &Value, text: &str) -> Value {
+    serde_json::json!({"api_version":1,"message_id":id,"mode":"resume","session_id":session["id"],
+        "expected_generation":session["generation"],"text":text,"expires_at":crate::harness::now()+600})
+}

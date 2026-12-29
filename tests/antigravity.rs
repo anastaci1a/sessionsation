@@ -15,7 +15,7 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, assert_ok, binary, install, now, read, serve};
+use harness::{Process, api_result, assert_ok, binary, install, now, read, serve};
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -58,13 +58,7 @@ impl Fixture {
     fn api(&self, args: &[&str]) -> Value {
         let mut all = vec!["api"];
         all.extend_from_slice(args);
-        let out = self.run(&all);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        api_result(args, &self.run(&all))
     }
     fn api_error(&self, args: &[&str]) -> String {
         let mut all = vec!["api"];
@@ -167,10 +161,6 @@ async fn fixture() -> Fixture {
 fn new_body(id: &str, account: &str, dir: &Path, text: &str) -> Value {
     json!({"api_version":1,"message_id":id,"mode":"new","account_id":account,
         "directory":dir,"text":text,"expires_at":now()+600})
-}
-fn resume_body(id: &str, session: &Value, text: &str) -> Value {
-    json!({"api_version":1,"message_id":id,"mode":"resume","session_id":session["id"],
-        "expected_generation":session["generation"],"text":text,"expires_at":now()+600})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -852,6 +842,7 @@ async fn yolo_starts_pre_trust_the_launch_directory_and_the_setting_turns_it_off
 
 #[path = "support/parity_keys.rs"]
 mod parity_keys;
+use parity_keys::resume_body;
 
 async fn logged_in() -> (Fixture, PathBuf) {
     let f = fixture().await;

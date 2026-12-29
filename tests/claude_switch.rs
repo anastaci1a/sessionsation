@@ -5,49 +5,19 @@
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
 use serde_json::{Value, json};
-use sessionsation::{daemon, paths::Paths};
+use sessionsation::daemon;
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::Output,
     time::{Duration, Instant},
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, assert_ok, binary, install, read, serve};
-
-struct Fixture {
-    _tmp: tempfile::TempDir,
-    paths: Paths,
-    project: PathBuf,
-    _daemon: Process,
-}
+use harness::{assert_ok, install, read};
+#[path = "support/claude_fixture.rs"]
+mod claude_fixture;
+use claude_fixture::{Fixture, fixture};
 impl Fixture {
-    fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(binary());
-        c.arg("--data-dir")
-            .arg(&self.paths.root)
-            .args(args)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env_remove("HERDR_ENV")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .stdin(Stdio::null());
-        c
-    }
-    fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-    fn api(&self, args: &[&str]) -> Value {
-        let mut all = vec!["api"];
-        all.extend_from_slice(args);
-        let out = self.run(&all);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
-    }
     fn claude_sessions(&self) -> Vec<Value> {
         self.api(&["state"])["sessions"]
             .as_array()
@@ -57,45 +27,12 @@ impl Fixture {
             .cloned()
             .collect()
     }
-    fn home(&self, name: &str) -> PathBuf {
-        self.paths.root.join("accounts/claude").join(name)
-    }
 }
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
-    }
-}
-async fn fixture() -> Fixture {
-    let tmp = tempfile::tempdir().unwrap();
-    let claude = install(
-        tmp.path(),
-        "fake-claude",
-        include_str!("support/fake-claude.sh"),
-    );
-    let codex = install(
-        tmp.path(),
-        "fake-codex",
-        include_str!("support/fake-codex.sh"),
-    );
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
-    let config = sessionsation::config::Config {
-        codex_binary: codex.to_str().unwrap().into(),
-        claude_binary: claude.to_str().unwrap().into(),
-        ..Default::default()
-    };
-    sessionsation::store::save_config(&paths, &config).unwrap();
-    let daemon = serve(&paths).await;
-    let project = tmp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    let project = std::fs::canonicalize(project).unwrap();
-    Fixture {
-        _tmp: tmp,
-        paths,
-        project,
-        _daemon: daemon,
     }
 }
 impl Fixture {

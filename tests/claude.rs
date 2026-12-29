@@ -5,7 +5,7 @@
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
 use serde_json::{Value, json};
-use sessionsation::{daemon, paths::Paths};
+use sessionsation::daemon;
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -14,48 +14,12 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, assert_ok, binary, install, kill, read, serve};
+use harness::{Process, assert_ok, binary, install, kill, read};
+#[path = "support/claude_fixture.rs"]
+mod claude_fixture;
+use claude_fixture::{Fixture, fixture};
 
-struct Fixture {
-    _tmp: tempfile::TempDir,
-    paths: Paths,
-    project: PathBuf,
-    _daemon: Process,
-}
 impl Fixture {
-    fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(binary());
-        c.arg("--data-dir")
-            .arg(&self.paths.root)
-            .args(args)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env_remove("HERDR_ENV")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .stdin(Stdio::null());
-        c
-    }
-    fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-    fn api(&self, args: &[&str]) -> Value {
-        let mut all = vec!["api"];
-        all.extend_from_slice(args);
-        let out = self.run(&all);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
-    }
-    fn api_error(&self, args: &[&str]) -> String {
-        let mut all = vec!["api"];
-        all.extend_from_slice(args);
-        let out = self.run(&all);
-        assert!(!out.status.success(), "{args:?} unexpectedly succeeded");
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    }
     fn claude_sessions(&self) -> Vec<Value> {
         self.api(&["state"])["sessions"]
             .as_array()
@@ -65,52 +29,12 @@ impl Fixture {
             .cloned()
             .collect()
     }
-    fn session(&self, id: &str) -> Value {
-        self.claude_sessions()
-            .into_iter()
-            .find(|s| s["id"] == id)
-            .unwrap()
-    }
-    fn home(&self, name: &str) -> PathBuf {
-        self.paths.root.join("accounts/claude").join(name)
-    }
 }
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-async fn fixture() -> Fixture {
-    let tmp = tempfile::tempdir().unwrap();
-    let claude = install(
-        tmp.path(),
-        "fake-claude",
-        include_str!("support/fake-claude.sh"),
-    );
-    let codex = install(
-        tmp.path(),
-        "fake-codex",
-        include_str!("support/fake-codex.sh"),
-    );
-    let paths = Paths::new(Some(tmp.path().join("state"))).unwrap();
-    let config = sessionsation::config::Config {
-        codex_binary: codex.to_str().unwrap().into(),
-        claude_binary: claude.to_str().unwrap().into(),
-        ..Default::default()
-    };
-    sessionsation::store::save_config(&paths, &config).unwrap();
-    let daemon = serve(&paths).await;
-    let project = tmp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    let project = std::fs::canonicalize(project).unwrap();
-    Fixture {
-        _tmp: tmp,
-        paths,
-        project,
-        _daemon: daemon,
     }
 }
 
@@ -1027,10 +951,6 @@ impl Fixture {
         });
         last
     }
-}
-fn resume_body(id: &str, session: &Value, text: &str) -> Value {
-    json!({"api_version":1,"message_id":id,"mode":"resume","session_id":session["id"],
-        "expected_generation":session["generation"],"text":text,"expires_at":now()+600})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4234,6 +4154,7 @@ async fn session_rows_carry_context_and_task_meters_with_sources_or_reasons() {
 
 #[path = "support/parity_keys.rs"]
 mod parity_keys;
+use parity_keys::resume_body;
 
 fn observe(f: &Fixture, s: &Value, history: bool) -> Value {
     let mut args = vec![

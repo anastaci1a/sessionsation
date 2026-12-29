@@ -2,7 +2,7 @@
 //! daemon handle, the fake-provider install and the daemon start-and-wait loop.
 //! Variants (other signals, extra env, other deadlines) stay in the file that needs them.
 #![allow(dead_code)]
-use serde_json::json;
+use serde_json::{Value, json};
 use sessionsation::{daemon, paths::Paths};
 use std::{
     os::unix::fs::PermissionsExt,
@@ -75,4 +75,14 @@ pub async fn serve(paths: &Paths) -> Process {
 #[track_caller]
 pub fn assert_ok(o: &Output) {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+/// The `result` of a successful `api` run, showing only its stderr on failure.
+#[track_caller]
+pub fn api_result(args: &[&str], out: &Output) -> Value {
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
 }

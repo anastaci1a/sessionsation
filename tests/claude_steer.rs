@@ -16,7 +16,7 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, assert_ok, binary, install, read, spawn_daemon, wait_daemon};
+use harness::{Process, api_result, assert_ok, binary, install, read, spawn_daemon, wait_daemon};
 
 struct Fixture {
     tmp: tempfile::TempDir,
@@ -119,13 +119,7 @@ impl Fixture {
     fn api(&self, args: &[&str]) -> Value {
         let mut all = vec!["api"];
         all.extend_from_slice(args);
-        let out = self.run(&all);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        api_result(args, &self.run(&all))
     }
     fn api_error(&self, args: &[&str]) -> String {
         let mut all = vec!["api"];
