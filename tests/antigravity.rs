@@ -15,7 +15,9 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, api_result, assert_ok, binary, install, now, read, serve};
+use harness::{
+    Process, api_result, assert_ok, binary, fake_herdr_locked, install, now, read, serve,
+};
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -982,11 +984,13 @@ async fn unified_send_types_into_a_live_agy_pane_and_queues_behind_a_busy_turn()
     );
     let tui = herdr.join("tui.json");
     let set = |patch: Value| {
-        let mut v: Value = serde_json::from_str(&read(&tui)).unwrap_or(json!({}));
-        for (k, x) in patch.as_object().unwrap() {
-            v[k] = x.clone();
-        }
-        std::fs::write(&tui, v.to_string()).unwrap();
+        fake_herdr_locked(&herdr, || {
+            let mut v: Value = serde_json::from_str(&read(&tui)).unwrap_or(json!({}));
+            for (k, x) in patch.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            std::fs::write(&tui, v.to_string()).unwrap();
+        })
     };
     set(json!({"pane":"w1:p1","pid":child.0.id(),"transcript":log,"status":"idle"}));
     let mut s = Value::Null;
@@ -1102,7 +1106,7 @@ async fn typing_golden_herdr_sequences_for_antigravity() {
         for (k, x) in patch.as_object().unwrap() {
             v[k] = x.clone();
         }
-        std::fs::write(&tui, v.to_string()).unwrap();
+        fake_herdr_locked(&herdr, || std::fs::write(&tui, v.to_string()).unwrap());
     };
     reset(json!({}));
     let mut s = Value::Null;

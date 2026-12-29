@@ -16,7 +16,7 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, api_result, assert_ok, binary, install, read, serve};
+use harness::{Process, api_result, assert_ok, binary, fake_herdr_locked, install, read, serve};
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -140,7 +140,9 @@ impl Fixture {
         serde_json::from_str(&read(&self.herdr.join("tui.json"))).unwrap()
     }
     fn set_tui(&self, v: &Value) {
-        std::fs::write(self.herdr.join("tui.json"), v.to_string()).unwrap();
+        fake_herdr_locked(&self.herdr, || {
+            std::fs::write(self.herdr.join("tui.json"), v.to_string()).unwrap()
+        });
     }
     fn writes(&self) -> Vec<Vec<String>> {
         read(&self.herdr.join("calls"))

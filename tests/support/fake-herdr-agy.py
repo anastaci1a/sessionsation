@@ -20,14 +20,19 @@ queue row (`▸ queued: ... (alt+m to send immediately)`); queued texts are reco
 as a user turn with a reply, when the running turn ends. The other key sends it to the
 running turn at once. Every command is appended to $FAKE_HERDR_DIR/calls as a JSON argv;
 Esc, Ctrl+C, Ctrl+D, Ctrl+K, Ctrl+L, up and down go to $FAKE_HERDR_DIR/forbidden.
+Each call holds $FAKE_HERDR_DIR/lock (flock, as tests patching tui.json do), so concurrent
+calls (one worker's `agent list` while another types) never lose each other's updates.
 """
 import datetime
+import fcntl
 import json
 import os
 import sys
 
 base = os.environ["FAKE_HERDR_DIR"]
 state_file = os.path.join(base, "tui.json")
+_lock = open(os.path.join(base, "lock"), "a")
+fcntl.flock(_lock, fcntl.LOCK_EX)
 args = sys.argv[1:]
 with open(os.path.join(base, "calls"), "a") as f:
     f.write(json.dumps(args) + "\n")

@@ -16,7 +16,7 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, assert_ok, binary, install, read, wait_daemon};
+use harness::{Process, assert_ok, binary, fake_herdr_locked, install, read, wait_daemon};
 
 struct Fixture {
     tmp: tempfile::TempDir,
@@ -166,7 +166,9 @@ impl Fixture {
         serde_json::from_str(&read(&self.herdr.join("tui.json"))).unwrap()
     }
     fn set_tui(&self, v: &Value) {
-        std::fs::write(self.herdr.join("tui.json"), v.to_string()).unwrap();
+        fake_herdr_locked(&self.herdr, || {
+            std::fs::write(self.herdr.join("tui.json"), v.to_string()).unwrap()
+        });
     }
     /// HERDR writes (typed text or keys) recorded by the fake so far.
     fn writes(&self) -> Vec<Vec<String>> {
@@ -766,7 +768,9 @@ async fn live_pane(f: &Fixture) -> (Process, String, Box<dyn Fn(Value) + '_>) {
         for (k, x) in patch.as_object().unwrap() {
             v[k] = x.clone();
         }
-        std::fs::write(f.herdr.join("tui.json"), v.to_string()).unwrap();
+        fake_herdr_locked(&f.herdr, || {
+            std::fs::write(f.herdr.join("tui.json"), v.to_string()).unwrap()
+        });
     };
     reset(json!({}));
     let mut s = Value::Null;

@@ -39,8 +39,10 @@ Every command is appended to $FAKE_HERDR_DIR/calls as a JSON argv; Esc,
 Ctrl+C, Ctrl+D and Ctrl+L are also logged to $FAKE_HERDR_DIR/forbidden.
 Typed text is only accepted without a bracketed-paste wrapper, like the
 real `pane send-text`.
+Each call holds $FAKE_HERDR_DIR/lock, like fake-herdr-agy.py, except while a hold file waits.
 """
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -50,6 +52,8 @@ import uuid
 
 base = os.environ["FAKE_HERDR_DIR"]
 state_file = os.path.join(base, "tui.json")
+_lock = open(os.path.join(base, "lock"), "a")
+fcntl.flock(_lock, fcntl.LOCK_EX)
 args = sys.argv[1:]
 with open(os.path.join(base, "calls"), "a") as f:
     f.write(json.dumps(args) + "\n")
@@ -276,6 +280,8 @@ def hold(name):
     """Block while $FAKE_HERDR_DIR/<name> exists (at most 60 s); True when it held."""
     path = os.path.join(base, name)
     held = os.path.exists(path)
+    if held:
+        fcntl.flock(_lock, fcntl.LOCK_UN)  # neither held call writes state afterwards
     for _ in range(1200):
         if not os.path.exists(path):
             break

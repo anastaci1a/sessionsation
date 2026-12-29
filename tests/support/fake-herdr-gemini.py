@@ -23,8 +23,10 @@ ends) or keeps it as a steering hint (steering on), applied with the next tool
 response or, without one, submitted as its own steering prompt after the turn.
 Every command is appended to $FAKE_HERDR_DIR/calls as a JSON argv; Esc, Ctrl+C,
 Ctrl+D and Ctrl+L are also logged to $FAKE_HERDR_DIR/forbidden.
+Each call holds $FAKE_HERDR_DIR/lock, like fake-herdr-agy.py.
 """
 import datetime
+import fcntl
 import json
 import os
 import sys
@@ -32,6 +34,8 @@ import uuid
 
 base = os.environ["FAKE_HERDR_DIR"]
 state_file = os.path.join(base, "tui.json")
+_lock = open(os.path.join(base, "lock"), "a")
+fcntl.flock(_lock, fcntl.LOCK_EX)
 args = sys.argv[1:]
 with open(os.path.join(base, "calls"), "a") as f:
     f.write(json.dumps(args) + "\n")

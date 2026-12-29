@@ -37,6 +37,14 @@ pub fn install(dir: &Path, name: &str, body: &str) -> PathBuf {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     path
 }
+/// Run `f` holding the lock the fake HERDRs (`support/fake-herdr-*.py`) hold while they change
+/// `<herdr>/tui.json`, so a test's write never races a fake call.
+pub fn fake_herdr_locked<T>(herdr: &Path, f: impl FnOnce() -> T) -> T {
+    use fs2::FileExt;
+    let lock = std::fs::File::create(herdr.join("lock")).unwrap();
+    lock.lock_exclusive().unwrap();
+    f()
+}
 pub fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
