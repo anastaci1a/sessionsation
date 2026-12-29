@@ -544,8 +544,7 @@
   },
   "claude_lifecycle": {
     "restart": {
-      "kind": "restart",
-      "turn_wait_seconds": 1800
+      "kind": "restart"
     },
     "stop": {
       "archived": "already_stopped with archived:true",

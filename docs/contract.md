@@ -1215,19 +1215,18 @@ Every result has the same keys (`capabilities.stop_result`): `id`, `kind`,
 
 `api restart` replaces a Codex terminal client on its selected account, keeping the
 recorded permissions and the account server; Antigravity restart is stop then resume.
-A Claude restart (1.81.18; `--request-id UUID` is its operation id, `--confirm` repeats the
-session id) only journals an `auto_recover` operation of kind `restart` (phases
-`waiting_turn`, `stopping`, then Auto Start's; `restart.ending` gives the subagent and
-background-task meters, null with the reason when unknown). A repeat, or a call while one
-is unfinished, gets that operation; it is refused (`AUTO_RECOVER_UNSUPPORTED`) while the
-supervisor pass is off. The supervisor waits while the session is not idle (not with
-`--now`; after `claude_lifecycle.restart.turn_wait_seconds` it fails, nothing stopped),
-refuses another process (`SESSION_CHANGED`), stops the exact process keeping its pane and resumes
-there with the same permissions (default or yolo, from the stopped process's argv),
-confirmed by a new process. A sandboxed session is refused (stop and resume it). A
-failure after the stop leaves the session stopped with the reason; `api restart` again resumes it.
-A restart is a Claude start, so it may run Claude Code's own transcript cleanup
-(`cleanupPeriodDays`); Sessionsation does not change that setting.
+A Claude restart (1.81.18; `--request-id` is its operation id, `--confirm` the session id) only
+journals an `auto_recover` operation of kind `restart` (phases `stopping`, then Auto Start's;
+`restart.ending` gives the subagent and background-task meters). A repeat, or a call while one
+is unfinished, gets that operation; `AUTO_RECOVER_UNSUPPORTED` while the supervisor pass is
+off. Without `--now` it is refused (`OPERATION_BUSY`, retryable) while a turn, a subagent or a
+question runs: at admission, and at least 3 s later right before the stop (nothing is stopped).
+A session restarting itself is always in a turn: it starts a background shell command (not
+counted) that retries until accepted. The supervisor refuses another process
+(`SESSION_CHANGED`), stops the exact process keeping its pane and resumes there with the same
+permissions (default or yolo), confirmed by a new process. Sandboxed sessions are refused.
+After a failed resume the session stays stopped; `api restart` resumes it. Each restart is a
+Claude start and may run Claude Code's transcript cleanup (`cleanupPeriodDays`), left as set.
 Before typing a command into a reused HERDR shell
 Sessionsation clears the line with `pane send-keys <pane> ctrl+e ctrl+u`; tmux relaunch
 uses `respawn-pane -k`. After a lifecycle command or job the cached snapshots are

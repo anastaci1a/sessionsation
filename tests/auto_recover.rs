@@ -1387,7 +1387,7 @@ impl Setup {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restart_waits_stops_only_the_admitted_process_and_resumes_it_in_the_same_pane() {
+async fn restart_refuses_while_busy_stops_only_the_admitted_process_and_resumes_it() {
     let t = Setup::new().await;
     let (id, native) = t.stopped_session("a");
     let pid = t.live_session(&id);
@@ -1437,29 +1437,35 @@ async fn restart_waits_stops_only_the_admitted_process_and_resumes_it_in_the_sam
         let d = t.tick()[0]["detail"].as_str().unwrap().to_owned();
         d.starts_with(code) && !d.contains("signalled") && !gone(pid)
     };
-    // The row's activity decides the wait, not the registry status: an idle registry older than
-    // the transcript's running tool (busy), then one with no time and a tool without one
-    // (unknown). Nothing is stopped while either lasts.
+    // A turn runs (the fake's busy registry): refused at admission, retryable, nothing journaled.
     let entry = t.home("a").join(format!("sessions/{pid}.json"));
     let registered = read(&entry).replace("\"busy\"", "\"idle\"");
-    let slug = t.project.to_string_lossy().replace('/', "-");
-    let transcript = t.home("a").join(format!("projects/{slug}/{native}.jsonl"));
-    let mut reg: Value = serde_json::from_str(&registered).unwrap();
+    let (ops, g, fresh) = (
+        t.api(&["operations"]),
+        t.session(&id)["generation"].clone(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    let busy = [
+        &args[..1],
+        &["--session", &id, "--confirm", &id, "--request-id", &fresh],
+    ]
+    .concat();
+    let e = t.api_error(&[&busy[..], &["--expected-generation", g.as_str().unwrap()]].concat());
+    assert!(
+        e.contains("OPERATION_BUSY: a turn is running") && t.api(&["operations"]) == ops,
+        "{e}"
+    );
+    // Admitted while idle; the second look right before the stop finds a turn: nothing stopped.
+    std::fs::write(&entry, &registered).unwrap();
+    again(false);
+    std::fs::write(&entry, registered.replace("\"idle\"", "\"busy\"")).unwrap();
+    assert!(fails("OPERATION_BUSY"));
+    std::fs::write(&entry, &registered).unwrap();
     let op = again(false);
-    for (updated, at) in [
-        (json!(1), r#""timestamp":"2026-01-01T00:00:01Z","#),
-        (Value::Null, ""),
-    ] {
-        reg["updatedAt"] = updated;
-        std::fs::write(&entry, reg.to_string()).unwrap();
-        let tool = format!(r#"{{"type":"assistant",{at}"message":{{"stop_reason":"tool_use"}}}}"#);
-        std::fs::write(&transcript, read(&transcript) + &tool + "\n").unwrap();
-        assert!(t.tick()[0]["phase"] == "waiting_turn" && !gone(pid));
-    }
     // Another process at the stop: nothing is stopped.
     let file = dir.join(format!("{}.json", op["id"].as_str().unwrap()));
     let mut rec: Value = serde_json::from_str(&read(&file)).unwrap();
-    (rec["phase"], rec["restart"]["process"]) = (json!("stopping"), json!([1, 1]));
+    rec["restart"]["process"] = json!([1, 1]);
     std::fs::write(&file, rec.to_string()).unwrap();
     assert!(fails("SESSION_CHANGED"));
     // The admitted process lives without its registry entry: not "already stopped" (retryable).
@@ -1467,7 +1473,7 @@ async fn restart_waits_stops_only_the_admitted_process_and_resumes_it_in_the_sam
     std::fs::remove_file(&entry).unwrap();
     assert!(fails("STOP_TIMEOUT"));
     std::fs::write(&entry, registered).unwrap();
-    // The turn ended but HERDR is unreachable: stopped, not resumed, the reason recorded.
+    // Idle but HERDR is unreachable: stopped, not resumed, the reason recorded.
     let op = again(false);
     let mut tick = t.command(&["auto-recover-tick"]);
     let out = tick.env("PATH", "/usr/bin:/bin").output().unwrap();
@@ -1481,7 +1487,7 @@ async fn restart_waits_stops_only_the_admitted_process_and_resumes_it_in_the_sam
         "{failed}"
     );
     assert!(gone(pid) && t.session(&id)["availability"] == "stopped");
-    // A retry on the current generation skips the wait and the stop and resumes.
+    // A retry on the current generation skips the stop and resumes.
     again(false);
     assert_eq!(t.tick()[0]["phase"], "complete");
     cleanup(&t, &id);

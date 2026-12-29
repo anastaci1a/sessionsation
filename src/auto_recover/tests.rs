@@ -478,26 +478,26 @@ fn the_first_boot_record_starts_nothing_and_a_new_boot_makes_modes_due_once() {
         st.sessions.insert(s.id.clone(), x);
     })
     .unwrap();
-    detect_boot(&paths, "boot-1").unwrap();
+    detect(&paths, "boot-1", true, false).unwrap();
     assert_eq!(
         all(&paths)[&s.id].boot_due,
         None,
         "first record: not a reboot"
     );
-    detect_boot(&paths, "boot-1").unwrap();
+    detect(&paths, "boot-1", true, false).unwrap();
     assert_eq!(all(&paths)[&s.id].boot_due, None);
-    detect_boot(&paths, "boot-2").unwrap();
+    detect(&paths, "boot-2", true, false).unwrap();
     assert_eq!(all(&paths)[&s.id].boot_due.as_deref(), Some("boot-2"));
     // Started for that boot: a later pass of the same boot does not make it due again.
     update(&paths, &s.id, |x| {
         x.boot_due = None;
         x.boot_started = Some("boot-2".into());
     });
-    detect_boot(&paths, "boot-2").unwrap();
+    detect(&paths, "boot-2", true, false).unwrap();
     assert_eq!(all(&paths)[&s.id].boot_due, None);
     // A disabled session is never due.
     update(&paths, &s.id, |x| x.set_mode(Mode::Disabled));
-    detect_boot(&paths, "boot-3").unwrap();
+    detect(&paths, "boot-3", true, false).unwrap();
     assert_eq!(all(&paths)[&s.id].boot_due, None);
 }
 
@@ -580,11 +580,11 @@ fn the_array_epoch_is_the_user_mount_id_and_only_a_new_mount_makes_a_session_due
     })
     .unwrap();
     // First pass records only; the same epoch (a supervisor restart) starts nothing.
-    detect_array(&paths, "77", false).unwrap();
-    detect_array(&paths, "77", false).unwrap();
+    detect(&paths, "77", false, false).unwrap();
+    detect(&paths, "77", false, false).unwrap();
     assert!(load(&paths).unwrap().sessions[&s.id].array_due.is_none());
     // A new mount on the same boot is an array start: due once.
-    detect_array(&paths, "91", false).unwrap();
+    detect(&paths, "91", false, false).unwrap();
     assert_eq!(
         load(&paths).unwrap().sessions[&s.id].array_due.as_deref(),
         Some("91")
@@ -594,7 +594,7 @@ fn the_array_epoch_is_the_user_mount_id_and_only_a_new_mount_makes_a_session_due
         st.sessions.get_mut(&s.id).unwrap().array_due = None
     })
     .unwrap();
-    detect_array(&paths, "5", true).unwrap();
+    detect(&paths, "5", false, true).unwrap();
     assert!(load(&paths).unwrap().sessions[&s.id].array_due.is_none());
     // Result names.
     let mut r = record(&paths, &s);
@@ -720,7 +720,7 @@ fn auto_recover_journal_is_pinned() {
 }
 
 #[test]
-fn restart_admission_is_locked_a_sandbox_is_refused_and_a_silent_wait_is_stalled() {
+fn restart_admission_is_locked_and_a_sandbox_is_refused() {
     let (_dir, paths, s) = fixture();
     let marks = paths.root.join("agent/sandboxed");
     fs::create_dir_all(&marks).unwrap();
@@ -745,10 +745,22 @@ fn restart_admission_is_locked_a_sandbox_is_refused_and_a_silent_wait_is_stalled
     drop(held);
     let refused = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(refused == [true, true] && Record::list(&paths).unwrap().is_empty());
-    let mut r = super::record(&s, None, None, daemon::now());
-    r.phase = "waiting_turn".into();
-    // What abandon checks: a fresh heartbeat is not stalled, a silent one (no worker) is.
-    assert!(!stalled(&paths, &r));
-    r.updated_at = 0;
-    assert!(stalled(&paths, &r));
+}
+
+#[test]
+fn what_runs_names_subagents_an_open_question_and_a_turn() {
+    for (row, what) in [
+        (
+            json!({"subagents_running":1,"activity":"idle"}),
+            Some("1 subagent(s) running"),
+        ),
+        (
+            json!({"live_activity":{"state":"blocked"}}),
+            Some("waiting for an answer"),
+        ),
+        (json!({"activity":"unknown"}), Some("a turn is running")),
+        (json!({"subagents_running":null,"activity":"idle"}), None),
+    ] {
+        assert_eq!(running(&row).as_deref(), what);
+    }
 }

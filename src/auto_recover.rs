@@ -21,13 +21,13 @@
 //! admitted -> pane_ready -> resuming -> resumed -> complete                (start: no prompting)
 //!    \_ failed (before the resume was dispatched; nothing was started)
 //!    \_ uncertain (after dispatch, or an ambiguous prompt send) -> recover | abandoned
-//! waiting_turn -> stopping -> admitted -> ... -> complete   (Claude `api restart`, see [`restart`])
+//! stopping -> admitted -> ... -> complete   (Claude `api restart`, see [`restart`])
 //! ```
 use crate::{
     catalog::{self, Session},
-    daemon, external,
+    daemon, external, native_activity,
     paths::{Paths, atomic_write, lock_file, private_dir, try_lock_now},
-    provider::{ProviderId, claude, native},
+    provider::{ProviderId, claude, events, native, session_meters},
     record::Journal,
     terminal,
 };
@@ -45,7 +45,6 @@ const MAX_PROMPT_BYTES: usize = 4000;
 /// Present while the supervisor pass is off (contract 1.81.18).
 const MONITOR_OFF: &str = "registry/auto-recover-off";
 const ORDER: &[&str] = &[
-    "waiting_turn",
     "stopping",
     "admitted",
     "pane_ready",
@@ -799,10 +798,7 @@ pub async fn restart(
         Some((pid, _)) => Some(["default", "yolo"][usize::from(yolo(pid))].into()),
         None => last.and_then(|r| r.restart.as_ref()?.permissions.clone()),
     };
-    let mut row =
-        json!({"provider":"claude","availability":o.availability,"active_since":o.active_since});
-    let tasks = crate::provider::events::tasks(paths);
-    crate::provider::session_meters::apply(&mut row, None, tasks.get(&s.conversation_id));
+    let row = quiet(paths, &s, &o, process, now)?;
     let ending = row.as_object().into_iter().flatten();
     let ending = ending.filter(|(k, _)| k.starts_with("subagents") || k.starts_with("background"));
     let pane = pane.or_else(|| last.and_then(|r| r.recorded_pane.clone()));
@@ -810,8 +806,8 @@ pub async fn restart(
         id: request,
         kind: "restart".into(),
         trigger: "restart".into(),
-        phase: "waiting_turn".into(),
-        detail: "Admitted; stopped once its turn ends.".into(),
+        phase: "stopping".into(),
+        detail: "Admitted; stopped by the next supervisor pass.".into(),
         restart: Some(Restart {
             process,
             now,
@@ -1062,12 +1058,7 @@ fn worker_stopped(paths: &Paths, r: &Record) -> bool {
     Record::worker_stopped(paths, &r.id).unwrap_or(false)
 }
 fn stalled(paths: &Paths, r: &Record) -> bool {
-    // A waiting restart saves a heartbeat every pass.
-    let quiet = match r.phase.as_str() {
-        "waiting_turn" => i64::from(MISS_THRESHOLD) * every() as i64,
-        _ => 10,
-    };
-    !is_terminal(r) && daemon::now() - r.updated_at > quiet && worker_stopped(paths, r)
+    !is_terminal(r) && daemon::now() - r.updated_at > 10 && worker_stopped(paths, r)
 }
 fn public_record(paths: &Paths, r: &Record) -> Value {
     let stalled = stalled(paths, r);
@@ -1556,29 +1547,46 @@ async fn dispatch(paths: &Paths, r: &mut Record) -> Result<()> {
 
 const SHELL: Duration = Duration::from_secs(10);
 
-/// A restart's stop: false while the turn runs (unless `--now`); then the stop of the admitted
-/// process keeping the pane (a re-run is `already_stopped`); then the pane shows its shell.
+const QUIET_SECONDS: u64 = 3;
+/// What runs: subagents, an open question, a turn (busy or unknown); background tasks do not.
+fn running(row: &Value) -> Option<String> {
+    Some(match row["subagents_running"].as_u64().unwrap_or(0) {
+        n if n > 0 => format!("{n} subagent(s) running"),
+        _ if row["live_activity"]["state"] == "blocked" => "waiting for an answer".into(),
+        _ if row["activity"] != "idle" => "a turn is running".into(),
+        _ => return None,
+    })
+}
+/// A row's fresh facts (activity, the hooks' subagents); refused unless `now` while one runs.
+fn quiet(
+    paths: &Paths,
+    s: &Session,
+    o: &claude::Observation,
+    process: Proc,
+    now: bool,
+) -> Result<Value> {
+    let home = native::account(paths, ProviderId::Claude, &s.account)?.home;
+    let mut row =
+        json!({"provider":"claude","availability":o.availability,"active_since":o.active_since});
+    session_meters::apply(&mut row, None, events::tasks(paths).get(&s.conversation_id));
+    let at = daemon::now();
+    native_activity::apply(paths, ProviderId::Claude, &home, &mut row, Some(o), at);
+    let mine = process.is_some() && o.pid.zip(o.process_start) == process;
+    if let Some(what) = running(&row).filter(|_| !now && mine && o.availability == "running") {
+        bail!("OPERATION_BUSY: {what}; nothing was stopped");
+    }
+    Ok(row)
+}
+/// A restart's stop: the second look (false until QUIET_SECONDS after admission), the stop of
+/// the admitted process keeping its pane, its shell.
 async fn stop_for_restart(paths: &Paths, r: &mut Record, x: &Restart) -> Result<bool> {
     let s = catalog::find(paths, &r.session_id)?;
-    if r.phase == "waiting_turn" {
-        let (_, o) = crate::api::native_selected(paths, &s.id, &s.generation())?;
-        // The row's own activity (transcript, registry): busy or unknown waits.
-        let home = native::account(paths, ProviderId::Claude, &s.account)?.home;
-        let now = daemon::now();
-        let mut row = json!({"id": s.id, "conversation_id": s.conversation_id});
-        crate::native_activity::apply(paths, ProviderId::Claude, &home, &mut row, Some(&o), now);
-        let mine = o.availability == "running" && o.pid.zip(o.process_start) == x.process;
-        if !x.now && mine && x.process.is_some() && row["activity"] != "idle" {
-            ensure!(
-                now - r.created_at < external::TERMINATE_WAIT_SECONDS,
-                "STOP_TIMEOUT: the turn did not end in {} s; nothing was stopped; the session still runs",
-                external::TERMINATE_WAIT_SECONDS
-            );
-            r.save(paths)?;
-            return Ok(false);
-        }
-        phase(paths, r, "stopping", "Stopping; the pane is kept.")?;
+    let age = daemon::now().saturating_sub(r.created_at) as u64;
+    if !x.now && age < crate::timing::secs(QUIET_SECONDS).as_secs() {
+        return Ok(false);
     }
+    let (_, o) = crate::api::native_selected(paths, &s.id, &s.generation())?;
+    quiet(paths, &s, &o, x.process, x.now)?;
     crate::api::stop_native(paths, &s.id, &s.generation(), true, Some(x.process)).await?;
     phase(paths, r, "admitted", "Stopped; saved until resumed.")?;
     if let Some(pane) = &r.recorded_pane {
@@ -1778,54 +1786,35 @@ fn kernel_log() -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Compare the boot with the persisted one. A different boot makes every session with a
-/// mode that has not been started for it due a boot start; the same boot (a daemon or
-/// supervisor restart) changes nothing; the very first pass only records the boot.
-fn detect_boot(paths: &Paths, current: &str) -> Result<bool> {
+/// A new epoch (host boot, or array start on the same boot; the first pass only records it)
+/// makes every session with a mode due a start, unless `skip`. True when it changed.
+fn detect(paths: &Paths, current: &str, boot: bool, skip: bool) -> Result<bool> {
     let mut changed = false;
     with_store(paths, |store| {
-        if store.boot_id.as_deref() == Some(current) {
+        let id = match boot {
+            true => &mut store.boot_id,
+            false => &mut store.array_id,
+        };
+        if id.as_deref() == Some(current) {
             return;
         }
-        changed = store.boot_id.is_some();
-        let first = store.boot_id.is_none();
-        store.boot_id = Some(current.to_owned());
-        if first {
+        changed = id.is_some();
+        if id.replace(current.to_owned()).is_none() || skip {
             return;
         }
         for s in store.sessions.values_mut() {
-            // Processes of the previous boot are gone; whatever paused recovery is moot.
+            // Processes of the previous epoch are gone; whatever paused recovery is moot.
             s.forget_process(true);
             s.suppressed = false;
-            s.boot_due = (s.mode() != Mode::Disabled && s.boot_started.as_deref() != Some(current))
-                .then(|| current.to_owned());
+            let on = s.mode() != Mode::Disabled;
+            let (due, started) = match boot {
+                true => (&mut s.boot_due, &s.boot_started),
+                false => (&mut s.array_due, &s.array_started),
+            };
+            *due = (on && started.as_deref() != Some(current)).then(|| current.to_owned());
         }
     })?;
     Ok(changed)
-}
-
-/// Compare the array start epoch with the persisted one (same boot only; a new boot already
-/// made every session due). A different epoch makes every session with a mode that has not
-/// been started for it due an array-start start; an unchanged one (a supervisor restart,
-/// a cutover) changes nothing; the very first pass only records it.
-fn detect_array(paths: &Paths, current: &str, boot_changed: bool) -> Result<()> {
-    with_store(paths, |store| {
-        if store.array_id.as_deref() == Some(current) {
-            return;
-        }
-        let first = store.array_id.is_none();
-        store.array_id = Some(current.to_owned());
-        if first || boot_changed {
-            return;
-        }
-        for s in store.sessions.values_mut() {
-            s.forget_process(true);
-            s.suppressed = false;
-            s.array_due = (s.mode() != Mode::Disabled
-                && s.array_started.as_deref() != Some(current))
-            .then(|| current.to_owned());
-        }
-    })
 }
 
 /// How a vanished process ended.
@@ -1922,11 +1911,11 @@ pub(crate) async fn tick_with<S: Sender>(paths: &Paths, sender: &S) -> Result<Ve
     let boot = crate::proc::identity::boot_id();
     let array = array_id();
     let boot_changed = match &boot {
-        Some(b) => detect_boot(paths, b)?,
+        Some(b) => detect(paths, b, true, false)?,
         None => false,
     };
     if let Some(a) = &array {
-        detect_array(paths, a, boot_changed)?;
+        detect(paths, a, false, boot_changed)?;
     }
     // Restarts, whatever the settings; the worker lock keeps one driver.
     let mut outcomes = vec![];
@@ -2292,14 +2281,11 @@ async fn attempt<S: Sender>(
     Some(public_record(paths, &r))
 }
 
-fn every() -> u64 {
-    seconds("SESSIONSATION_AUTO_RECOVER_SECONDS", 15)
-}
 /// The supervisor loop (`SESSIONSATION_AUTO_RECOVER_SECONDS`, default 15; 0 disables).
 pub async fn monitor(paths: Paths) {
     // While it is off, `api restart` is refused: nothing would drive it.
     let off = paths.root.join(MONITOR_OFF);
-    let every = every();
+    let every = seconds("SESSIONSATION_AUTO_RECOVER_SECONDS", 15);
     if every == 0 {
         let _ = private_dir(&paths.root.join(crate::layout::REGISTRY))
             .and_then(|_| atomic_write(&off, b""));
