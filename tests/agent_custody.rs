@@ -861,7 +861,6 @@ fn agent_allowlist_admits_only_own_session_reads_and_sends() {
         "api observe --session s1 --expected-generation g",
         "api session --session s1",
         "api events --session s1",
-        "api restart --session s1 --expected-generation g --now",
         "api session compact --session s1 --expected-generation g --when-idle",
     ] {
         assert!(admit(&v(ok), "s1").is_ok(), "{ok}");
@@ -871,7 +870,6 @@ fn agent_allowlist_admits_only_own_session_reads_and_sends() {
         "api state --cached --watch",
         "api observe --session s2 --expected-generation g",
         "api session compact --session s2 --expected-generation g --when-idle",
-        "api restart --session s2 --expected-generation g",
         "api events",
         "api events --session s1 --wait 5",
         "api exec --target gated-run -- x",

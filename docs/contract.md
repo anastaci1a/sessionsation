@@ -1224,7 +1224,7 @@ supervisor pass is off. The supervisor waits while the session is not idle (not 
 `--now`; after `claude_lifecycle.restart.turn_wait_seconds` it fails, nothing stopped),
 refuses another process (`SESSION_CHANGED`), stops the exact process keeping its pane and resumes
 there with the same permissions (default or yolo, from the stopped process's argv),
-confirmed by a new process. A sandboxed session needs `--now` (SIGKILL of the sandbox). A
+confirmed by a new process. A sandboxed session is refused (stop and resume it). A
 failure after the stop leaves the session stopped with the reason; `api restart` again resumes it.
 A restart is a Claude start, so it may run Claude Code's own transcript cleanup
 (`cleanupPeriodDays`); Sessionsation does not change that setting.

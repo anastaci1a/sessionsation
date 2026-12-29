@@ -766,8 +766,8 @@ pub async fn restart(
     }
     let s = catalog::resolve(paths, target.0, target.1)?;
     ensure!(
-        now || !crate::agent::sandboxed(paths, &s),
-        "INVALID_ARGUMENT: a sandboxed session has no turn state; use --now, which ends a running turn"
+        !crate::agent::sandboxed(paths, &s),
+        "INVALID_ARGUMENT: restart is not supported for a sandboxed session; stop and resume it instead"
     );
     let up = std::os::unix::net::UnixStream::connect(paths.control()).is_ok();
     ensure!(

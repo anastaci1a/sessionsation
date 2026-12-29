@@ -720,7 +720,7 @@ fn auto_recover_journal_is_pinned() {
 }
 
 #[test]
-fn restart_admission_is_locked_and_a_sandbox_needs_now_and_a_silent_wait_is_stalled() {
+fn restart_admission_is_locked_a_sandbox_is_refused_and_a_silent_wait_is_stalled() {
     let (_dir, paths, s) = fixture();
     let marks = paths.root.join("agent/sandboxed");
     fs::create_dir_all(&marks).unwrap();
@@ -730,19 +730,21 @@ fn restart_admission_is_locked_and_a_sandbox_needs_now_and_a_silent_wait_is_stal
     let (p, id, g) = (paths.clone(), s.id.clone(), s.generation());
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let e = rt.block_on(restart(&p, (&id, &g), (None, None), false));
-        let _ = tx.send(format!("{:#}", e.unwrap_err()));
+        // With and without --now.
+        let refused =
+            [false, true].map(|now| rt.block_on(restart(&p, (&id, &g), (None, None), now)));
+        let _ = tx
+            .send(refused.map(|e| {
+                e.is_err_and(|e| e.to_string().contains("not supported for a sandboxed"))
+            }));
     });
     assert!(
         rx.recv_timeout(Duration::from_millis(300)).is_err(),
         "admitted under the lock"
     );
     drop(held);
-    let e = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(
-        e.contains("use --now, which ends a running turn")
-            && Record::list(&paths).unwrap().is_empty()
-    );
+    let refused = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(refused == [true, true] && Record::list(&paths).unwrap().is_empty());
     let mut r = super::record(&s, None, None, daemon::now());
     r.phase = "waiting_turn".into();
     // What abandon checks: a fresh heartbeat is not stalled, a silent one (no worker) is.
