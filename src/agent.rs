@@ -389,8 +389,8 @@ fn recorded(paths: &Paths, id: &str) -> Result<Option<Vec<PathBuf>>> {
     }
 }
 /// Whether the session is sandboxed (an unknown state counts as sandboxed).
-pub fn sandboxed(paths: &Paths, session: &Session) -> bool {
-    recorded(paths, &session.id).map_or(true, |w| w.is_some())
+pub fn sandboxed(paths: &Paths, session: &str) -> bool {
+    recorded(paths, session).map_or(true, |w| w.is_some())
 }
 /// The writable set of a sandboxed session (None: not sandboxed): its recorded `writable` plus
 /// the directory, re-validated at every start (a resume has the recorded directory only).
@@ -759,7 +759,7 @@ pub fn sanitize_send(paths: &Paths, request: &mut Value) -> Result<()> {
     let target = request["session_id"]
         .as_str()
         .and_then(|s| crate::catalog::find(paths, s).ok());
-    let agent_target = target.is_some_and(|s| sandboxed(paths, &s));
+    let agent_target = target.is_some_and(|s| sandboxed(paths, &s.id));
     if let (false, Some(text)) = (agent_target, request["text"].as_str()) {
         request["text"] = json!(sanitize(text));
     }

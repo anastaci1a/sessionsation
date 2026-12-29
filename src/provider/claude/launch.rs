@@ -145,7 +145,7 @@ pub async fn exec_new(
     let settings = settings_for(
         &config,
         mode,
-        (!crate::agent::sandboxed(paths, &session)).then_some(account.home.as_path()),
+        (!crate::agent::sandboxed(paths, &session.id)).then_some(account.home.as_path()),
     )?;
     // Contract 1.49.0: an admitted launch carries its exact model and effort; a one-pass
     // `session launch` that asked for initial-prompt delivery hands the brief over here.
@@ -171,7 +171,7 @@ pub async fn exec_resume(paths: &Paths, id: &str, generation: &str) -> Result<()
     let session = native::resumed(paths, ProviderId::Claude, id, generation)?;
     let (account, config) = context(paths, &session.account)?;
     let (_lock, observation) = native::admitted(paths, &session, &account.home)?;
-    let sandboxed = crate::agent::sandboxed(paths, &session);
+    let sandboxed = crate::agent::sandboxed(paths, &session.id);
     // Contract 1.66.2: only the `api resume-launch` that typed this command, and that
     // admitted the session as having no history, starts it again under the same id.
     let fresh = crate::inline::fresh_start_owned(paths, &session.id);

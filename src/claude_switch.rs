@@ -194,7 +194,7 @@ pub async fn start(
     }))?;
     ensure!(s.account != target, "SWITCH_SAME_ACCOUNT");
     ensure!(
-        !crate::agent::sandboxed(paths, &s),
+        !crate::agent::sandboxed(paths, &s.id),
         "RUN_AS_UNSUPPORTED: a sandboxed session cannot be switched to another account"
     );
     let source = native::account(paths, ProviderId::Claude, &s.account)?;

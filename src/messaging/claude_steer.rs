@@ -2248,6 +2248,12 @@ pub fn apply_session_input(paths: &Paths, value: &mut Value, home: Option<&Path>
         value["capabilities"][*k] = json!(path.is_some());
         value["capability_reasons"][*k] = json!(reason);
     }
+    // The row offers no restart that admission refuses.
+    let id = value["id"].as_str().unwrap_or_default();
+    if let Some(reason) = crate::auto_recover::refused(paths, id) {
+        value["capabilities"]["restart"] = json!(false);
+        value["capability_reasons"]["restart"] = json!(reason);
+    }
     apply_hosted_reasons(value, busy_host);
     // The primary path is the one submit and steer use.
     let path = modes[0].1;

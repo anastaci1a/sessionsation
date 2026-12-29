@@ -245,6 +245,10 @@ impl Setup {
         }
         assert_eq!(running["availability"], "running", "{running}");
         assert_eq!(running["attachment"]["target"], "herdr/fixture/w1:p2");
+        assert_eq!(
+            running["capabilities"]["restart"], true,
+            "a plain row offers it"
+        );
         running["pid"].as_u64().unwrap() as i32
     }
     fn enable(&self, id: &str, extra: &[&str]) -> Result<Value, String> {

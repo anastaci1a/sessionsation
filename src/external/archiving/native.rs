@@ -526,7 +526,7 @@ fn bundle_dir(paths: &Paths, m: &Manifest) -> Result<PathBuf> {
 /// Contract 1.81.12: a sandboxed session's own home (`CLAUDE_CONFIG_DIR`), where its files live
 /// and where root never opens a path in process: every access below is an agent-io op.
 fn confined_of(paths: &Paths, s: &Session) -> Result<Option<ConfinedHome>> {
-    let confined = crate::agent::sandboxed(paths, s);
+    let confined = crate::agent::sandboxed(paths, &s.id);
     confined
         .then(|| crate::provider::resolve::session_home(paths, &s.id))
         .transpose()

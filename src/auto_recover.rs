@@ -747,6 +747,11 @@ fn receipt(paths: &Paths, s: &Session, changed: bool) -> Value {
         "auto_start":public_start(store.get(&s.id)),"auto_recover":public(store.get(&s.id))})
 }
 
+/// Why `api restart` refuses a session outright (1.81.19): asked by admission and by its row.
+pub fn refused(paths: &Paths, session: &str) -> Option<&'static str> {
+    crate::agent::sandboxed(paths, session)
+        .then_some("INVALID_ARGUMENT: restart is not supported for a sandboxed session; stop and resume it instead")
+}
 /// `api restart` of a Claude session (contract 1.81.18): only journals; each supervisor pass
 /// drives the record. A repeat of the request id, or of an unfinished restart, gets that record.
 pub async fn restart(
@@ -765,10 +770,9 @@ pub async fn restart(
         return Ok(public_record(paths, r));
     }
     let s = catalog::resolve(paths, target.0, target.1)?;
-    ensure!(
-        !crate::agent::sandboxed(paths, &s),
-        "INVALID_ARGUMENT: restart is not supported for a sandboxed session; stop and resume it instead"
-    );
+    if let Some(reason) = refused(paths, &s.id) {
+        bail!("{reason}");
+    }
     let up = std::os::unix::net::UnixStream::connect(paths.control()).is_ok();
     ensure!(
         up && !paths.root.join(MONITOR_OFF).exists(),

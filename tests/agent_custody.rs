@@ -1230,14 +1230,14 @@ fn sandbox_state_outlives_the_launch_receipt_and_fails_closed() {
     let f = fixture();
     let s = launched(&f, "work", "n");
     sandboxed_launch(&f, &s.id, &[]);
-    assert!(agent::sandboxed(&f.paths, &s));
+    assert!(agent::sandboxed(&f.paths, &s.id));
     let json = format!("{}.json", s.id);
     fs::remove_file(f.paths.root.join("operations/launches").join(&json)).unwrap();
-    assert!(agent::sandboxed(&f.paths, &s));
+    assert!(agent::sandboxed(&f.paths, &s.id));
     let mark = f.paths.root.join("agent/sandboxed").join(&json);
     fs::remove_file(&mark).unwrap();
     fs::create_dir(&mark).unwrap();
-    assert!(agent::sandboxed(&f.paths, &s));
+    assert!(agent::sandboxed(&f.paths, &s.id));
     let refused = agent::session_writable(&f.paths, &s, Path::new("/x")).unwrap_err();
     assert!(refused.to_string().starts_with("SANDBOX_UNPREPARED"));
 }
@@ -1459,6 +1459,9 @@ fn a_sandboxed_session_runs_stops_and_archives_by_its_attested_sandbox() {
     .concat();
     let refused = api(&f, &archive).to_string();
     assert!(refused.contains("SESSION_RUNNING"), "{refused}");
+    // Its row offers no restart (admission refuses a sandboxed session).
+    let row = api(&f, &[&["session"][..], &target].concat());
+    assert_eq!(row["capabilities"]["restart"], false, "{row}");
     let spooled = agent::spool(&f.paths).join(&s.id).join("cfg");
     fs::create_dir_all(&spooled).unwrap();
     // The stop kills exactly the attested sandbox (its pid namespace with it).
