@@ -1562,18 +1562,15 @@ async fn stop_for_restart(paths: &Paths, r: &mut Record, x: &Restart) -> Result<
     let s = catalog::find(paths, &r.session_id)?;
     if r.phase == "waiting_turn" {
         let (_, o) = crate::api::native_selected(paths, &s.id, &s.generation())?;
-        // Not idle: busy or no turn state yet. Another process fails the bound stop.
-        let live = o
-            .pid
-            .zip(o.process_start)
-            .filter(|_| o.availability == "running");
-        if !x.now
-            && live.is_some()
-            && live == x.process
-            && o.native_status.as_deref() != Some("idle")
-        {
+        // The row's own activity (transcript, registry): busy or unknown waits.
+        let home = native::account(paths, ProviderId::Claude, &s.account)?.home;
+        let now = daemon::now();
+        let mut row = json!({"id": s.id, "conversation_id": s.conversation_id});
+        crate::native_activity::apply(paths, ProviderId::Claude, &home, &mut row, Some(&o), now);
+        let mine = o.availability == "running" && o.pid.zip(o.process_start) == x.process;
+        if !x.now && mine && x.process.is_some() && row["activity"] != "idle" {
             ensure!(
-                daemon::now() - r.created_at < external::TERMINATE_WAIT_SECONDS,
+                now - r.created_at < external::TERMINATE_WAIT_SECONDS,
                 "STOP_TIMEOUT: the turn did not end in {} s; nothing was stopped; the session still runs",
                 external::TERMINATE_WAIT_SECONDS
             );

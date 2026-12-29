@@ -1437,9 +1437,25 @@ async fn restart_waits_stops_only_the_admitted_process_and_resumes_it_in_the_sam
         let d = t.tick()[0]["detail"].as_str().unwrap().to_owned();
         d.starts_with(code) && !d.contains("signalled") && !gone(pid)
     };
-    // The fake reports a busy turn: nothing is stopped while it runs.
+    // The row's activity decides the wait, not the registry status: an idle registry older than
+    // the transcript's running tool (busy), then one with no time and a tool without one
+    // (unknown). Nothing is stopped while either lasts.
+    let entry = t.home("a").join(format!("sessions/{pid}.json"));
+    let registered = read(&entry).replace("\"busy\"", "\"idle\"");
+    let slug = t.project.to_string_lossy().replace('/', "-");
+    let transcript = t.home("a").join(format!("projects/{slug}/{native}.jsonl"));
+    let mut reg: Value = serde_json::from_str(&registered).unwrap();
     let op = again(false);
-    assert!(t.tick()[0]["phase"] == "waiting_turn" && !gone(pid));
+    for (updated, at) in [
+        (json!(1), r#""timestamp":"2026-01-01T00:00:01Z","#),
+        (Value::Null, ""),
+    ] {
+        reg["updatedAt"] = updated;
+        std::fs::write(&entry, reg.to_string()).unwrap();
+        let tool = format!(r#"{{"type":"assistant",{at}"message":{{"stop_reason":"tool_use"}}}}"#);
+        std::fs::write(&transcript, read(&transcript) + &tool + "\n").unwrap();
+        assert!(t.tick()[0]["phase"] == "waiting_turn" && !gone(pid));
+    }
     // Another process at the stop: nothing is stopped.
     let file = dir.join(format!("{}.json", op["id"].as_str().unwrap()));
     let mut rec: Value = serde_json::from_str(&read(&file)).unwrap();
@@ -1447,8 +1463,6 @@ async fn restart_waits_stops_only_the_admitted_process_and_resumes_it_in_the_sam
     std::fs::write(&file, rec.to_string()).unwrap();
     assert!(fails("SESSION_CHANGED"));
     // The admitted process lives without its registry entry: not "already stopped" (retryable).
-    let entry = t.home("a").join(format!("sessions/{pid}.json"));
-    let registered = read(&entry).replace("\"busy\"", "\"idle\"");
     again(true);
     std::fs::remove_file(&entry).unwrap();
     assert!(fails("STOP_TIMEOUT"));
