@@ -318,6 +318,17 @@ pub fn without_history(session: &catalog::Session, observation: &Observation) ->
 }
 /// The preconditions of starting a session without history again (see [`without_history`]).
 pub use claude::launch::ensure_fresh_start;
+/// A resume-launch's checks: resumable (or, without history, startable again under its id) and
+/// idle. Returns the directory and whether it starts without history.
+pub fn resumable(paths: &Paths, s: &catalog::Session, o: &Observation) -> Result<(String, bool)> {
+    let fresh = without_history(s, o);
+    match fresh {
+        true => ensure_fresh_start(s, o)?,
+        false => ensure_resumable(s, o)?,
+    }
+    crate::messaging::headless::ensure_idle(paths, &s.conversation_id)?;
+    Ok((resume_directory(s, o)?, fresh))
+}
 pub async fn exec_new(
     paths: &Paths,
     provider: ProviderId,

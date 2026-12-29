@@ -3368,6 +3368,12 @@ Options:
           Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
       --accept-risks
           
+      --request-id <REQUEST_ID>
+          Claude (1.81.18): the operation id; a repeat answers the same operation
+      --confirm <CONFIRM>
+          Claude: the session id again
+      --now
+          Claude: stop without waiting for the current turn to end
   -h, --help
           Print help
 
@@ -3389,6 +3395,12 @@ Options:
           Permissions for provider processes this command starts: yolo (full access, no prompts) | default (provider prompts); overrides the launch_permissions setting [possible values: yolo, default]
       --accept-risks
           
+      --request-id <REQUEST_ID>
+          Claude (1.81.18): the operation id; a repeat answers the same operation
+      --confirm <CONFIRM>
+          Claude: the session id again
+      --now
+          Claude: stop without waiting for the current turn to end
   -h, --help
           Print help
 

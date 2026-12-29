@@ -188,19 +188,19 @@ fn kind(r: &Request) -> Result<ResumeLaunch> {
 /// Detail of the answer for a session that already runs (contract 1.66.0).
 pub const ALREADY_RUNNING: &str =
     "The session is already running; nothing was started (already_running).";
-/// The receipt for a session that already runs: `phase:"running"`, `already_running:true`.
-fn already_running(r: Request, s: &catalog::Session, directory: PathBuf) -> Receipt {
+/// A new receipt in phase `admitted`, for `directory` (`saved` is the session's own).
+fn admitted(r: Request, s: &catalog::Session, directory: PathBuf, saved: PathBuf) -> Receipt {
     Receipt {
         version: 1,
-        directory: directory.clone(),
-        saved_directory: Some(directory),
+        directory,
+        saved_directory: Some(saved),
         created_directories: vec![],
         request: r,
         previous_name: s.name.clone(),
         conversation_id: s.conversation_id.clone(),
         generation: s.generation(),
-        phase: "running".into(),
-        detail: Some(ALREADY_RUNNING.into()),
+        phase: "admitted".into(),
+        detail: None,
         workspace_id: None,
         tab_id: None,
         pane_id: None,
@@ -211,8 +211,17 @@ fn already_running(r: Request, s: &catalog::Session, directory: PathBuf) -> Rece
         updated_at: daemon::now(),
         inline: None,
         pane_reused: false,
-        already_running: true,
+        already_running: false,
         resumed_from: None,
+    }
+}
+/// The receipt for a session that already runs: `phase:"running"`, `already_running:true`.
+fn already_running(r: Request, s: &catalog::Session, directory: PathBuf) -> Receipt {
+    Receipt {
+        phase: "running".into(),
+        detail: Some(ALREADY_RUNNING.into()),
+        already_running: true,
+        ..admitted(r, s, directory.clone(), directory)
     }
 }
 /// The session already runs: its entry and directory (the generation is checked). `None`
@@ -257,14 +266,8 @@ async fn validate_native(
             s.provider
         ),
     )?;
-    let fresh = crate::provider::native::without_history(&s, &o);
-    if fresh {
-        crate::provider::native::ensure_fresh_start(&s, &o)?;
-    } else {
-        crate::provider::native::ensure_resumable(&s, &o)?;
-    }
-    crate::messaging::headless::ensure_idle(paths, &s.conversation_id)?;
-    let directory = PathBuf::from(crate::provider::native::resume_directory(&s, &o)?);
+    let (directory, fresh) = crate::provider::native::resumable(paths, &s, &o)?;
+    let directory = PathBuf::from(directory);
     if let Some(d) = &r.directory {
         ops::require(
             crate::alias::same_path(&d.path, &directory),
@@ -427,33 +430,11 @@ pub async fn api(paths: &Paths, command: Command) -> Result<Value> {
         let (s, source, _) = validate(paths, &r).await?;
         (s, source.cwd.into(), false)
     };
+    let directory = r.directory.as_ref().map(|d| d.path.clone());
+    let directory = directory.unwrap_or_else(|| saved.clone());
     let mut receipt = Receipt {
-        version: 1,
-        directory: r
-            .directory
-            .as_ref()
-            .map(|d| d.path.clone())
-            .unwrap_or_else(|| saved.clone()),
-        saved_directory: Some(saved),
-        created_directories: vec![],
-        request: r,
-        previous_name: s.name.clone(),
-        conversation_id: s.conversation_id.clone(),
-        generation: s.generation(),
-        phase: "admitted".into(),
-        detail: None,
-        workspace_id: None,
-        tab_id: None,
-        pane_id: None,
-        operation_id: None,
-        abandoned_from: None,
-        abandoned_at: None,
-        created_at: Some(daemon::now()),
-        updated_at: daemon::now(),
-        inline: None,
-        pane_reused: false,
-        already_running: false,
         resumed_from: fresh.then(|| NO_HISTORY.to_owned()),
+        ..admitted(r, &s, directory, saved)
     };
     save(paths, &mut receipt)?;
     let id = &receipt.request.request_id;

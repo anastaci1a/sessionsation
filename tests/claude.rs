@@ -3496,7 +3496,7 @@ async fn stop_sends_sigterm_to_the_running_claude_process_and_waits_for_its_exit
         .clone();
     assert_eq!(claude["stop"], true);
     assert_eq!(claude["operations"]["stop"]["supported"], true);
-    assert_eq!(claude["restart"], false);
+    assert_eq!(claude["restart"], true);
     assert_eq!(caps["claude_lifecycle"]["stop"]["sigkill"], false);
     assert_eq!(caps["claude_lifecycle"]["stop"]["wait_seconds"], 10);
 

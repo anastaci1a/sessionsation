@@ -3,34 +3,18 @@ use std::sync::Mutex;
 
 fn record(paths: &Paths, session: &Session) -> Record {
     Record {
-        schema_version: 1,
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: "auto_recover".into(),
-        trigger: String::new(),
-        session_id: session.id.clone(),
-        conversation_id: session.conversation_id.clone(),
         provider: "codex".into(),
         account: "a".into(),
-        name: session.name.clone(),
-        herdr_session: "default".into(),
-        recorded_pane: None,
         workspace_label: None,
         directory: None,
         pane: Some("herdr/default/w1:p2".into()),
         pane_reused: Some(true),
         mode: "start_prompt".into(),
         prompt: "go on".into(),
-        message_id: uuid::Uuid::new_v4().to_string(),
         prompt_state: "pending".into(),
-        prompt_attempts: 0,
-        prompt_detail: String::new(),
         resume: "confirmed".into(),
         phase: "resumed".into(),
-        detail: String::new(),
-        uncertain_from: None,
-        generation_after: None,
-        created_at: daemon::now(),
-        updated_at: daemon::now(),
+        ..super::record(session, None, None, daemon::now())
     }
     .tap(|r| {
         let _ = paths;
@@ -713,6 +697,7 @@ fn pinned_auto_recover(id: &str, created_at: i64) -> Record {
         generation_after: Some("g".into()),
         created_at,
         updated_at: PIN_AT,
+        restart: None,
     }
 }
 
@@ -732,4 +717,36 @@ fn auto_recover_journal_is_pinned() {
         },
         |r| format!("mode {:?} trigger {:?}", r.mode, r.trigger),
     );
+}
+
+#[test]
+fn restart_admission_is_locked_and_a_sandbox_needs_now_and_a_silent_wait_is_stalled() {
+    let (_dir, paths, s) = fixture();
+    let marks = paths.root.join("agent/sandboxed");
+    fs::create_dir_all(&marks).unwrap();
+    fs::write(marks.join(format!("{}.json", s.id)), "[]").unwrap();
+    let held = admission(&paths, &s.id).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (p, id, g) = (paths.clone(), s.id.clone(), s.generation());
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let e = rt.block_on(restart(&p, (&id, &g), (None, None), false));
+        let _ = tx.send(format!("{:#}", e.unwrap_err()));
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "admitted under the lock"
+    );
+    drop(held);
+    let e = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(
+        e.contains("use --now, which ends a running turn")
+            && Record::list(&paths).unwrap().is_empty()
+    );
+    let mut r = super::record(&s, None, None, daemon::now());
+    r.phase = "waiting_turn".into();
+    // What abandon checks: a fresh heartbeat is not stalled, a silent one (no worker) is.
+    assert!(!stalled(&paths, &r));
+    r.updated_at = 0;
+    assert!(stalled(&paths, &r));
 }

@@ -21,6 +21,7 @@
 //! admitted -> pane_ready -> resuming -> resumed -> complete                (start: no prompting)
 //!    \_ failed (before the resume was dispatched; nothing was started)
 //!    \_ uncertain (after dispatch, or an ambiguous prompt send) -> recover | abandoned
+//! waiting_turn -> stopping -> admitted -> ... -> complete   (Claude `api restart`, see [`restart`])
 //! ```
 use crate::{
     catalog::{self, Session},
@@ -41,7 +42,11 @@ pub const MISS_THRESHOLD: u32 = 3;
 pub const MAX_PER_HOUR: usize = 3;
 const HOUR: i64 = 3600;
 const MAX_PROMPT_BYTES: usize = 4000;
+/// Present while the supervisor pass is off (contract 1.81.18).
+const MONITOR_OFF: &str = "registry/auto-recover-off";
 const ORDER: &[&str] = &[
+    "waiting_turn",
+    "stopping",
     "admitted",
     "pane_ready",
     "resuming",
@@ -707,20 +712,18 @@ pub async fn set_mode(
 pub fn disable(paths: &Paths, s: &Session) -> Result<Value> {
     let changed = with_store(paths, |store| match store.sessions.get_mut(&s.id) {
         Some(setting) if setting.mode() != Mode::Disabled => {
-            setting.set_mode(Mode::Disabled);
-            setting.suppressed = false;
-            setting.misses = 0;
-            setting.last_result = Some(result(
-                "disabled",
-                "DISABLED",
-                "Disabled by the operator.",
-                None,
-            ));
+            disable_setting(setting, "Disabled by the operator.");
             true
         }
         _ => false,
     })?;
     Ok(receipt(paths, s, changed))
+}
+fn disable_setting(setting: &mut Setting, detail: &str) {
+    setting.set_mode(Mode::Disabled);
+    setting.suppressed = false;
+    setting.misses = 0;
+    setting.last_result = Some(result("disabled", "DISABLED", detail, None));
 }
 /// `api auto-start --all --mode disabled`: disable every session (operator bulk admin).
 pub fn disable_all(paths: &Paths) -> Result<Value> {
@@ -728,15 +731,7 @@ pub fn disable_all(paths: &Paths) -> Result<Value> {
         let mut ids = vec![];
         for (id, setting) in store.sessions.iter_mut() {
             if setting.mode() != Mode::Disabled {
-                setting.set_mode(Mode::Disabled);
-                setting.suppressed = false;
-                setting.misses = 0;
-                setting.last_result = Some(result(
-                    "disabled",
-                    "DISABLED",
-                    "Disabled by the operator (all sessions).",
-                    None,
-                ));
+                disable_setting(setting, "Disabled by the operator (all sessions).");
                 ids.push(id.clone());
             }
         }
@@ -750,6 +745,79 @@ fn receipt(paths: &Paths, s: &Session, changed: bool) -> Value {
     let store = all(paths);
     json!({"session_id":s.id,"generation":s.generation(),"changed":changed,"mode":store.get(&s.id).map_or("disabled",|x| x.mode().as_str()),
         "auto_start":public_start(store.get(&s.id)),"auto_recover":public(store.get(&s.id))})
+}
+
+/// `api restart` of a Claude session (contract 1.81.18): only journals; each supervisor pass
+/// drives the record. A repeat of the request id, or of an unfinished restart, gets that record.
+pub async fn restart(
+    paths: &Paths,
+    target: (&str, &str),
+    (request, confirm): (Option<String>, Option<String>),
+    now: bool,
+) -> Result<Value> {
+    let current = catalog::find(paths, target.0)?;
+    let _admission = admission(paths, &current.id)?;
+    let records = Record::list(paths)?;
+    let mine = |r: &&Record| r.restart.is_some() && r.session_id == current.id;
+    let repeat = |r: &&Record| Some(&r.id) == request.as_ref() || mine(r) && !is_terminal(r);
+    if let Some(r) = records.iter().find(repeat) {
+        ensure!(r.session_id == current.id, "REQUEST_ID_CONFLICT");
+        return Ok(public_record(paths, r));
+    }
+    let s = catalog::resolve(paths, target.0, target.1)?;
+    ensure!(
+        now || !crate::agent::sandboxed(paths, &s),
+        "INVALID_ARGUMENT: a sandboxed session has no turn state; use --now, which ends a running turn"
+    );
+    let up = std::os::unix::net::UnixStream::connect(paths.control()).is_ok();
+    ensure!(
+        up && !paths.root.join(MONITOR_OFF).exists(),
+        "AUTO_RECOVER_UNSUPPORTED: no supervisor pass runs to drive a restart"
+    );
+    let (Some(request), Some(confirm)) = (request, confirm) else {
+        bail!("INVALID_ARGUMENT: a Claude restart needs --request-id and --confirm");
+    };
+    ensure!(
+        uuid::Uuid::parse_str(&request).is_ok(),
+        "INVALID_REQUEST_ID"
+    );
+    ensure!(confirm == s.id, "CONFIRMATION_MISMATCH");
+    crate::lifecycle::ensure_available(paths, &s.conversation_id, None)?;
+    let pane = live_for_enable(paths, &s).await?;
+    let (_, o) = crate::api::native_selected(paths, &s.id, target.1)?;
+    let last = records.iter().filter(mine).max_by_key(|r| r.created_at);
+    let process = o
+        .pid
+        .zip(o.process_start)
+        .filter(|_| o.availability == "running");
+    let yolo = |pid| claude::cmdline(pid).iter().any(|a| a == claude::YOLO_FLAG);
+    let permissions = match process {
+        Some((pid, _)) => Some(["default", "yolo"][usize::from(yolo(pid))].into()),
+        None => last.and_then(|r| r.restart.as_ref()?.permissions.clone()),
+    };
+    let mut row =
+        json!({"provider":"claude","availability":o.availability,"active_since":o.active_since});
+    let tasks = crate::provider::events::tasks(paths);
+    crate::provider::session_meters::apply(&mut row, None, tasks.get(&s.conversation_id));
+    let ending = row.as_object().into_iter().flatten();
+    let ending = ending.filter(|(k, _)| k.starts_with("subagents") || k.starts_with("background"));
+    let pane = pane.or_else(|| last.and_then(|r| r.recorded_pane.clone()));
+    let mut r = Record {
+        id: request,
+        kind: "restart".into(),
+        trigger: "restart".into(),
+        phase: "waiting_turn".into(),
+        detail: "Admitted; stopped once its turn ends.".into(),
+        restart: Some(Restart {
+            process,
+            now,
+            permissions,
+            ending: ending.map(|(k, v)| (k.clone(), v.clone())).collect(),
+        }),
+        ..record(&s, pane, None, daemon::now())
+    };
+    r.save(paths)?;
+    Ok(public_record(paths, &r))
 }
 
 // ---------------------------------------------------------------------- HERDR
@@ -962,6 +1030,20 @@ pub struct Record {
     generation_after: Option<String>,
     created_at: i64,
     updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restart: Option<Restart>,
+}
+/// What `api restart` admitted (contract 1.81.18).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Restart {
+    /// The running process (pid, start ticks); none when stopped.
+    process: Proc,
+    /// `--now`: no wait for the current turn.
+    now: bool,
+    /// yolo | default, from the process's argv (else the last restart's).
+    permissions: Option<String>,
+    /// The subagent and background-task meters (null with the reason): what ends with it.
+    ending: Value,
 }
 crate::record::journal!(Record, AUTO_RECOVERIES);
 fn phase(paths: &Paths, r: &mut Record, name: &str, detail: &str) -> Result<()> {
@@ -976,13 +1058,18 @@ fn worker_stopped(paths: &Paths, r: &Record) -> bool {
     Record::worker_stopped(paths, &r.id).unwrap_or(false)
 }
 fn stalled(paths: &Paths, r: &Record) -> bool {
-    !is_terminal(r) && daemon::now() - r.updated_at > 10 && worker_stopped(paths, r)
+    // A waiting restart saves a heartbeat every pass.
+    let quiet = match r.phase.as_str() {
+        "waiting_turn" => i64::from(MISS_THRESHOLD) * every() as i64,
+        _ => 10,
+    };
+    !is_terminal(r) && daemon::now() - r.updated_at > quiet && worker_stopped(paths, r)
 }
 fn public_record(paths: &Paths, r: &Record) -> Value {
     let stalled = stalled(paths, r);
     let can_recover =
         !is_terminal(r) && (r.phase == "uncertain" || stalled) && worker_stopped(paths, r);
-    json!({"id":r.id,"session_id":r.session_id,"source_session_id":r.session_id,"kind":"auto_recover","provider":r.provider,
+    json!({"id":r.id,"session_id":r.session_id,"source_session_id":r.session_id,"kind":r.kind,"restart":r.restart,"provider":r.provider,
     "phase":r.phase,"detail":r.detail,"uncertain":r.phase == "uncertain","terminal":is_terminal(r),"stalled":stalled,
     "confirmation_seq":0,"provider_conversation_id":r.conversation_id,"account_id":format!("{}:{}",r.provider,r.account),
     "created_at":r.created_at,"updated_at":r.updated_at,"can_cancel":false,"can_recover":can_recover,"can_respond":false,
@@ -1262,8 +1349,11 @@ async fn confirmed(paths: &Paths, r: &Record) -> bool {
         let Ok(map) = native::reconcile(paths) else {
             return false;
         };
+        let old = r.restart.as_ref().and_then(|x| x.process);
         return map.get(&s.id).is_some_and(|(o, _)| {
-            o.availability == "running" && o.attachment.as_ref().is_some_and(|a| &a.target == pane)
+            o.availability == "running"
+                && o.attachment.as_ref().is_some_and(|a| &a.target == pane)
+                && (old.is_none() || o.pid.zip(o.process_start) != old)
         });
     }
     let items = crate::api::inventory(paths).await;
@@ -1361,9 +1451,11 @@ fn pane_command(paths: &Paths, r: &Record, generation: &str) -> Result<String> {
         "--data-dir".into(),
         paths.root.to_string_lossy().into_owned(),
     ];
-    // Same permissions and flags as a normal resume started now.
-    if let Some(mode) = crate::config::launch_permissions_override() {
-        args.extend(["--permissions".into(), mode.as_str().into()]);
+    // A restart keeps its permissions; else those of a normal resume started now.
+    let kept = r.restart.as_ref().and_then(|x| x.permissions.clone());
+    let global = crate::config::launch_permissions_override().map(|m| m.as_str().to_owned());
+    if let Some(mode) = kept.or(global) {
+        args.extend(["--permissions".into(), mode]);
     }
     args.extend([
         "resume".into(),
@@ -1427,7 +1519,7 @@ async fn dispatch(paths: &Paths, r: &mut Record) -> Result<()> {
     let cwd = r.directory.clone().context("SAVED_DIRECTORY_UNAVAILABLE")?;
     // The pane gets a few seconds to show its shell (a fresh tab starts one).
     ensure!(
-        terminal::idle_shell(&pane, None, Duration::from_secs(10)).await,
+        terminal::idle_shell(&pane, None, SHELL).await,
         "PANE_NOT_AVAILABLE: the pane did not show an idle shell; the resume was not dispatched"
     );
     // Final no-duplicate check on fresh evidence, then the generation the resume binds to.
@@ -1458,7 +1550,52 @@ async fn dispatch(paths: &Paths, r: &mut Record) -> Result<()> {
     .await
 }
 
+const SHELL: Duration = Duration::from_secs(10);
+
+/// A restart's stop: false while the turn runs (unless `--now`); then the stop of the admitted
+/// process keeping the pane (a re-run is `already_stopped`); then the pane shows its shell.
+async fn stop_for_restart(paths: &Paths, r: &mut Record, x: &Restart) -> Result<bool> {
+    let s = catalog::find(paths, &r.session_id)?;
+    if r.phase == "waiting_turn" {
+        let (_, o) = crate::api::native_selected(paths, &s.id, &s.generation())?;
+        // Not idle: busy or no turn state yet. Another process fails the bound stop.
+        let live = o
+            .pid
+            .zip(o.process_start)
+            .filter(|_| o.availability == "running");
+        if !x.now
+            && live.is_some()
+            && live == x.process
+            && o.native_status.as_deref() != Some("idle")
+        {
+            ensure!(
+                daemon::now() - r.created_at < external::TERMINATE_WAIT_SECONDS,
+                "STOP_TIMEOUT: the turn did not end in {} s; nothing was stopped; the session still runs",
+                external::TERMINATE_WAIT_SECONDS
+            );
+            r.save(paths)?;
+            return Ok(false);
+        }
+        phase(paths, r, "stopping", "Stopping; the pane is kept.")?;
+    }
+    crate::api::stop_native(paths, &s.id, &s.generation(), true, Some(x.process)).await?;
+    phase(paths, r, "admitted", "Stopped; saved until resumed.")?;
+    if let Some(pane) = &r.recorded_pane {
+        ensure!(
+            terminal::idle_shell(pane, None, SHELL).await,
+            "PANE_NOT_AVAILABLE: the pane did not return to an idle shell; the resume was not dispatched"
+        );
+    }
+    Ok(true)
+}
+
 async fn drive<S: Sender>(paths: &Paths, r: &mut Record, sender: &S) -> Result<()> {
+    if let Some(x) = r.restart.clone()
+        && order(&r.phase) < order("admitted")
+        && !stop_for_restart(paths, r, &x).await?
+    {
+        return Ok(());
+    }
     let p = order(&r.phase);
     if p <= order("pane_ready") {
         if p < order("pane_ready") {
@@ -1514,12 +1651,12 @@ fn fail(paths: &Paths, r: &mut Record, error: &anyhow::Error) {
             ),
         )
     } else {
-        phase(
-            paths,
-            r,
-            "failed",
-            &format!("{error:#}. Nothing was started."),
-        )
+        let stopping = "Nothing was resumed; a signalled process may still be exiting: api restart resumes it then.";
+        // A refusal before any signal says "nothing was stopped" itself.
+        let (e, at) = (format!("{error:#}"), r.phase == "stopping");
+        let tail = ["Nothing was started.", stopping]
+            [usize::from(at && !e.contains("nothing was stopped"))];
+        phase(paths, r, "failed", &format!("{e}. {tail}"))
     };
 }
 
@@ -1552,6 +1689,7 @@ fn finish(paths: &Paths, r: &Record) {
         (state, code, r.detail.clone())
     };
     let (state, code, detail) = match r.phase.as_str() {
+        _ if r.restart.is_some() => return,
         "complete" if r.prompt_state == "delivered" => started(true, ""),
         "complete" if r.mode == "start" => started(
             false,
@@ -1789,16 +1927,28 @@ pub(crate) async fn tick_with<S: Sender>(paths: &Paths, sender: &S) -> Result<Ve
     if let Some(a) = &array {
         detect_array(paths, a, boot_changed)?;
     }
+    // Restarts, whatever the settings; the worker lock keeps one driver.
+    let mut outcomes = vec![];
+    for r in Record::list(paths)? {
+        if r.restart.is_none() || is_terminal(&r) || r.phase == "uncertain" {
+            continue;
+        }
+        let lock = lock_file(&Record::worker_lock(paths, &r.id)?)?;
+        if crate::paths::try_lock_brief(&lock).is_ok() {
+            let mut r = Record::read(paths, &r.id)?;
+            run(paths, &mut r, sender).await;
+            outcomes.push(public_record(paths, &r));
+        }
+    }
     let store = load(paths)?;
     if !store.sessions.values().any(|s| s.enabled) {
-        return Ok(vec![]);
+        return Ok(outcomes);
     }
     private_dir(&paths.root.join(crate::layout::REGISTRY))?;
     let Some(_tick_lock) = try_lock_now(&paths.root.join(crate::layout::AUTO_RECOVER_TICK_LOCK))?
     else {
-        return Ok(vec![]);
+        return Ok(outcomes);
     };
-    let mut outcomes = vec![];
     let ids: Vec<String> = store
         .sessions
         .iter()
@@ -1974,6 +2124,46 @@ fn note(paths: &Paths, id: &str, state: &str, code: &str, detail: &str) {
     });
 }
 
+/// A new admitted auto_recover record (mode start) of `s` for `pane`, else the workspace `label`
+/// (1.48.0: else the session's stored Space).
+/// One restart or Auto Start admission (check and journal entry) per session at a time.
+fn admission(paths: &Paths, session: &str) -> Result<fs::File> {
+    crate::record::lock_exclusive(&Record::dir(paths).join(format!("{session}.admission.lock")))
+}
+fn record(s: &Session, pane: Option<String>, label: Option<String>, now: i64) -> Record {
+    Record {
+        schema_version: 1,
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: "auto_recover".into(),
+        trigger: String::new(),
+        session_id: s.id.clone(),
+        conversation_id: s.conversation_id.clone(),
+        provider: s.provider.clone(),
+        account: s.account.clone(),
+        name: s.name.clone(),
+        herdr_session: herdr_session_of(pane.as_deref()),
+        recorded_pane: pane,
+        workspace_label: label.or_else(|| s.space.clone()),
+        directory: s.directory.clone(),
+        pane: None,
+        pane_reused: None,
+        mode: Mode::Start.as_str().into(),
+        prompt: String::new(),
+        message_id: uuid::Uuid::new_v4().to_string(),
+        prompt_state: "skipped".into(),
+        prompt_attempts: 0,
+        prompt_detail: String::new(),
+        resume: "pending".into(),
+        phase: "admitted".into(),
+        detail: String::new(),
+        uncertain_from: None,
+        generation_after: None,
+        created_at: now,
+        updated_at: now,
+        restart: None,
+    }
+}
+
 async fn attempt<S: Sender>(
     paths: &Paths,
     s: &Session,
@@ -2001,6 +2191,7 @@ async fn attempt<S: Sender>(
         );
         return None;
     }
+    let admission = admission(paths, &s.id).ok()?;
     if Record::list(paths)
         .ok()?
         .iter()
@@ -2056,41 +2247,24 @@ async fn attempt<S: Sender>(
         Trigger::Crash(what) => ("crash", what.clone()),
     };
     let mut r = Record {
-        schema_version: 1,
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: "auto_recover".into(),
-        session_id: s.id.clone(),
-        conversation_id: s.conversation_id.clone(),
-        provider: s.provider.clone(),
-        account: s.account.clone(),
-        name: s.name.clone(),
-        herdr_session: hs,
-        recorded_pane: setting.last_pane.clone(),
-        // 1.48.0: the session's stored Space when no workspace was recorded.
-        workspace_label: setting.workspace_label.clone().or_else(|| s.space.clone()),
-        directory: s.directory.clone(),
-        pane: None,
-        pane_reused: None,
         mode: setting.mode().as_str().into(),
         prompt,
-        message_id: uuid::Uuid::new_v4().to_string(),
         prompt_state: if setting.mode() == Mode::Start {
             "skipped".into()
         } else {
             "pending".into()
         },
-        prompt_attempts: 0,
-        prompt_detail: String::new(),
-        resume: "pending".into(),
-        phase: "admitted".into(),
         detail: format!("Admitted ({trigger_name}): {trigger_detail}"),
         trigger: trigger_name.into(),
-        uncertain_from: None,
-        generation_after: None,
-        created_at: now,
-        updated_at: now,
+        ..record(
+            s,
+            setting.last_pane.clone(),
+            setting.workspace_label.clone(),
+            now,
+        )
     };
     r.save(paths).ok()?;
+    drop(admission);
     let id = s.id.clone();
     let boot = boot.map(str::to_owned);
     let array = array.map(str::to_owned);
@@ -2117,12 +2291,20 @@ async fn attempt<S: Sender>(
     Some(public_record(paths, &r))
 }
 
+fn every() -> u64 {
+    seconds("SESSIONSATION_AUTO_RECOVER_SECONDS", 15)
+}
 /// The supervisor loop (`SESSIONSATION_AUTO_RECOVER_SECONDS`, default 15; 0 disables).
 pub async fn monitor(paths: Paths) {
-    let every = seconds("SESSIONSATION_AUTO_RECOVER_SECONDS", 15);
+    // While it is off, `api restart` is refused: nothing would drive it.
+    let off = paths.root.join(MONITOR_OFF);
+    let every = every();
     if every == 0 {
+        let _ = private_dir(&paths.root.join(crate::layout::REGISTRY))
+            .and_then(|_| atomic_write(&off, b""));
         return;
     }
+    let _ = fs::remove_file(off);
     // The first check runs soon after startup: a host restart is the main case.
     tokio::time::sleep(crate::timing::secs(every.min(5))).await;
     loop {

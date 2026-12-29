@@ -24,8 +24,8 @@ pub const VERSION: u32 = 1;
 /// Contract semantic version: MAJOR breaking, MINOR additive (= `contract_revision`), PATCH fixes.
 pub const CONTRACT_MAJOR: u32 = VERSION;
 pub const CONTRACT_MINOR: u32 = 81;
-pub const CONTRACT_PATCH: u32 = 17;
-pub const CONTRACT_VERSION: &str = "1.81.17";
+pub const CONTRACT_PATCH: u32 = 18;
+pub const CONTRACT_VERSION: &str = "1.81.18";
 
 /// Accept `--api-version` MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH when MAJOR matches.
 pub fn parse_api_version(text: &str) -> Result<u32, String> {
@@ -342,6 +342,15 @@ pub enum Command {
         expected_generation: String,
         #[arg(long)]
         accept_risks: bool,
+        /// Claude (1.81.18): the operation id; a repeat answers the same operation.
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Claude: the session id again.
+        #[arg(long)]
+        confirm: Option<String>,
+        /// Claude: stop without waiting for the current turn to end.
+        #[arg(long)]
+        now: bool,
     },
     Stop {
         #[arg(long)]
@@ -782,7 +791,7 @@ pub async fn resume_current(
     }
     let request = inline::begin_resume(paths, &s, wanted, confirm_unfinished, &cwd)?;
     let result = async {
-        let s = named(paths, s, generation, name, pane_space.as_deref())?;
+        let s = named(paths, s, generation, name, (pane_space.as_deref(), None))?;
         inline::renamed(paths, &request, &s);
         if name.is_some() {
             inline::label_tab(&s.name);
@@ -2014,7 +2023,7 @@ pub fn capabilities() -> Value {
          "account_deletion":true,"account_removal":true,"account_rename":true,"account_limits":true,"new_account_name_max":crate::paths::NEW_ACCOUNT_NAME_MAX,"purge":false,"force_interrupt":false,"steer":true,"cross_provider_conversion":false,"operations":crate::provider::capabilities(ProviderId::Codex)},
         {"id":"claude","implemented":true,"enrollment":true,"adopt_config_dir":true,"login":"interactive_exec","usage":true,"usage_source":claude::USAGE_SOURCE,
          "new":true,"resume":true,"rename":true,"native_rename":false,"stop":true,
-         "account_switch":true,"restart":false,"submit":false,"queue":false,
+         "account_switch":true,"restart":true,"submit":false,"queue":false,
          "account_deletion":true,"account_removal":true,"account_rename":true,"account_refresh":true,"account_limits":true,"new_account_name_max":crate::paths::NEW_ACCOUNT_NAME_MAX,"headless_delivery":{"version":1,"command":"send","modes":["resume","new"],"semantics":"headless_print","requires_stopped_session":true,"timeout_seconds":{"default":crate::messaging::headless::DEFAULT_TIMEOUT_SECONDS,"max":crate::messaging::headless::MAX_TIMEOUT_SECONDS},"timeout_is_uncertain":true,"automatic_replay":false,"cancellation":false},
          "force_interrupt":false,"steer":false,"cross_provider_conversion":false,
          "operations":crate::provider::capabilities(ProviderId::Claude)},
@@ -2072,7 +2081,7 @@ pub fn capabilities() -> Value {
     value["antigravity_lifecycle"] = json!({"since_revision":25,"stop":{"method":"sigterm_exact_process","verified_by":["pid","process_start","command_line","account_home","conversation"],"wait_seconds":crate::provider::antigravity::STOP_SECONDS,"sigkill":false,"flushes_state":true,"errors":["SESSION_NOT_RUNNING","SESSION_STATE_UNVERIFIED","AMBIGUOUS_SESSION","STOP_TIMEOUT","STOP_UNAVAILABLE","STOP_FAILED"]},
         "archive":{"files":["conversations/<id>.db","conversations/<id>.db-wal","conversations/<id>.db-shm","brain/<id>/","annotations/<id>.pbtxt","presence/<id>.lock"],"index_row":"conversation_summaries.db row saved then removed in one SQLite transaction after a backup","delete_also_removes":["jetbox_summaries_proto.pb entry"],"unchanged":["history.jsonl","implicit/"],"match":"exact_conversation_id","refused_while":"a verified agy process (interactive or headless) holds the conversation"}});
     // Contract 1.59.0: Claude stop.
-    value["claude_lifecycle"] = json!({"since_contract":"1.59.0","version":1,"stop":{"method":"sigterm_exact_process","verified_by":["registry_pid","process_start","account_home","conversation"],"signal_handle":"pidfd","wait_seconds":claude::stop::STOP_SECONDS,"sigkill":false,"busy_turn":"interrupted","result_field":"interrupted_turn","not_running":"already_stopped","archived":"already_stopped with archived:true","refused":{"background":ops::UNSUPPORTED,"hosted":"HOSTED_SESSION","unregistered":"SESSION_STATE_UNVERIFIED"},"errors":["SESSION_STATE_UNVERIFIED","AMBIGUOUS_SESSION","STOP_TIMEOUT","STOP_UNAVAILABLE","STOP_FAILED"],"retryable":["STOP_TIMEOUT"]},"restart":false});
+    value["claude_lifecycle"] = json!({"since_contract":"1.59.0","version":1,"stop":{"method":"sigterm_exact_process","verified_by":["registry_pid","process_start","account_home","conversation"],"signal_handle":"pidfd","wait_seconds":claude::stop::STOP_SECONDS,"sigkill":false,"busy_turn":"interrupted","result_field":"interrupted_turn","not_running":"already_stopped","archived":"already_stopped with archived:true","refused":{"background":ops::UNSUPPORTED,"hosted":"HOSTED_SESSION","unregistered":"SESSION_STATE_UNVERIFIED"},"errors":["SESSION_STATE_UNVERIFIED","AMBIGUOUS_SESSION","STOP_TIMEOUT","STOP_UNAVAILABLE","STOP_FAILED"],"retryable":["STOP_TIMEOUT"]},"restart":{"since_contract":"1.81.18","kind":"restart","turn_wait_seconds":external::TERMINATE_WAIT_SECONDS}});
     // Contract 1.61.0: `api stop --wait` for every provider.
     value["stop_wait"] = json!({"since_contract":"1.61.0","flag":"--wait","providers":{"codex":"polls the terminate job to its end","claude":"already synchronous","antigravity":"already synchronous"},"timeout_seconds":300,"timeout_env":"SESSIONSATION_OPERATION_WAIT_MS","errors":["OPERATION_FAILED","OPERATION_TIMEOUT"],"retryable":["OPERATION_TIMEOUT"],"disable_auto_start":"after the stop completed (with --wait)"});
     value["stop_interrupt"] = json!({"since_contract":"1.68.2","flag":"--interrupt","providers":{"codex":"turn/interrupt on the active turn, then the terminate job ends the session at idle","claude":"accepted; the stop always interrupts","antigravity":"accepted; the stop always interrupts"},"result_field":"interrupted_turn"});
@@ -2461,7 +2470,7 @@ fn native_public(
     // Stop (Antigravity; Claude since 1.59.0): exactly while a verified process runs the conversation.
     let stop_reason = ops::ops(provider).native_stop_reason(running, observed, &caps);
     value["capabilities"] = json!({"rename":true,"native_rename":false,"resume":resumable,
-        "focus":running && attached,"switch_account":switch_account,"restart":false,"stop":stop_reason.is_none(),"move_space":false,
+        "focus":running && attached,"switch_account":switch_account,"restart":caps.restart.supported && stop_reason.is_none(),"stop":stop_reason.is_none(),"move_space":false,
         "change_directory":false,"move_project":false,"archive":false,"delete":false,
         "submit":false,"queue":false,"steer":false,"add_to_herdr":add_to_herdr});
     let resume_reason = if account_deleted {
@@ -3857,7 +3866,21 @@ async fn run_resolved(
         Command::Restart {
             session,
             expected_generation,
+            request_id,
+            confirm,
+            now,
+            ..
+        } if catalog::find(paths, &session)
+            .is_ok_and(|s| ops::holds(&s.provider, |f| f.stop == StopMethod::ClaudeProcess)) =>
+        {
+            let target = (session.as_str(), expected_generation.as_str());
+            auto_recover::restart(paths, target, (request_id, confirm), now).await?
+        }
+        Command::Restart {
+            session,
+            expected_generation,
             accept_risks,
+            ..
         } => {
             let (_, source) = selected(paths, &session, &expected_generation).await?;
             ensure!(!source.inactive, "SESSION_NOT_RUNNING");
@@ -3891,38 +3914,21 @@ async fn run_resolved(
         } if via_detach => {
             already_stopped(paths, &catalog::find(paths, &session)?, keep_pane).await?
         }
-        // Contract 1.63.0: Gemini CLI cannot run sessions for individual accounts any more.
+        // Claude and Antigravity stop natively; Gemini CLI cannot run sessions for individual
+        // accounts any more (contract 1.63.0).
         Command::Stop {
             session,
             expected_generation,
+            keep_pane,
             ..
         } if catalog::resolve(paths, &session, &expected_generation)
-            .is_ok_and(|s| provider::stop_shape::unsupported(&s.provider).is_some()) =>
+            .is_ok_and(|s| ops::holds(&s.provider, |f| f.stop != StopMethod::Supervisor)) =>
         {
             let s = catalog::resolve(paths, &session, &expected_generation)?;
-            let reason = provider::stop_shape::unsupported(&s.provider).unwrap_or_default();
-            return Err(provider::stop_shape::Unsupported(reason).into());
-        }
-        Command::Stop {
-            session,
-            expected_generation,
-            keep_pane,
-            ..
-        } if catalog::resolve(paths, &session, &expected_generation).is_ok_and(|s| {
-            ops::holds(&s.provider, |f| f.stop == StopMethod::AntigravityProcess)
-        }) =>
-        {
-            stop_antigravity(paths, &session, &expected_generation, keep_pane).await?
-        }
-        Command::Stop {
-            session,
-            expected_generation,
-            keep_pane,
-            ..
-        } if catalog::resolve(paths, &session, &expected_generation)
-            .is_ok_and(|s| ops::holds(&s.provider, |f| f.stop == StopMethod::ClaudeProcess)) =>
-        {
-            stop_claude(paths, &session, &expected_generation, keep_pane).await?
+            if let Some(reason) = provider::stop_shape::unsupported(&s.provider) {
+                return Err(provider::stop_shape::Unsupported(reason).into());
+            }
+            stop_native(paths, &session, &expected_generation, keep_pane, None).await?
         }
         Command::Stop {
             session,
@@ -4625,12 +4631,13 @@ async fn resume_into(
         &target,
         s.space.as_deref(),
     )?;
-    let s = resume_named(
+    let label = Some(destination.label.as_str());
+    let s = named(
         paths,
         s,
         expected_generation,
         name.as_deref(),
-        &destination.label,
+        (None, label),
     )?;
     std::env::set_current_dir(directory)?;
     let result = external::hosting::launch_placed(
@@ -4658,13 +4665,7 @@ async fn resume_into(
 pub(crate) async fn resume_launch_native(paths: &Paths, r: &resume::Request) -> Result<Value> {
     let (s, observation) = native_selected(paths, &r.session_id, &r.expected_generation)?;
     // Contract 1.66.2: no history: started again under the same id (`resumed_from`).
-    if native::without_history(&s, &observation) {
-        native::ensure_fresh_start(&s, &observation)?;
-    } else {
-        native::ensure_resumable(&s, &observation)?;
-    }
-    messaging::headless::ensure_idle(paths, &s.conversation_id)?;
-    let directory = native::resume_directory(&s, &observation)?;
+    let (directory, _) = native::resumable(paths, &s, &observation)?;
     let account = format!("{}:{}", s.provider, s.account);
     let (space, new_space) = match &r.space {
         launch::Space::Existing { id } => (Some(id.as_str()), None),
@@ -4689,95 +4690,26 @@ pub(crate) async fn resume_launch_native(paths: &Paths, r: &resume::Request) -> 
     )
     .await
 }
-/// Apply a resume's `--name`, unique only in the destination Space (not the old
-/// one); the Space itself is recorded after a verified start.
-fn resume_named(
-    paths: &Paths,
-    s: catalog::Session,
-    generation: &str,
-    name: Option<&str>,
-    destination: &str,
-) -> Result<catalog::Session> {
-    let wanted = name.unwrap_or(&s.name);
-    ensure!(
-        !catalog::space_taken(paths, Some(destination), wanted, &s.id)?,
-        "SESSION_NAME_EXISTS: \"{wanted}\" is already used in this Space"
-    );
-    if wanted == s.name {
-        return Ok(s);
-    }
-    catalog::rename_checked(
-        paths,
-        &s.id,
-        generation,
-        wanted,
-        None,
-        Some(destination),
-        "launch",
-    )
-}
-/// Apply an optional (bare) name and the destination Space before a resume
-/// (generation-checked, unique in the destination Space).
+/// Apply an optional (bare) name and the destination Space before a resume (generation-checked,
+/// unique in the destination Space). `unique_in` (an `api resume` destination, recorded only
+/// after a verified start) is where the name must be unique instead; the Space is not moved.
 fn named(
     paths: &Paths,
     s: catalog::Session,
     generation: &str,
     name: Option<&str>,
-    space: Option<&str>,
+    (space, unique_in): (Option<&str>, Option<&str>),
 ) -> Result<catalog::Session> {
     let wanted = name.unwrap_or(&s.name);
+    ensure!(
+        unique_in.is_none() || !catalog::space_taken(paths, unique_in, wanted, &s.id)?,
+        "SESSION_NAME_EXISTS: \"{wanted}\" is already used in this Space"
+    );
     let moved = space.is_some_and(|sp| s.space.as_deref() != Some(sp));
     if wanted == s.name && !moved {
         return Ok(s);
     }
-    catalog::rename_in_space(paths, &s.id, generation, wanted, space, "launch")
-}
-
-/// Stop one running Antigravity session: SIGTERM to its exact verified agy
-/// process (see `provider::antigravity::stop`). Synchronous: the result is
-/// final, with `phase:"complete"` only after the process exited.
-async fn stop_antigravity(
-    paths: &Paths,
-    id: &str,
-    generation: &str,
-    keep_pane: bool,
-) -> Result<Value> {
-    let (s, observation) = native_selected(paths, id, generation)?;
-    if observation.availability != "running" {
-        return already_stopped(paths, &s, keep_pane).await;
-    }
-    let account = native::account(paths, ProviderId::Antigravity, &s.account)?;
-    let _lock = crate::external::conversation_lock(paths, &s.conversation_id)?;
-    let (home, conversation) = (account.home.clone(), s.conversation_id.clone());
-    let target = observation.pid.zip(observation.process_start);
-    let launch = external::retire::launch();
-    let bound = launch.unwrap_or_else(|| external::reap::bind(paths, &s.id, target));
-    external::retire::provider_call(paths)?;
-    let stopped = tokio::task::spawn_blocking(move || {
-        provider::antigravity::stop(
-            &home,
-            &conversation,
-            std::time::Duration::from_secs(provider::antigravity::STOP_SECONDS),
-        )
-    })
-    .await??;
-    // The stop is verified (process gone by exact identity) only now; a failed stop returned above.
-    let id = external::retire::public_id();
-    let reap = external::reap::checked(&id, external::reap::reap(paths, &s.id, bound).await)?;
-    let target = observation
-        .attachment
-        .as_ref()
-        .or(s.attachment.as_ref())
-        .map(|a| a.target.clone());
-    let (pane_closed, pane_close_reason) = close_stopped_pane(paths, keep_pane, target).await?;
-    Ok(provider::stop_shape::shape(
-        json!({"id":id,"source_session_id":s.id,"kind":"terminate","phase":"complete",
-        "detail":"Antigravity received SIGTERM, flushed its conversation and exited; the session is saved and can be resumed.",
-        "pane_closed":pane_closed,"pane_close_reason":pane_close_reason,
-        "provider":"antigravity","signal":"SIGTERM","pid":stopped.pid,"process_start":stopped.process_start,
-        "provider_conversation_id":stopped.conversation_id,"source_account_id":format!("antigravity:{}",s.account),"reap":reap}),
-        &s,
-    ))
+    catalog::rename_checked(paths, &s.id, generation, wanted, space, unique_in, "launch")
 }
 
 /// Close the stopped session's recorded pane (unless `keep_pane`), after the stop is verified.
@@ -4803,58 +4735,93 @@ async fn close_stopped_pane(
 
 const CLAUDE_STOPPED: &str = "Claude Code received SIGTERM and exited; its transcript is saved and the session can be resumed.";
 const SANDBOX_STOPPED: &str = "The session's sandbox received SIGKILL and ended with Claude Code; its transcript is saved and the session can be resumed.";
-/// Stop one running interactive Claude session (contract 1.59.0): SIGTERM to the exact
-/// process Claude Code's registry names as the holder, re-verified by pid and start time
-/// (see `provider::claude::stop`). Synchronous like the Antigravity stop: `phase:"complete"`
+const AGY_STOPPED: &str = "Antigravity received SIGTERM, flushed its conversation and exited; the session is saved and can be resumed.";
+/// Stop one running native session: SIGTERM to the exact verified process (Claude since
+/// contract 1.59.0: the holder Claude Code's registry names, re-verified by pid and start; see
+/// `provider::claude::stop` and `provider::antigravity::stop`). Synchronous: `phase:"complete"`
 /// only after the process exited. No process: the idempotent `already_stopped` result.
-async fn stop_claude(paths: &Paths, id: &str, generation: &str, keep_pane: bool) -> Result<Value> {
+pub(crate) async fn stop_native(
+    paths: &Paths,
+    id: &str,
+    generation: &str,
+    keep_pane: bool,
+    bound: Option<Option<(u32, u64)>>,
+) -> Result<Value> {
     let s = catalog::resolve(paths, id, generation)?;
-    ensure!(
-        !external::archiving::is_archived(paths, &s.id)?,
-        "SESSION_ARCHIVED"
-    );
-    ensure!(
-        !claude::hosted::live(paths, &s.conversation_id),
-        "{}",
-        messaging::claude_steer::HOSTED_STOP
-    );
-    let (s, observation) = native_selected(paths, id, generation)?;
-    match observation.availability {
-        "running" => {}
-        "stopped" | "stale" => return already_stopped(paths, &s, keep_pane).await,
-        _ => bail!(
-            "SESSION_STATE_UNVERIFIED: the Claude session state could not be observed; nothing was signalled"
-        ),
+    let claude = ops::holds(&s.provider, |f| f.stop == StopMethod::ClaudeProcess);
+    if claude {
+        ensure!(
+            !external::archiving::is_archived(paths, &s.id)?,
+            "SESSION_ARCHIVED"
+        );
+        ensure!(
+            !claude::hosted::live(paths, &s.conversation_id),
+            "{}",
+            messaging::claude_steer::HOSTED_STOP
+        );
     }
-    let expected = observation
-        .pid
-        .zip(observation.process_start)
-        .context(claude::stop::NOT_REGISTERED)?;
-    let account = native::account(paths, ProviderId::Claude, &s.account)?;
+    let (s, observation) = native_selected(paths, id, generation)?;
+    if observation.availability != "running" {
+        ensure!(
+            !claude || matches!(observation.availability, "stopped" | "stale"),
+            "SESSION_STATE_UNVERIFIED: the Claude session state could not be observed; nothing was signalled"
+        );
+        ensure!(
+            bound
+                .flatten()
+                .is_none_or(|(p, t)| crate::proc::identity::gone(p, t)),
+            "STOP_TIMEOUT: the admitted process runs unregistered; nothing was stopped"
+        );
+        return already_stopped(paths, &s, keep_pane).await;
+    }
+    let target = observation.pid.zip(observation.process_start);
+    // A restart stops only the process it admitted (none: any running one is another).
+    ensure!(
+        bound.is_none_or(|b| b == target),
+        "SESSION_CHANGED: another process runs the session; nothing was stopped"
+    );
+    ensure!(
+        !claude || target.is_some(),
+        "{}",
+        claude::stop::NOT_REGISTERED
+    );
+    let provider = native::of(&s.provider).context(ops::UNSUPPORTED)?;
+    let account = native::account(paths, provider, &s.account)?;
     let _lock = crate::external::conversation_lock(paths, &s.conversation_id)?;
     let (home, conversation) = (account.home.clone(), s.conversation_id.clone());
     let launch = external::retire::launch();
-    let bound = launch.unwrap_or_else(|| external::reap::bind(paths, &s.id, Some(expected)));
+    let bound = launch.unwrap_or_else(|| external::reap::bind(paths, &s.id, target));
     external::retire::provider_call(paths)?;
     // Contract 1.80.3: only the session's own attested sandbox, observed as this exact process,
     // is stopped as a sandbox; anything else takes the registry-verified SIGTERM stop.
-    let sandboxed = crate::agent::sandbox_of(paths, &s.id)? == Some(expected);
-    let stopped = tokio::task::spawn_blocking(move || {
-        let wait = std::time::Duration::from_secs(claude::stop::STOP_SECONDS);
-        match sandboxed {
+    let sandboxed = claude && crate::agent::sandbox_of(paths, &s.id)? == target;
+    let stopped = tokio::task::spawn_blocking(move || -> Result<_> {
+        let secs = [
+            provider::antigravity::STOP_SECONDS,
+            claude::stop::STOP_SECONDS,
+        ];
+        let wait = std::time::Duration::from_secs(secs[usize::from(claude)]);
+        if !claude {
+            let x = provider::antigravity::stop(&home, &conversation, wait)?;
+            return Ok((x.pid, x.process_start, None, x.conversation_id));
+        }
+        let expected = target.unwrap_or_default();
+        let x = match sandboxed {
             true => crate::agent::stop_sandbox(expected, wait),
             false => claude::stop::stop(&home, &conversation, expected, wait),
-        }
+        }?;
+        Ok((x.pid, x.process_start, Some(x.was_busy), conversation))
     })
     .await?;
-    let stopped = match stopped {
+    let (pid, process_start, interrupted, conversation) = match stopped {
         Ok(stopped) => stopped,
         // It exited between the observation and the stop: nothing left to stop.
-        Err(e) if e.to_string().starts_with("SESSION_NOT_RUNNING") => {
+        Err(e) if claude && e.to_string().starts_with("SESSION_NOT_RUNNING") => {
             return already_stopped(paths, &s, keep_pane).await;
         }
         Err(e) => return Err(e),
     };
+    // The stop is verified (process gone by exact identity) only now.
     let id = external::retire::public_id();
     let reap = external::reap::checked(&id, external::reap::reap(paths, &s.id, bound).await)?;
     let target = observation
@@ -4863,13 +4830,13 @@ async fn stop_claude(paths: &Paths, id: &str, generation: &str, keep_pane: bool)
         .or(s.attachment.as_ref())
         .map(|a| a.target.clone());
     let (pane_closed, pane_close_reason) = close_stopped_pane(paths, keep_pane, target).await?;
+    let detail = [[AGY_STOPPED; 2], [CLAUDE_STOPPED, SANDBOX_STOPPED]][usize::from(claude)];
     Ok(provider::stop_shape::shape(
         json!({"id":id,"source_session_id":s.id,"kind":"terminate","phase":"complete",
-        "detail":([CLAUDE_STOPPED, SANDBOX_STOPPED][usize::from(sandboxed)]),
-        "pane_closed":pane_closed,"pane_close_reason":pane_close_reason,
-        "provider":"claude","signal":(["SIGTERM","SIGKILL"][usize::from(sandboxed)]),"pid":stopped.pid,"process_start":stopped.process_start,
-        "interrupted_turn":stopped.was_busy,
-        "provider_conversation_id":s.conversation_id,"source_account_id":format!("claude:{}",s.account),"reap":reap}),
+        "detail":detail[usize::from(sandboxed)],"pane_closed":pane_closed,"pane_close_reason":pane_close_reason,
+        "provider":s.provider,"signal":(["SIGTERM","SIGKILL"][usize::from(sandboxed)]),"pid":pid,"process_start":process_start,
+        "interrupted_turn":interrupted,"provider_conversation_id":conversation,
+        "source_account_id":format!("{}:{}",s.provider,s.account),"reap":reap}),
         &s,
     ))
 }

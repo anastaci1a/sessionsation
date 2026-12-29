@@ -219,7 +219,7 @@ See [session model](contract.md#session-model-and-one-pass-launch).
 
 ```sh
 sessionsation api stop --session ID --expected-generation G [--keep-pane] [--wait] [--interrupt] [--discard-queued] [--disable-auto-start]
-sessionsation api restart --session ID --expected-generation G
+sessionsation api restart --session ID --expected-generation G [--request-id UUID --confirm ID [--now]]
 sessionsation api switch --session ID --expected-generation G --to PROVIDER:OTHER [--accept-risks]
 sessionsation api relocate --session ID --expected-generation G --to /abs/dest [--move-files] [--dry-run]
 sessionsation api auto-start --session ID --expected-generation G --mode disabled|start|start_prompt [--prompt TEXT]

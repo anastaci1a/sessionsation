@@ -2147,6 +2147,7 @@ fn apply_hosted_reasons(value: &mut Value, hosted: bool) {
         return;
     }
     value["capabilities"]["stop"] = json!(false);
+    value["capabilities"]["restart"] = json!(false);
     value["capability_reasons"]["stop"] = json!(HOSTED_STOP);
     value["capability_reasons"]["restart"] = json!(HOSTED_STOP);
     value["capabilities"]["add_to_herdr"] = json!(false);

@@ -73,7 +73,7 @@ pub const NATIVE_ARCHIVE: &str = "stopped sessions: exact-id conversation files 
 pub const NATIVE_DELETE: &str = "stopped or archived sessions: exact-id conversation files and the catalog entry are deleted; refused while running or hosted (see each session's capability_reasons)";
 /// Contract 1.59.0: per-session availability is in each session's capabilities.
 pub const STOP: &str = "running interactive sessions: SIGTERM to the exact process Claude Code's registry names as the holder (pid and start time re-checked through a pidfd), then a bounded wait; never SIGKILL, a process that does not exit is reported; background (bg) and hosted sessions are refused";
-const NO_RESTART: &str = "no verified Claude restart: stop the session, then resume it";
+const RESTART: &str = "stops after the turn and resumes in the same pane (journaled)";
 
 /// Revision 16: per-session support (hosted or opted-in live sessions).
 pub const INPUT_DELIVERY: &str = "hosted sessions (stream-json worker) and live sessions of accounts with live steering enabled (peer message); see each session's capabilities";
@@ -89,7 +89,7 @@ pub fn capabilities() -> ProviderCapabilities {
         rename: yes(),
         native_rename: no(LABEL_ONLY),
         stop: yes_with(STOP),
-        restart: no(NO_RESTART),
+        restart: yes_with(RESTART),
         account_switch: yes_with(ACCOUNT_SWITCH),
         relocate: no(NATIVE_HOME_BOUND),
         move_space: no("HERDR space moves are verified only for Codex"),
@@ -749,7 +749,16 @@ fn environ_matches(pid: u32, home: &Path) -> bool {
     // Root alias (1.54.0): a process started with the old spelling of the home
     // (bind mount, not a symlink) is still this home.
     let canonical = |p: &Path| crate::alias::canonical(p).ok();
-    effective.is_some_and(|e| canonical(&e).is_some() && canonical(&e) == canonical(home))
+    let ok = effective
+        .as_ref()
+        .is_some_and(|e| canonical(e).is_some() && canonical(e) == canonical(home));
+    if !ok {
+        let (n, found) = (env.len(), effective.is_some());
+        eprintln!(
+            "claude registry: live pid {pid} rejected: environ ({n} vars, config dir {found}, paths matched false)"
+        );
+    }
+    ok
 }
 /// `sessions/<pid>.json` regular files of a home, as (pid, path); no directory is none.
 fn registry_files(home: &Path) -> Result<Vec<(u32, PathBuf)>> {

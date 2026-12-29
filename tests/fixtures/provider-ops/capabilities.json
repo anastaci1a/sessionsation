@@ -543,7 +543,10 @@
     "version": 1
   },
   "claude_lifecycle": {
-    "restart": false,
+    "restart": {
+      "kind": "restart",
+      "turn_wait_seconds": 1800
+    },
     "stop": {
       "archived": "already_stopped with archived:true",
       "busy_turn": "interrupted",
@@ -1463,8 +1466,8 @@
           "supported": true
         },
         "restart": {
-          "reason": "no verified Claude restart: stop the session, then resume it",
-          "supported": false
+          "reason": "stops after the turn and resumes in the same pane (journaled)",
+          "supported": true
         },
         "resume": {
           "supported": true
@@ -1487,7 +1490,7 @@
       },
       "queue": true,
       "rename": true,
-      "restart": false,
+      "restart": true,
       "resume": true,
       "session_name_max": 64,
       "steer": true,

@@ -106,7 +106,7 @@ fn rows_and_capabilities_carry_the_space_scoped_names() {
         json!({"version":1,"live_herdr_source":"host_tab_label","retained_when_unobserved":true,"host_labels_unique":false,"rename_updates_host":true})
     );
     assert_eq!(c["session_spaces"]["since_contract"], "1.48.0");
-    assert_eq!(c["contract_version"], "1.81.17");
+    assert_eq!(c["contract_version"], "1.81.18");
     assert_eq!(c["send_request"]["since_contract"], "1.64.0");
     let root = &c["root_alias"];
     assert_eq!(root["since_contract"], "1.54.0");
@@ -294,7 +294,14 @@ fn a_resume_name_is_unique_only_in_the_destination_space() {
     mk("foo", "old", "c2"); // exists only in the old space
     mk("bar", "x", "c3"); // exists in the destination
     // foo is free in X: renaming succeeds (not blocked by the old space's foo).
-    let r = resume_named(&paths, old.clone(), &old.generation(), Some("foo"), "x").unwrap();
+    let r = named(
+        &paths,
+        old.clone(),
+        &old.generation(),
+        Some("foo"),
+        (None, Some("x")),
+    )
+    .unwrap();
     assert_eq!(r.name, "foo");
     assert_eq!(
         r.space.as_deref(),
@@ -302,7 +309,14 @@ fn a_resume_name_is_unique_only_in_the_destination_space() {
         "the Space is recorded after the start"
     );
     // bar exists in X (case-insensitive): refused.
-    let e = resume_named(&paths, r.clone(), &r.generation(), Some("BAR"), "x").unwrap_err();
+    let e = named(
+        &paths,
+        r.clone(),
+        &r.generation(),
+        Some("BAR"),
+        (None, Some("x")),
+    )
+    .unwrap_err();
     assert!(format!("{e:#}").starts_with("SESSION_NAME_EXISTS"), "{e:#}");
 }
 #[test]

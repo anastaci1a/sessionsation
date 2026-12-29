@@ -91,7 +91,7 @@
         "move_space": "HERDR space moves are verified only for Codex",
         "native_rename": "label applied as --name on next launch/resume; live native title unchanged",
         "queue": "SESSION_NOT_RUNNING: use mode resume (headless) for a stopped session, or start it hosted",
-        "restart": "no verified Claude restart: stop the session, then resume it",
+        "restart": "stops after the turn and resumes in the same pane (journaled)",
         "restore": "SESSION_NOT_ARCHIVED",
         "resume": null,
         "steer": "SESSION_NOT_RUNNING: use mode resume (headless) for a stopped session, or start it hosted",

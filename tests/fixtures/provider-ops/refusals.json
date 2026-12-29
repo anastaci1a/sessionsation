@@ -184,8 +184,8 @@
     },
     "restart": {
       "error": {
-        "code": "UNSUPPORTED_PROVIDER_OPERATION",
-        "message": "UNSUPPORTED_PROVIDER_OPERATION",
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT: a Claude restart needs --request-id and --confirm",
         "native": null,
         "retryable": false
       },

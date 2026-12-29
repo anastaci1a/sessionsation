@@ -358,7 +358,7 @@ fn cleanup(t: &Setup, id: &str) {
 async fn enabling_works_on_a_stopped_session_and_disable_is_always_allowed() {
     let t = Setup::new().await;
     let caps = t.api(&["capabilities"]);
-    assert_eq!(caps["contract_version"], "1.81.17");
+    assert_eq!(caps["contract_version"], "1.81.18");
     for p in caps["providers"].as_array().unwrap() {
         assert_eq!(p["new_account_name_max"], 30);
         assert_eq!(p["account_display_name_max"], 64);
@@ -1363,4 +1363,108 @@ async fn readmission(repeat: bool) {
     let rec: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
     assert_ne!(rec["phase"], "failed", "{rec}");
     assert_ne!(rec["reason"], "launch_failed", "{rec}");
+}
+
+impl Setup {
+    /// `api restart` (contract 1.81.18) of a Claude session under `request`.
+    fn restart(&self, id: &str, request: &str, now: bool) -> Value {
+        let g = self.session(id)["generation"].clone();
+        let mut args = vec!["restart", "--session", id, "--expected-generation"];
+        args.extend([
+            g.as_str().unwrap(),
+            "--request-id",
+            request,
+            "--confirm",
+            id,
+        ]);
+        args.extend(now.then_some("--now"));
+        self.api(&args)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_waits_stops_only_the_admitted_process_and_resumes_it_in_the_same_pane() {
+    let t = Setup::new().await;
+    let (id, native) = t.stopped_session("a");
+    let pid = t.live_session(&id);
+    let (request, g) = (
+        uuid::Uuid::new_v4().to_string(),
+        t.session(&id)["generation"].clone(),
+    );
+    let dir = t.paths.root.join(sessionsation::layout::AUTO_RECOVERIES);
+    let file = dir.join(format!("{request}.json"));
+    let args = [
+        "restart",
+        "--session",
+        &id,
+        "--expected-generation",
+        g.as_str().unwrap(),
+    ];
+    let args = [&args[..], &["--request-id", &request, "--confirm", &id]].concat();
+    // Refused, nothing journaled: the fixture daemon's supervisor pass is off; then, with it on,
+    // no supervisor answers (its socket moved aside).
+    assert!(t.api_error(&args).contains("AUTO_RECOVER_UNSUPPORTED"));
+    std::fs::remove_file(t.paths.root.join("registry/auto-recover-off")).unwrap();
+    let (sock, aside) = (t.paths.control(), t.paths.root.join("control.aside"));
+    std::fs::rename(&sock, &aside).unwrap();
+    assert!(t.api_error(&args).contains("AUTO_RECOVER_UNSUPPORTED") && !file.exists());
+    std::fs::rename(&aside, &sock).unwrap();
+    let op = t.restart(&id, &request, true);
+    assert!(file.is_file() && !gone(pid), "{op}");
+    assert_eq!(op["restart"]["permissions"], "yolo");
+    assert!(op["restart"]["ending"]["background_tasks_reason"].is_string());
+    // Unfinished: another request answers the same operation.
+    let again = |now| t.restart(&id, &uuid::Uuid::new_v4().to_string(), now);
+    assert_eq!(again(false)["id"], op["id"]);
+    let done = &t.tick()[0];
+    assert!(
+        done["phase"] == "complete" && done["resume"]["pane_reused"] == true,
+        "{done}"
+    );
+    let running = t.session(&id);
+    assert!(gone(pid) && running["pid"] != pid, "{running}");
+    assert_eq!(running["attachment"]["target"], "herdr/fixture/w1:p2");
+    let launch = read(&t.home("a").join("fake-launch-resume"));
+    assert!(launch.contains(&format!("session={native}")) && launch.contains("bypass=1"));
+    assert_eq!(t.herdr_calls("tab create"), 1, "the same pane");
+    assert_eq!(t.restart(&id, &request, false)["phase"], "complete");
+    let pid = running["pid"].as_u64().unwrap() as i32;
+    let fails = |code| {
+        let d = t.tick()[0]["detail"].as_str().unwrap().to_owned();
+        d.starts_with(code) && !d.contains("signalled") && !gone(pid)
+    };
+    // The fake reports a busy turn: nothing is stopped while it runs.
+    let op = again(false);
+    assert!(t.tick()[0]["phase"] == "waiting_turn" && !gone(pid));
+    // Another process at the stop: nothing is stopped.
+    let file = dir.join(format!("{}.json", op["id"].as_str().unwrap()));
+    let mut rec: Value = serde_json::from_str(&read(&file)).unwrap();
+    (rec["phase"], rec["restart"]["process"]) = (json!("stopping"), json!([1, 1]));
+    std::fs::write(&file, rec.to_string()).unwrap();
+    assert!(fails("SESSION_CHANGED"));
+    // The admitted process lives without its registry entry: not "already stopped" (retryable).
+    let entry = t.home("a").join(format!("sessions/{pid}.json"));
+    let registered = read(&entry).replace("\"busy\"", "\"idle\"");
+    again(true);
+    std::fs::remove_file(&entry).unwrap();
+    assert!(fails("STOP_TIMEOUT"));
+    std::fs::write(&entry, registered).unwrap();
+    // The turn ended but HERDR is unreachable: stopped, not resumed, the reason recorded.
+    let op = again(false);
+    let mut tick = t.command(&["auto-recover-tick"]);
+    let out = tick.env("PATH", "/usr/bin:/bin").output().unwrap();
+    let failed = &serde_json::from_slice::<Vec<Value>>(&out.stdout).unwrap()[0];
+    assert!(
+        failed["id"] == op["id"]
+            && failed["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("PANE_NOT_AVAILABLE"),
+        "{failed}"
+    );
+    assert!(gone(pid) && t.session(&id)["availability"] == "stopped");
+    // A retry on the current generation skips the wait and the stop and resumes.
+    again(false);
+    assert_eq!(t.tick()[0]["phase"], "complete");
+    cleanup(&t, &id);
 }

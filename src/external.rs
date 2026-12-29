@@ -2087,6 +2087,7 @@ pub async fn retry(paths: &Paths, id: &str) -> Result<Job> {
     let pane = (!source.inactive).then_some(source.pane.as_str());
     let thread = source.inactive.then_some(source.thread_id.as_str());
     let options = MoveOptions::default();
+    let stopped = || pane.context("session is already stopped");
     match job.kind.as_str() {
         "account" => queue_move(paths, pane, thread, &job.target, options).await,
         "directory" => {
@@ -2101,22 +2102,8 @@ pub async fn retry(paths: &Paths, id: &str) -> Result<Job> {
             )
             .await
         }
-        "pause" => {
-            session_control::queue_pause(
-                paths,
-                pane.context("session is already stopped")?,
-                options,
-            )
-            .await
-        }
-        "terminate" => {
-            session_control::queue_termination(
-                paths,
-                pane.context("session is already stopped")?,
-                options,
-            )
-            .await
-        }
+        "pause" => session_control::queue_pause(paths, stopped()?, options).await,
+        "terminate" => session_control::queue_termination(paths, stopped()?, options).await,
         _ => bail!("unknown job type; choose an action from Sessions"),
     }
 }

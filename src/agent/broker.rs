@@ -39,7 +39,7 @@ enum Api {
     },
 }
 /// The closed allowlist: reads of the caller's own session, sends (to itself or its Space's lead,
-/// checked at the send), its own `compact --when-idle`, and caller.
+/// checked at the send), its own `compact --when-idle` and `restart`, and caller.
 /// Everything else (launch, accounts, global flags, other sessions) is `FORBIDDEN_FOR_ROLE`.
 pub fn admit(argv: &[String], session: &str) -> Result<()> {
     let Ok(Forwarded {
@@ -52,7 +52,9 @@ pub fn admit(argv: &[String], session: &str) -> Result<()> {
     let ok = match &command {
         C::Capabilities | C::Version | C::Send | C::Caller { .. } => true,
         C::State { watch, cached, .. } => !watch && *cached,
-        C::Observe { session, .. } | C::Answer { session, .. } => own(session),
+        C::Observe { session, .. } | C::Answer { session, .. } | C::Restart { session, .. } => {
+            own(session)
+        }
         C::Session {
             session: Some(s),
             action: None,
