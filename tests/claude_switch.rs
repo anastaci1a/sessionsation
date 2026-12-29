@@ -17,17 +17,6 @@ use harness::{assert_ok, install, read};
 #[path = "support/claude_fixture.rs"]
 mod claude_fixture;
 use claude_fixture::{Fixture, fixture};
-impl Fixture {
-    fn claude_sessions(&self) -> Vec<Value> {
-        self.api(&["state"])["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|s| s["provider"] == "claude")
-            .cloned()
-            .collect()
-    }
-}
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
@@ -107,12 +96,7 @@ impl Setup {
         let mut all = vec!["api"];
         all.extend_from_slice(args);
         let out = self.output(&all);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::api_result(args, &out)
     }
     fn api_error(&self, args: &[&str]) -> String {
         let mut all = vec!["api"];

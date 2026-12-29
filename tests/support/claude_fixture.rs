@@ -1,6 +1,6 @@
 //! The Claude fake-provider fixture shared by claude, inline_launch and claude_switch: a
 //! disposable state root with the fake Claude and Codex binaries and a running daemon. What a
-//! file needs differently (its own `claude_sessions`, helpers) stays in that file's `impl Fixture`.
+//! file needs differently (its own helpers) stays in that file's `impl Fixture`.
 #![allow(dead_code)]
 use crate::harness::{Process, api_result, binary, install, serve};
 use serde_json::Value;
@@ -43,6 +43,15 @@ impl Fixture {
         let out = self.run(&all);
         assert!(!out.status.success(), "{args:?} unexpectedly succeeded");
         String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+    pub fn claude_sessions(&self) -> Vec<Value> {
+        self.api(&["state"])["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["provider"] == "claude")
+            .cloned()
+            .collect()
     }
     pub fn session(&self, id: &str) -> Value {
         self.claude_sessions()

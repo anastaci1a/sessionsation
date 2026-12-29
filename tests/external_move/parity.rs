@@ -33,13 +33,7 @@ fn run(f: &Fixture, args: &[&str], envs: &[(&str, &str)]) -> (bool, Value) {
 }
 
 fn session(f: &Fixture) -> Value {
-    f.invoke(&["api", "state"])["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone()
+    id_row(&f.invoke(&["api", "state"])["result"])
 }
 
 fn stop(f: &Fixture, extra: &[&str], envs: &[(&str, &str)]) -> (bool, Value) {
@@ -577,7 +571,6 @@ async fn codex_observe_reports_the_last_reply_instruction_compaction_and_turns()
 /// the same request again is the same receipt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn codex_resume_launch_of_a_running_session_is_already_running() {
-    use std::process::Stdio;
     let f = Fixture::new().await;
     f.live(ID, false);
     let until = Instant::now() + Duration::from_secs(20);
@@ -599,32 +592,23 @@ async fn codex_resume_launch_of_a_running_session_is_already_running() {
         "expected_generation":s["generation"],"account_id":"codex:personal","name":"again",
         "host":{"session":"fixture","socket":socket},"space":{"kind":"existing","id":"w1"}});
     let start = || {
-        let mut child = Command::new(binary())
-            .env("TMUX", format!("{},1,0", f.socket))
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    f.tmp.path().display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
-            .env("FAKE_HERDR_DIR", &state)
-            .arg("--data-dir")
-            .arg(&f.paths.root)
-            .args(["api", "resume-launch", "start"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.to_string().as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
+        let out = harness::pipe(
+            Command::new(binary())
+                .env("TMUX", format!("{},1,0", f.socket))
+                .env(
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        f.tmp.path().display(),
+                        std::env::var("PATH").unwrap()
+                    ),
+                )
+                .env("FAKE_HERDR_DIR", &state)
+                .arg("--data-dir")
+                .arg(&f.paths.root)
+                .args(["api", "resume-launch", "start"]),
+            &body,
+        );
         assert_ok(&out);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     };
@@ -799,16 +783,7 @@ async fn codex_discarding_stop_passes_a_pending_plain_stop_of_the_same_session()
     )
     .parse()
     .unwrap();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = harness::proc_start(pid);
     let panes = f.paths.root.join(sessionsation::layout::MANAGED_PANES);
     fs::create_dir_all(&panes).unwrap();
     let home = f.paths.account("personal").unwrap();
@@ -867,28 +842,13 @@ async fn codex_rows_bind_callers_to_the_serving_app_server_and_thread_id() {
     assert_eq!(s["pid"], s["attachment"]["pid"], "{s}");
     assert_eq!(s["process_start"], s["attachment"]["process_start"], "{s}");
     let me = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = harness::proc_start(me);
     let binding = json!({"process":{"pid":me,"process_start":start},
         "env":{"name":"CODEX_THREAD_ID","value":ID}});
     assert_eq!(s["caller_binding"], binding, "{s}");
     assert_eq!(s["caller_binding_reason"], Value::Null);
     let cached = f.invoke(&["api", "state", "--cached"]);
-    let row = cached["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["conversation_id"] == ID)
-        .unwrap()
-        .clone();
+    let row = id_row(&cached["result"]);
     assert_eq!(row["caller_binding"], binding, "{row}");
     let caps = f.invoke(&["api", "capabilities"]);
     assert_eq!(caps["result"]["caller_binding"]["since_contract"], "1.71.3");
@@ -926,13 +886,7 @@ async fn a_settled_job_with_an_exiting_worker_is_not_a_pending_operation() {
     assert_eq!(live["pending_operation_id"], id, "{live}");
     let (ok, cached) = run(&f, &["state", "--cached"], &[]);
     assert!(ok, "{cached}");
-    let cached = cached["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone();
+    let cached = id_row(&cached["result"]);
     assert_eq!(cached["pending_operations"], json!([]), "{cached}");
     let (ok, refused) = stop(&f, &[], &[]);
     assert!(!ok, "{refused}");

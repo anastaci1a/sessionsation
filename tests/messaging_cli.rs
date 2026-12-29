@@ -3,6 +3,8 @@
     reason = "integration tests are exempt from owned roles (src/guard.rs)"
 )]
 use serde_json::{Value, json};
+#[path = "support/harness.rs"]
+mod harness;
 use std::{
     io::Write,
     path::Path,
@@ -122,16 +124,7 @@ async fn correlated_reply_survives_real_cli_process_retries_and_restarts() {
     let mut input = fixtures["enqueue"].clone();
     input["expires_at"] = json!(sessionsation::daemon::now() + 300);
     let pid = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = harness::proc_start(pid);
     fs::write(
         root.join(sessionsation::layout::MANAGED_PANES)
             .join("1.json"),
@@ -266,16 +259,7 @@ async fn modes_discover_two_managed_targets_without_registration_and_fail_closed
     let root = tmp.path().join("state");
     fs::create_dir_all(root.join(sessionsation::layout::MANAGED_PANES)).unwrap();
     let pid = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = harness::proc_start(pid);
     let ids = [
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
@@ -474,16 +458,7 @@ async fn native_modes_queue_roundtrip_fifo_lost_ack_retry_cancel_and_emergency_g
     fs::create_dir_all(root.join(sessionsation::layout::MANAGED_PANES)).unwrap();
     fs::create_dir_all(home.join("app-server-control")).unwrap();
     let pid = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = harness::proc_start(pid);
     let session = "22222222-2222-4222-8222-222222222222";
     fs::write(
         root.join(sessionsation::layout::MANAGED_PANES)
@@ -673,16 +648,7 @@ async fn busy_submit_native_guard_uncertainty_and_restart_never_resend_or_claim_
     fs::create_dir_all(root.join(sessionsation::layout::MANAGED_PANES)).unwrap();
     fs::create_dir_all(home.join("app-server-control")).unwrap();
     let pid = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = harness::proc_start(pid);
     let session = "22222222-2222-4222-8222-222222222222";
     fs::write(
         root.join(sessionsation::layout::MANAGED_PANES)
@@ -871,16 +837,7 @@ async fn stock_submit_resume_and_read_only_states_survive_cli_restart() {
     fs::create_dir_all(home.join("app-server-control")).unwrap();
     let id = "11111111-1111-4111-8111-111111111111";
     let pid = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = harness::proc_start(pid);
     fs::write(
         root.join(sessionsation::layout::MANAGED_PANES)
             .join("1.json"),

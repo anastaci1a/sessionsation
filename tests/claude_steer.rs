@@ -9,7 +9,6 @@
 use serde_json::{Value, json};
 use sessionsation::{daemon, paths::Paths};
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
@@ -153,30 +152,13 @@ impl Fixture {
             .unwrap_or(Value::Null)
     }
     fn send(&self, body: &Value) -> Output {
-        let mut child = self
-            .command(&["api", "send"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.to_string().as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+        harness::pipe(&mut self.command(&["api", "send"]), body)
     }
     fn send_ok(&self, body: &Value) -> Value {
-        let out = self.send(body);
-        assert_ok(&out);
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::accepted(&self.send(body))
     }
     fn send_err(&self, body: &Value) -> String {
-        let out = self.send(body);
-        assert!(!out.status.success(), "unexpectedly accepted {body}");
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        harness::refused(body, &self.send(body))
     }
     fn settled(&self, message: &str) -> Value {
         let mut last = Value::Null;
@@ -1185,19 +1167,7 @@ async fn agent_sends_use_the_native_peer_protocol_and_report_every_receipt_hones
         if let Some(e) = env {
             c.env("SESSIONSATION_SENDER_COMPONENT", e);
         }
-        let mut child = c
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b.to_string().as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+        harness::pipe(&mut c, b)
     };
     // Contract 1.51.0: the component is rendered bare, unless it names a catalog session
     // (case-insensitively) or is `sessionsation`; then the prefixed form, never refused.

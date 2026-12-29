@@ -22,13 +22,7 @@ fn run(f: &Fixture, args: &[&str]) -> (bool, Value) {
 }
 
 fn session(f: &Fixture) -> Value {
-    f.invoke(&["api", "state"])["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone()
+    id_row(&f.invoke(&["api", "state"])["result"])
 }
 
 /// The live incident of 1.73.12: a stop asks whether to end a background terminal, and the
@@ -60,13 +54,8 @@ async fn codex_stop_awaiting_background_approval_is_named_listed_and_joined() {
         "created_at":asked["created_at"],"expires_at":at,"unresolved":false,"question":question,
         "confirmation_seq":1,"resolve":respond}]);
     assert_eq!(session(&f)["pending_operations"], listed);
-    let cached = f.invoke(&["api", "state", "--cached"])["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()["pending_operations"]
-        .clone();
+    let cached =
+        id_row(&f.invoke(&["api", "state", "--cached"])["result"])["pending_operations"].clone();
     assert_eq!(cached, listed);
     // A repeated stop answers the same job; with --wait (which no wait can finish) at once,
     // with the code, the named message and the job.
@@ -273,13 +262,8 @@ async fn a_stop_whose_worker_died_is_listed_and_named_alike_until_recovered() {
         "resolve":resolve}]);
     let s = session(&f);
     assert_eq!(s["pending_operations"], listed, "{s}");
-    let cached = f.invoke(&["api", "state", "--cached"])["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()["pending_operations"]
-        .clone();
+    let cached =
+        id_row(&f.invoke(&["api", "state", "--cached"])["result"])["pending_operations"].clone();
     assert_eq!(cached, listed);
     let archive = |s: &Value, request: &str| {
         let sid = s["id"].as_str().unwrap();

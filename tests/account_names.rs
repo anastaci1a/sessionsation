@@ -203,16 +203,7 @@ async fn rows_expose_display_folder_mismatch_and_running_sessions() {
 /// A catalog entry attached to this live test process is a running session.
 fn run_session(f: &Fixture, provider: ProviderId, account: &str) {
     let me = std::process::id();
-    let stat = std::fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
-    let start: u64 = stat
-        .rsplit_once(')')
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = harness::proc_start(me);
     sessionsation::catalog::record_provider_launch(
         &f.paths,
         provider,

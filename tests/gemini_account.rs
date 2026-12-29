@@ -13,20 +13,13 @@ use sessionsation::{
 };
 use std::{
     path::Path,
-    process::{Child, Command, Stdio},
+    process::Command,
     time::{Duration, Instant},
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::wait_daemon;
+use harness::serve;
 
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 fn api(paths: &Paths, args: &[&str]) -> Value {
     let out = Command::new(env!("CARGO_BIN_EXE_sessionsation"))
         .arg("--data-dir")
@@ -35,12 +28,7 @@ fn api(paths: &Paths, args: &[&str]) -> Value {
         .args(args)
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+    harness::api_result(args, &out)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -63,18 +51,7 @@ async fn an_enrolled_gemini_account_is_deletable_and_its_history_is_preserved() 
     std::fs::write(gemini.join("history/marker"), "history").unwrap();
     std::fs::write(gemini.join("oauth_creds.json"), "synthetic").unwrap();
     std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    let _daemon = Process(
-        Command::new(env!("CARGO_BIN_EXE_sessionsation"))
-            .arg("--data-dir")
-            .arg(&paths.root)
-            .args(["daemon", "serve"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_daemon(&paths).await;
+    let _daemon = serve(&paths).await;
     // The provider entry says deletion and removal are supported (and, since 1.70.0, new again).
     let caps = api(&paths, &["capabilities"]);
     let g = caps["providers"]

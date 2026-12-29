@@ -98,32 +98,17 @@ impl Fixture {
         (s["id"].as_str().unwrap().to_owned(), native)
     }
     fn send(&self, body: &Value) -> Output {
-        let mut child = self
-            .command(&["api", "send"])
-            .env("GEMINI_API_KEY", "key-must-not-reach-gemini")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.to_string().as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+        harness::pipe(
+            self.command(&["api", "send"])
+                .env("GEMINI_API_KEY", "key-must-not-reach-gemini"),
+            body,
+        )
     }
     fn send_ok(&self, body: &Value) -> Value {
-        let out = self.send(body);
-        assert_ok(&out);
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::accepted(&self.send(body))
     }
     fn send_err(&self, body: &Value) -> String {
-        let out = self.send(body);
-        assert!(!out.status.success(), "unexpectedly accepted {body}");
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        harness::refused(body, &self.send(body))
     }
     fn settled(&self, message: &str) -> Value {
         let mut last = Value::Null;

@@ -6,13 +6,7 @@ fn api(f: &Fixture, args: &[&str]) -> Value {
     f.invoke(&all)["result"].clone()
 }
 fn target(f: &Fixture) -> Value {
-    api(f, &["state"])["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone()
+    id_row(&api(f, &["state"]))
 }
 fn start(f: &Fixture, kind: &str, s: &Value, request: &str) -> Value {
     api(
@@ -418,12 +412,7 @@ async fn external_inactive_history_can_archive_and_delete_without_enrollment() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
     };
     let snapshot = external(&["state"]);
-    let saved = snapshot["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let saved = id_row(&snapshot);
     assert_eq!(saved["account_id"], "codex:external");
     assert_eq!(saved["capabilities"]["archive"], true);
     assert_eq!(saved["capabilities"]["delete"], true);
@@ -487,13 +476,7 @@ async fn a_cached_read_after_an_async_stop_shows_it_stopped_and_archive_accepts_
     );
     f.wait(job["id"].as_str().unwrap(), "complete").await;
     let _ = pane;
-    let cached = api(&f, &["state", "--cached"])["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone();
+    let cached = id_row(&api(&f, &["state", "--cached"]));
     assert_ne!(cached["availability"], "running", "{cached}");
     assert_ne!(cached["generation"], before["generation"], "{cached}");
     let rid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";

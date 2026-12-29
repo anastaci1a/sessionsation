@@ -14,22 +14,11 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, assert_ok, binary, install, kill, read};
+use harness::{Process, assert_ok, binary, install, kill, proc_start, read};
 #[path = "support/claude_fixture.rs"]
 mod claude_fixture;
 use claude_fixture::{Fixture, fixture};
 
-impl Fixture {
-    fn claude_sessions(&self) -> Vec<Value> {
-        self.api(&["state"])["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|s| s["provider"] == "claude")
-            .cloned()
-            .collect()
-    }
-}
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
@@ -238,15 +227,7 @@ async fn enrollment_requires_a_platform_and_names_are_unique_per_provider() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_sessions_launch_track_live_identity_rename_and_resume() {
     let f = fixture().await;
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
     let launcher = f.api(&["launcher", "new", "--account", "claude:personal"]);
     let argv: Vec<_> = launcher["argv"]
         .as_array()
@@ -895,32 +876,17 @@ impl Fixture {
         (s["id"].as_str().unwrap().to_owned(), native)
     }
     fn send(&self, body: &Value) -> Output {
-        let mut child = self
-            .command(&["api", "send"])
-            .env("ANTHROPIC_API_KEY", "sk-test-must-not-reach-claude")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.to_string().as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+        harness::pipe(
+            self.command(&["api", "send"])
+                .env("ANTHROPIC_API_KEY", "sk-test-must-not-reach-claude"),
+            body,
+        )
     }
     fn send_ok(&self, body: &Value) -> Value {
-        let out = self.send(body);
-        assert_ok(&out);
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::accepted(&self.send(body))
     }
     fn send_err(&self, body: &Value) -> String {
-        let out = self.send(body);
-        assert!(!out.status.success(), "unexpectedly accepted {body}");
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        harness::refused(body, &self.send(body))
     }
     fn settled(&self, message: &str) -> Value {
         let mut last = Value::Null;
@@ -1550,18 +1516,6 @@ async fn display_names_rename_any_provider_without_changing_identity() {
         assert_eq!(p["account_rename"], true);
     }
 }
-
-fn proc_start(pid: u32) -> u64 {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    stat.rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap()
-}
 /// A transcript with metadata only (and a private message the API must never echo).
 fn transcript(home: &Path, cwd: &Path, id: &str) -> PathBuf {
     let dir = home
@@ -1603,19 +1557,23 @@ fn by_conversation(f: &Fixture, id: &str) -> Value {
         .find(|s| s["conversation_id"] == id)
         .unwrap_or_else(|| panic!("no session for {id}"))
 }
+/// The session row of the fake Claude process `pid`, once it registered.
+fn registered(f: &Fixture, home: &Path, pid: u32) -> Value {
+    wait_for("fake claude launch", || {
+        home.join("sessions").join(format!("{pid}.json")).exists()
+    });
+    let conversation = read(&home.join("fake-launch-new"))
+        .lines()
+        .find_map(|l| l.strip_prefix("session="))
+        .unwrap()
+        .to_owned();
+    by_conversation(f, &conversation)
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_identity_follows_switches_continuations_and_killed_processes() {
     let f = fixture().await;
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
     let other = uuid::Uuid::new_v4().to_string();
     transcript(&home, &f.project, &other);
     // A terminal-attached launch (tmux pane recorded before exec).
@@ -1894,12 +1852,7 @@ async fn add_to_herdr_attaches_background_sessions_only_and_never_duplicates() {
     };
     let ok = |args: &[&str]| {
         let out = hosted(args);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::api_result(args, &out)
     };
     let err = |args: &[&str]| {
         let out = hosted(args);
@@ -1907,15 +1860,7 @@ async fn add_to_herdr_attaches_background_sessions_only_and_never_duplicates() {
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
     let calls = || read(&state.join("calls"));
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
 
     // A background-daemon session: a live process registered with kind "bg".
     let bg = uuid::Uuid::new_v4().to_string();
@@ -2225,15 +2170,7 @@ async fn add_to_herdr_attaches_background_sessions_only_and_never_duplicates() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn continuation_identity_is_stable_across_repeated_state_calls_and_old_writers() {
     let f = fixture().await;
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
     let [a1, a2, b1, b2] = std::array::from_fn(|_| uuid::Uuid::new_v4().to_string());
     let paths: Vec<_> = [&a1, &a2, &b1, &b2]
         .iter()
@@ -2728,15 +2665,7 @@ fn tree(dir: &Path) -> Vec<(PathBuf, String)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_sessions_archive_restore_and_delete_only_their_own_files() {
     let f = fixture().await;
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
     let (mine, other) = (
         uuid::Uuid::new_v4().to_string(),
         uuid::Uuid::new_v4().to_string(),
@@ -2965,15 +2894,7 @@ async fn claude_sessions_archive_restore_and_delete_only_their_own_files() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn running_sessions_are_refused_and_merged_lineages_move_together() {
     let f = fixture().await;
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
     let (a1, a2) = (
         uuid::Uuid::new_v4().to_string(),
         uuid::Uuid::new_v4().to_string(),
@@ -3086,15 +3007,7 @@ fn set_registry_field(home: &Path, pid: u32, key: &str, value: Value) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn active_since_comes_from_the_registry_never_a_bg_spare_and_is_null_when_unknown() {
     let f = fixture().await;
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
     let spawn = |args: &[&str]| {
         let p = Process(
             Command::new(args[0])
@@ -3164,15 +3077,7 @@ async fn active_since_comes_from_the_registry_never_a_bg_spare_and_is_null_when_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_removes_only_its_own_empty_project_dir_and_redacts_the_manifest() {
     let f = fixture().await;
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
     let mine = uuid::Uuid::new_v4().to_string();
     let path = transcript(&home, &f.project, &mine);
     let dir = path.parent().unwrap().to_path_buf();
@@ -3285,15 +3190,7 @@ async fn bypass_warning_defaults_to_skip_and_toggles_one_key() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_last_accessed_is_the_last_transcript_record_and_null_without_a_source() {
     let f = fixture().await;
-    assert!(
-        f.run(&["account", "add", "--platform", "claude", "personal"])
-            .status
-            .success()
-    );
-    let home = f.home("personal");
-    wait_for("auth status poll", || {
-        f.api(&["account", "list"])[0]["auth_required"] == false
-    });
+    let home = claude_account(&f);
     let id = uuid::Uuid::new_v4().to_string();
     let path = transcript(&home, &f.project, &id);
     // Creation time is 2026-01-01; the last record decides.
@@ -3504,16 +3401,7 @@ async fn space_scoped_names_resolve_rename_and_set_space() {
     assert_eq!(row["space"], "Main");
     assert_eq!(row["canonical"], "Main:LEAD");
     // A live HERDR terminal is moved with move-space, never set-space.
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", std::process::id())).unwrap();
-    let start: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let start = proc_start(std::process::id());
     let live = launch(
         "live",
         Some(catalog::Attachment {
@@ -3592,15 +3480,8 @@ async fn stop_sends_sigterm_to_the_running_claude_process_and_waits_for_its_exit
         .spawn()
         .unwrap();
     let pid = child.id();
-    wait_for("fake claude launch", || {
-        home.join("sessions").join(format!("{pid}.json")).exists()
-    });
-    let conversation = read(&home.join("fake-launch-new"))
-        .lines()
-        .find_map(|l| l.strip_prefix("session="))
-        .unwrap()
-        .to_owned();
-    let s = by_conversation(&f, &conversation);
+    let s = registered(&f, &home, pid);
+    let conversation = s["conversation_id"].as_str().unwrap().to_owned();
     assert_eq!(s["availability"], "running");
     assert_eq!(s["pid"], pid);
     assert_eq!(s["capabilities"]["stop"], true, "{s}");
@@ -4246,15 +4127,8 @@ async fn stop_result_keys_are_identical_per_provider_for_claude() {
         .spawn()
         .unwrap();
     let pid = child.id();
-    wait_for("fake claude launch", || {
-        home.join("sessions").join(format!("{pid}.json")).exists()
-    });
-    let conversation = read(&home.join("fake-launch-new"))
-        .lines()
-        .find_map(|l| l.strip_prefix("session="))
-        .unwrap()
-        .to_owned();
-    let s = by_conversation(&f, &conversation);
+    let s = registered(&f, &home, pid);
+    let conversation = s["conversation_id"].as_str().unwrap().to_owned();
     let id = s["id"].as_str().unwrap().to_owned();
     let stopped = stop(&f, &s);
     parity_keys::assert_stop_shape(&stopped, &id, "claude");
@@ -5102,15 +4976,7 @@ async fn host_gated_public_stop_reaps_its_generation_and_spares_another() {
         .spawn()
         .unwrap();
     let pid = child.id();
-    wait_for("fake claude launch", || {
-        home.join("sessions").join(format!("{pid}.json")).exists()
-    });
-    let conversation = read(&home.join("fake-launch-new"))
-        .lines()
-        .find_map(|l| l.strip_prefix("session="))
-        .unwrap()
-        .to_owned();
-    let s = by_conversation(&f, &conversation);
+    let s = registered(&f, &home, pid);
     let session = root.join("sessionsation").join(s["id"].as_str().unwrap());
     let leaf = session.join(format!("{pid}-{}", proc_start(pid)));
     let procs = std::fs::read_to_string(leaf.join("cgroup.procs")).unwrap();
@@ -5169,15 +5035,7 @@ async fn a_retirement_stop_whose_request_dies_after_the_signal_is_never_sent_aga
         .spawn()
         .unwrap();
     let pid = child.id();
-    wait_for("fake claude launch", || {
-        home.join("sessions").join(format!("{pid}.json")).exists()
-    });
-    let conversation = read(&home.join("fake-launch-new"))
-        .lines()
-        .find_map(|l| l.strip_prefix("session="))
-        .unwrap()
-        .to_owned();
-    let s = by_conversation(&f, &conversation);
+    let s = registered(&f, &home, pid);
     let mut args = vec!["api".to_owned()];
     args.extend(stop_args(&s));
     args.extend(["--retirement".into(), "R".into()]);

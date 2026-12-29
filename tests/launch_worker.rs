@@ -13,7 +13,7 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::binary;
+use harness::{binary, proc_start};
 
 fn now() -> i64 {
     SystemTime::now()
@@ -83,17 +83,6 @@ impl Fixture {
         }
     }
 }
-fn start_time(pid: u32) -> u64 {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    stat.rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap()
-}
 fn wait_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
     let until = Instant::now() + Duration::from_secs(30);
     loop {
@@ -141,7 +130,7 @@ fn a_status_probe_holding_the_lock_cannot_make_the_worker_fail() {
 #[test]
 fn a_slow_starting_worker_is_not_marked_failed() {
     let mut slow = Command::new("sleep").arg("30").spawn().unwrap();
-    let (pid, start) = (slow.id(), start_time(slow.id()));
+    let (pid, start) = (slow.id(), proc_start(slow.id()));
     let f = Fixture::admitted(|r| {
         r["created_at"] = json!(now() - 30);
         r["updated_at"] = json!(now() - 30);
@@ -226,7 +215,7 @@ fn uncertain(worker: Option<(u32, u64)>) -> Fixture {
 /// A worker identity (pid, start time) whose process has exited.
 fn dead_worker() -> (u32, u64) {
     let mut child = Command::new("true").spawn().unwrap();
-    let identity = (child.id(), start_time(child.id()));
+    let identity = (child.id(), proc_start(child.id()));
     child.wait().unwrap();
     identity
 }

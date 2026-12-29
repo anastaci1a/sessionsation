@@ -43,6 +43,16 @@ fn settle() -> Duration {
 use tokio::net::UnixListener;
 use tokio_tungstenite::tungstenite::Message;
 const ID: &str = "11111111-1111-4111-8111-111111111111";
+/// The session row of conversation `ID` in an `api state` payload (`{"sessions": [...]}`).
+fn id_row(state: &Value) -> Value {
+    state["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["conversation_id"] == ID)
+        .unwrap()
+        .clone()
+}
 fn command(root: &Path, socket: &str, args: &[&str]) -> Output {
     Command::new(binary())
         .env("TMUX", format!("{socket},1,0"))
@@ -1183,15 +1193,7 @@ async fn api_switch_of_a_saved_codex_session_rehomes_it_through_the_move_job() {
             .collect::<String>(),
     )
     .unwrap();
-    let row = |f: &Fixture| {
-        f.invoke(&["api", "state"])["result"]["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["conversation_id"] == ID)
-            .unwrap()
-            .clone()
-    };
+    let row = |f: &Fixture| id_row(&f.invoke(&["api", "state"])["result"]);
     let before = row(&f);
     assert_eq!(before["capabilities"]["switch_account"], true, "{before}");
     let (id, generation) = (
@@ -1292,13 +1294,7 @@ async fn api_switch_never_answers_a_pending_saved_resume_job() {
             .collect::<String>(),
     )
     .unwrap();
-    let row = f.invoke(&["api", "state"])["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone();
+    let row = id_row(&f.invoke(&["api", "state"])["result"]);
     let (id, generation) = (
         row["id"].as_str().unwrap(),
         row["generation"].as_str().unwrap(),
@@ -1359,13 +1355,7 @@ async fn saved_switch_conflicts_answer_like_running_ones() {
     .unwrap();
     let switch = |f: &Fixture| {
         let state = f.invoke(&["api", "state"]);
-        let row = state["result"]["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["conversation_id"] == ID)
-            .unwrap()
-            .clone();
+        let row = id_row(&state["result"]);
         let (id, generation) = (
             row["id"].as_str().unwrap(),
             row["generation"].as_str().unwrap(),
@@ -1490,22 +1480,9 @@ async fn installed_owner_handoff_preserves_native_agent_and_catalog() {
     let f = Fixture::new().await;
     let pane = f.live(ID, true);
     let before = f.invoke(&["api", "state"]);
-    let source = before["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone();
+    let source = id_row(&before["result"]);
     let pid = source["attachment"]["pid"].as_u64().unwrap() as u32;
-    let process_start = || {
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        stat[stat.rfind(')').unwrap() + 2..]
-            .split_whitespace()
-            .nth(19)
-            .unwrap()
-            .to_owned()
-    };
+    let process_start = || harness::proc_start(pid).to_string();
     let started = process_start();
     let home = f.paths.account("personal").unwrap();
     f.invoke(&["daemon", "stop"]);
@@ -1558,12 +1535,7 @@ async fn installed_owner_handoff_preserves_native_agent_and_catalog() {
         "active"
     );
     let after = f.invoke(&["api", "state"]);
-    let current = after["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let current = id_row(&after["result"]);
     assert_eq!(current["id"], source["id"]);
     assert_eq!(current["attachment"], source["attachment"]);
     assert_eq!(current["account_id"], source["account_id"]);
@@ -2591,12 +2563,7 @@ async fn relocation_moves_folder_preserves_history_and_rejects_collisions() {
     f.a.lock().unwrap().threads.get_mut(ID).unwrap()["historyMode"] = json!("paginated");
     tokio::time::sleep(Duration::from_millis(100)).await;
     let state = f.invoke(&["api", "state"]);
-    let selected = state["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let selected = id_row(&state["result"]);
     let session = selected["id"].as_str().unwrap();
     let generation = selected["generation"].as_str().unwrap();
     assert_eq!(selected["capabilities"]["move_project"], true);
@@ -3721,13 +3688,7 @@ async fn public_catalog_ids_names_and_stale_targets_survive_runtime_changes() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let state = f.invoke(&["api", "state"]);
     assert_eq!(state["api_version"], 1);
-    let session = state["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone();
+    let session = id_row(&state["result"]);
     let id = session["id"].as_str().unwrap();
     assert!(
         session["directory"].as_str().is_some(),
@@ -3856,12 +3817,7 @@ async fn public_busy_switch_waits_without_steering_and_keeps_original_process() 
     let pane = f.live(ID, true);
     f.a.lock().unwrap().hold_busy = true;
     let state = f.invoke(&["api", "state"]);
-    let session = state["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let session = id_row(&state["result"]);
     let job = f.invoke(&[
         "api",
         "switch",
@@ -3883,12 +3839,7 @@ async fn public_busy_switch_waits_without_steering_and_keeps_original_process() 
     );
     // A repeat with the current generation answers the same job (unchanged by 1.73.5).
     let state = f.invoke(&["api", "state"]);
-    let current = state["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let current = id_row(&state["result"]);
     let repeat = f.invoke(&[
         "api",
         "switch",
@@ -4008,12 +3959,7 @@ async fn public_stop_preserves_manual_intent_even_when_account_is_disabled() {
     let f = Fixture::new().await;
     f.live(ID, false);
     let state = f.invoke(&["api", "state"]);
-    let s = state["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let s = id_row(&state["result"]);
     f.invoke(&["account", "disable", "personal"]);
     let job = f.invoke(&[
         "api",
@@ -4107,12 +4053,7 @@ async fn public_error_lifecycle_uses_bounded_summary_and_keeps_identity() {
             thread["turns"] = json!([{"id":"failed-turn","status":turn,"error":{"message":"Capacity unavailable","codexErrorInfo":"usageLimitExceeded"}}]);
         }
         let state = f.invoke(&["api", "state"]);
-        let session = state["result"]["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["conversation_id"] == ID)
-            .unwrap();
+        let session = id_row(&state["result"]);
         for capability in ["switch_account", "stop", "restart"] {
             assert_eq!(session["capabilities"][capability], true);
         }
@@ -4185,12 +4126,7 @@ async fn idle_retained_writer_is_recoverable_but_active_or_unknown_history_stays
         t["turns"] = json!([{"id":"turn","status":turn}]);
         f.a.lock().unwrap().threads.insert(ID.into(), t);
         let snapshot = f.invoke(&["api", "state"]);
-        let s = snapshot["result"]["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["conversation_id"] == ID)
-            .unwrap();
+        let s = id_row(&snapshot["result"]);
         assert_eq!(s["resume_block_reason"], expected);
         assert_eq!(
             s["capabilities"]["resume"],
@@ -4199,12 +4135,7 @@ async fn idle_retained_writer_is_recoverable_but_active_or_unknown_history_stays
     }
     drop(writer);
     let snapshot = f.invoke(&["api", "state"]);
-    let s = snapshot["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let s = id_row(&snapshot["result"]);
     assert!(s["resume_block_reason"].is_null());
 }
 
@@ -4261,13 +4192,7 @@ async fn inventory_native_budget_retains_identity_and_reports_partial_enrichment
     let f = Fixture::new().await;
     f.live(ID, false);
     let before = f.invoke(&["api", "state"]);
-    let before = before["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone();
+    let before = id_row(&before["result"]);
     {
         let mut a = f.a.lock().unwrap();
         a.delay_loaded = true;
@@ -4279,12 +4204,7 @@ async fn inventory_native_budget_retains_identity_and_reports_partial_enrichment
         start.elapsed() < Duration::from_secs(9),
         "Native enrichment exceeded its shared budget"
     );
-    let after = state["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let after = id_row(&state["result"]);
     for field in ["id", "generation", "attachment", "directory"] {
         assert_eq!(after[field], before[field]);
     }
@@ -4341,15 +4261,7 @@ async fn second_operation_on_a_busy_session_reports_operation_in_progress() {
 async fn codex_stop_with_disable_auto_start_disables_it_when_the_stop_is_admitted() {
     let f = Fixture::new().await;
     f.live(ID, false);
-    let row = |f: &Fixture| {
-        f.invoke(&["api", "state"])["result"]["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["conversation_id"] == ID)
-            .unwrap()
-            .clone()
-    };
+    let row = |f: &Fixture| id_row(&f.invoke(&["api", "state"])["result"]);
     let s = row(&f);
     let on = f.invoke(&[
         "api",

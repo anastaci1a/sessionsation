@@ -11,22 +11,13 @@ use sessionsation::{daemon, paths::Paths};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{assert_ok, binary, install, read, wait_daemon};
+use harness::{Process, assert_ok, binary, install, read, wait_daemon};
 
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        unsafe {
-            libc::kill(self.0.id() as i32, libc::SIGKILL);
-        }
-        let _ = self.0.wait();
-    }
-}
 struct Fixture {
     tmp: tempfile::TempDir,
     paths: Paths,
@@ -140,12 +131,7 @@ impl Fixture {
         let mut all = vec!["api"];
         all.extend_from_slice(args);
         let out = self.command(&all).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::api_result(args, &out)
     }
     fn home(&self) -> PathBuf {
         self.paths.root.join("accounts/claude").join("personal")
@@ -160,30 +146,13 @@ impl Fixture {
             .unwrap_or(Value::Null)
     }
     fn send(&self, body: &Value) -> Output {
-        let mut child = self
-            .command(&["api", "send"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.to_string().as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+        harness::pipe(&mut self.command(&["api", "send"]), body)
     }
     fn send_ok(&self, body: &Value) -> Value {
-        let out = self.send(body);
-        assert_ok(&out);
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::accepted(&self.send(body))
     }
     fn send_err(&self, body: &Value) -> String {
-        let out = self.send(body);
-        assert!(!out.status.success(), "unexpectedly accepted {body}");
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        harness::refused(body, &self.send(body))
     }
     fn settled(&self, message: &str) -> Value {
         let mut last = Value::Null;
@@ -999,17 +968,10 @@ async fn a_sandboxed_pane_herdr_does_not_list_still_takes_typed_input() {
     f.send_ok(&b);
     let r = f.settled(b["message_id"].as_str().unwrap());
     assert_eq!(r["reason"], "TERMINAL_AGENT_UNKNOWN", "{r}");
-    let start = std::fs::read_to_string(format!("/proc/{}/stat", claude.0.id())).unwrap();
-    let start = start
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap();
+    let start = harness::proc_start(claude.0.id());
     let rec = sessionsation::agent::Attest {
         pid: claude.0.id(),
-        start: start.parse().unwrap(),
+        start,
         kind: "session".into(),
         session: Some(id.clone()),
         ..Default::default()
@@ -1044,17 +1006,10 @@ async fn a_sandboxed_session_is_reported_to_herdr_and_an_unsandboxed_one_is_not(
     };
     std::thread::sleep(Duration::from_secs(6)); // several snapshot refreshes (2 s each, time-scaled)
     assert_eq!(reports(), 0, "{}", read(&f.herdr.join("calls")));
-    let start = std::fs::read_to_string(format!("/proc/{}/stat", claude.0.id())).unwrap();
-    let start = start
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap();
+    let start = harness::proc_start(claude.0.id());
     let rec = sessionsation::agent::Attest {
         pid: claude.0.id(),
-        start: start.parse().unwrap(),
+        start,
         kind: "session".into(),
         session: Some(id.clone()),
         ..Default::default()

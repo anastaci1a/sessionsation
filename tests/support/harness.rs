@@ -86,3 +86,44 @@ pub fn api_result(args: &[&str], out: &Output) -> Value {
     );
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
 }
+/// The kernel start time of live process `pid` (`/proc/<pid>/stat` field 22).
+pub fn proc_start(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    stat.rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+/// Runs `cmd` with `body` on stdin and all three streams piped; returns its output.
+pub fn pipe(cmd: &mut Command, body: &Value) -> Output {
+    use std::io::Write;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.to_string().as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+/// The `result` of a send that must have been accepted.
+#[track_caller]
+pub fn accepted(out: &Output) -> Value {
+    assert_ok(out);
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+}
+/// The stderr of a send that must have been refused.
+#[track_caller]
+pub fn refused(body: &Value, out: &Output) -> String {
+    assert!(!out.status.success(), "unexpectedly accepted {body}");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}

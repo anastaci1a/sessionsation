@@ -161,12 +161,7 @@ impl Setup {
         let mut all = vec!["api"];
         all.extend_from_slice(args);
         let out = self.output(&all);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::api_result(args, &out)
     }
     fn api_error(&self, args: &[&str]) -> String {
         let mut all = vec!["api"];
@@ -1155,23 +1150,7 @@ async fn launch_into_same_named_tab(race: bool) {
     let request = json!({"version":1,"request_id":request_id,"account_id":"claude:a","name":"Fresh",
         "host":{"session":"fixture","socket":socket},"space":{"kind":"existing","id":"w1"},
         "directory":{"path":t.project,"create":[],"confirmed_existing":true}});
-    let mut child = t
-        .command(&["api", "launch", "start"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
-    }
-    let out = child.wait_with_output().unwrap();
+    let out = harness::pipe(&mut t.command(&["api", "launch", "start"]), &request);
     assert_ok(&out);
     let mut receipt = Value::Null;
     wait_for("launch dispatched into the reused pane", || {

@@ -15,24 +15,12 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{now, read};
+use harness::{now, proc_start, read};
 
 #[path = "support/claude_fixture.rs"]
 mod claude_fixture;
 use claude_fixture::{Fixture, fixture};
 impl Fixture {
-    fn sessions_of(&self, provider: &str) -> Vec<Value> {
-        self.api(&["state"])["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|s| s["provider"] == provider)
-            .cloned()
-            .collect()
-    }
-    fn claude_sessions(&self) -> Vec<Value> {
-        self.sessions_of("claude")
-    }
     fn by_conversation(&self, native: &str) -> Value {
         self.claude_sessions()
             .into_iter()
@@ -460,11 +448,6 @@ async fn finished_inline_entries_of_a_deleted_session_or_long_ago_leave_operatio
     }
 }
 
-fn proc_start(pid: u32) -> u64 {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let after = &stat[stat.rfind(')').unwrap() + 2..];
-    after.split(' ').nth(19).unwrap().parse().unwrap()
-}
 #[allow(clippy::too_many_arguments)]
 fn write_inline_receipt(
     f: &Fixture,

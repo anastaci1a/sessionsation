@@ -1138,12 +1138,7 @@ async fn installed_herdr_resumes_preserved_paginated_archive_after_account_delet
     ]);
     let workspace = created["workspace"]["workspace_id"].as_str().unwrap();
     let state: Value = serde_json::from_slice(&api(&f, &["state"], None).stdout).unwrap();
-    let saved = state["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap();
+    let saved = id_row(&state["result"]);
     if let Some(old) = before["result"]["sessions"]
         .as_array()
         .unwrap()
@@ -1460,12 +1455,7 @@ async fn installed_herdr_recovers_idle_error_history_writer_without_external_hel
         let out = api(&f, &["state"], None);
         assert!(out.status.success());
         let state: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let saved = state["result"]["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["conversation_id"] == ID)
-            .unwrap();
+        let saved = id_row(&state["result"]);
         assert_eq!(saved["resume_block_reason"], "unfinished_history");
         assert_eq!(saved["capabilities"]["resume"], true);
         let request = uuid::Uuid::new_v4().to_string();

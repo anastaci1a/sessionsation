@@ -38,13 +38,7 @@ pub(super) fn saved(f: &Fixture, status: &str) -> Value {
     t["turns"] = json!([{"id":"turn","status":status}]);
     f.a.lock().unwrap().threads.insert(ID.into(), t);
     let all = f.invoke(&["api", "state"]);
-    all["result"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["conversation_id"] == ID)
-        .unwrap()
-        .clone()
+    id_row(&all["result"])
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_exited_tmux_recovery_preserves_identity_context_and_sends_once() {
@@ -317,13 +311,7 @@ async fn retained_live_recovery_is_preconditioned_and_lost_ack_is_never_replayed
         f.a.lock().unwrap().messaging_profile = true;
         tokio::time::sleep(Duration::from_millis(80)).await;
         let snapshot = f.invoke(&["api", "state"]);
-        let s = snapshot["result"]["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["conversation_id"] == ID)
-            .unwrap()
-            .clone();
+        let s = id_row(&snapshot["result"]);
         let a = &s["attachment"];
         let home = f.paths.account("personal").unwrap();
         fs::create_dir_all(f.paths.root.join(sessionsation::layout::MANAGED_PANES)).unwrap();

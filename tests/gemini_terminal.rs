@@ -9,25 +9,15 @@
 use serde_json::{Value, json};
 use sessionsation::{daemon, paths::Paths};
 use std::{
-    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{api_result, assert_ok, binary, install, read, wait_daemon};
+use harness::{Process, api_result, assert_ok, binary, install, read, serve};
 
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        unsafe {
-            libc::kill(self.0.id() as i32, libc::SIGKILL);
-        }
-        let _ = self.0.wait();
-    }
-}
 struct Fixture {
     _tmp: tempfile::TempDir,
     paths: Paths,
@@ -72,18 +62,7 @@ async fn fixture() -> Fixture {
         ..Default::default()
     };
     sessionsation::store::save_config(&paths, &config).unwrap();
-    let d = Process(
-        Command::new(binary())
-            .arg("--data-dir")
-            .arg(&paths.root)
-            .args(["daemon", "serve"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_daemon(&paths).await;
+    let d = serve(&paths).await;
     let project = tmp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -141,30 +120,13 @@ impl Fixture {
             .unwrap_or(Value::Null)
     }
     fn send(&self, body: &Value) -> Output {
-        let mut child = self
-            .command(&["api", "send"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.to_string().as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+        harness::pipe(&mut self.command(&["api", "send"]), body)
     }
     fn send_ok(&self, body: &Value) -> Value {
-        let out = self.send(body);
-        assert_ok(&out);
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+        harness::accepted(&self.send(body))
     }
     fn send_err(&self, body: &Value) -> String {
-        let out = self.send(body);
-        assert!(!out.status.success(), "unexpectedly accepted {body}");
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        harness::refused(body, &self.send(body))
     }
     fn settled(&self, message: &str) -> Value {
         let mut last = Value::Null;

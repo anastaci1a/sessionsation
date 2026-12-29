@@ -21,7 +21,7 @@ use std::{
 };
 #[path = "support/harness.rs"]
 mod harness;
-use harness::{Process, assert_ok, binary, install, read, wait_daemon};
+use harness::{Process, assert_ok, binary, install, proc_start, read, wait_daemon};
 
 struct Fixture {
     tmp: tempfile::TempDir,
@@ -1072,15 +1072,7 @@ fn bind_namespace_running_claude_is_still_live_after_activation() {
         .unwrap();
     std::thread::sleep(Duration::from_millis(200));
     let pid = child.id();
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let start = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .to_owned();
+    let start = proc_start(pid).to_string();
     std::fs::write(
         old_home.join("sessions").join(format!("{pid}.json")),
         serde_json::to_vec(&json!({"pid":pid,"procStart":start,"sessionId":uuid::Uuid::new_v4()}))
