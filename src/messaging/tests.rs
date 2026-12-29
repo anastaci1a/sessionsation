@@ -1144,11 +1144,15 @@ async fn slow_delivery_releases_lease_and_one_id_is_delivered_once() {
         .push((paths.root.clone(), std::time::Duration::from_secs(10)));
     let adds = Arc::new(Mutex::new(0usize));
     let lease_free_during_add = Arc::new(Mutex::new(None::<(bool, String)>));
-    let (counter, probe, p, message) = (
+    // The add is held open until the test has read the receipt (ordering, not wall time).
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (counter, probe, p, message, add_entered) = (
         adds.clone(),
         lease_free_during_add.clone(),
         paths.clone(),
         input.message_id.clone(),
+        entered.clone(),
     );
     let server = scripted_connections(
         &a.endpoint(),
@@ -1163,7 +1167,8 @@ async fn slow_delivery_releases_lease_and_one_id_is_delivered_once() {
                     .and_then(|db| db.get(&message).ok().flatten())
                     .map(|r| r.state);
                 *probe.lock().unwrap() = Some((state.is_some(), state.unwrap_or_default()));
-                std::thread::sleep(std::time::Duration::from_millis(600));
+                add_entered.notify_one();
+                let _ = released.recv(); // until `release` is dropped
                 Some(
                     json!({"queuedSubmission":{"id":"q1","clientUserMessageId":req["params"]["clientUserMessageId"]}}),
                 )
@@ -1185,7 +1190,7 @@ async fn slow_delivery_releases_lease_and_one_id_is_delivered_once() {
             receipt
         })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    entered.notified().await;
     // A receipt read while the add is outstanding is not blocked and sees the journal.
     let started = std::time::Instant::now();
     let mut reader = ledger::open_write(&paths, std::time::Duration::from_secs(5))
@@ -1217,6 +1222,7 @@ async fn slow_delivery_releases_lease_and_one_id_is_delivered_once() {
     // Status-style observation of the in-flight receipt must not regress anything.
     reader.expire(&mut seen, crate::daemon::now()).unwrap();
     drop(reader);
+    drop(release);
     let first = first.await.unwrap();
     let second = second.await.unwrap();
     assert_eq!(first.state, "native_accepted");
